@@ -96,6 +96,19 @@ function render(cols: { key: string; w: number }[], cell: Record<string, string>
     .trimEnd()
 }
 
+// Header text color per provider, keyed by the agent name the collector writes. Theme text
+// colors only: the pane draws no fills. The key is looked up here and the file's string is
+// never used as a color, so an unknown or hostile value gets the default header color.
+const PROVIDER_COLOR = new Map<string, string>([
+  ['claude', 'claude'],
+  ['codex', 'suggestion'],
+])
+const HEADER_COLOR = 'claude'
+
+function headerColor(agent: string | undefined): string {
+  return (agent === undefined ? undefined : PROVIDER_COLOR.get(agent)) ?? HEADER_COLOR
+}
+
 const STATE_COLOR: Record<string, string> = {
   busy: 'success',
   waiting: 'warning',
@@ -244,7 +257,7 @@ export function buildLines(shown: Shown, w: number, rowsMax: number): Line[] {
   if (found) {
     const pid = found.pid === null ? '?' : String(found.pid)
     const text = `you are here: ${found.name || '?'} | ${found.project || '?'} | ${found.task || '?'} | pid ${pid} | ${found.state || '?'}`
-    head.push({ text: fit(text, w), bold: true, color: 'claude' })
+    head.push({ text: fit(text, w), bold: true, color: headerColor(found.agent) })
   } else {
     const note =
       views && views.indexTruncated ? ` (index truncated, ${views.indexHidden} hidden)` : ''

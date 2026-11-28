@@ -13,6 +13,17 @@ release may change behavior, and the notes say so.
   idle, Ollama loaded models and in-flight calls, Gemini processes), and labels the host figures
   `[machine]` and the quota section `[account]`. Segments that do not fit the width are dropped whole.
   The Claude pane's `views.json` gains the same counts as an additive `totals` key (absent without a snapshot).
+- The Claude pane header takes a text color from the provider of the current session: Claude and Codex
+  have their own, other providers keep the default. The colors come from a fixed table in the mod; a
+  color string in `views.json` is never used. Dark theme text colors only, no fills.
+
+### Changed
+
+- `--session auto` falls back to the newest Claude session in the snapshot when no process
+  ancestor matches. Display only: it marks that session as yours and triggers nothing.
+- `fafo line` counts Codex workers by their activity field (`active` or `idle`, from
+  CPU time over recent samples). A worker with no activity reading yet still uses the
+  1% CPU rule, so `cx` counts are unchanged until a reading exists.
 
 ## [0.1.0]
 

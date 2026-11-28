@@ -6,7 +6,10 @@ control characters here even though the view model already strips it (defense in
 
 `--session auto` finds the current Claude or Codex session by process ancestry: from this
 process up through its parents, the nearest ancestor whose pid is the pid of a Claude or Codex
-session in the snapshot (a Codex session exists only with the hook installed, see the README). It only works when the command runs from a terminal inside that session.
+session in the snapshot (a Codex session exists only with the hook installed, see the README).
+When no ancestor matches, auto marks the newest Claude session in the snapshot instead. That
+fallback is display only: it reads nothing new, the snapshot reader already owner-checks and
+size-caps the file.
 """
 
 from __future__ import annotations
@@ -41,9 +44,9 @@ SESSION_ID_RE = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 TUI_HINT = "fafo: the tui needs Textual: pip install textual (or reinstall fafo with its dependencies)"
 
 AUTO_HELP = (
-    "session id to mark as 'you', or 'auto' to find it by process ancestry. auto only works "
-    "when the command is run from a terminal inside a Claude or Codex session; otherwise no session "
-    "is marked"
+    "session id to mark as 'you', or 'auto': first the Claude or Codex session found by process "
+    "ancestry (this needs the command run from a terminal inside a Claude or Codex session); "
+    "if none matches, the newest Claude session in the snapshot"
 )
 
 # Test seams.
@@ -145,12 +148,24 @@ def find_current_session(
     return None
 
 
+def newest_claude_session(sessions: Sequence[Session]) -> str | None:
+    """session_id of the Claude session that started last (a tie goes to the higher pid), or None.
+
+    Used only as the `auto` fallback for display: it marks one row as 'you' and triggers nothing.
+    """
+    claude = [s for s in sessions if s.agent == "claude" and s.session_id]
+    if not claude:
+        return None
+    return max(claude, key=lambda s: (s.started, s.pid)).session_id
+
+
 def _current_id(requested: str | None, snap: Any) -> str | None:
     if requested != "auto":
         return requested
     if snap is None:
         return None
-    return find_current_session(snap.sessions, _getpid(), _parent_of)
+    found = find_current_session(snap.sessions, _getpid(), _parent_of)
+    return found if found is not None else newest_claude_session(snap.sessions)
 
 
 # ---- handlers ------------------------------------------------------------------------------
