@@ -15,6 +15,12 @@ release may change behavior, and the notes say so.
   unreadable. Carried on each runner row in the snapshot as `lid`, `wifi` and `egress`. Older
   snapshots still read (as not checked). An older reader refuses a snapshot with these fields.
 
+### Changed
+
+- `fafo line` counts Codex workers by their activity field (`active` or `idle`, from
+  CPU time over recent samples). A worker with no activity reading yet still uses the
+  1% CPU rule, so `cx` counts are unchanged until a reading exists.
+
 ## [0.1.0]
 
 First release. FAFO is a read-only observer: it never kills, dispatches or merges anything.
