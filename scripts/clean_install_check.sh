@@ -46,6 +46,9 @@ export XDG_STATE_HOME=$state
 export XDG_CONFIG_HOME=$state/config
 export PIPX_HOME=$work/pipx
 export HOME=$work/home
+# pipx output directories pinned inside the work directory, not inherited from the caller's environment.
+export PIPX_BIN_DIR=$HOME/.local/bin
+export PIPX_MAN_DIR=$HOME/.local/share/man
 mkdir -p -- "$HOME" "$XDG_CONFIG_HOME" || die "cannot create home"
 snapshot=$state/snapshot.json
 

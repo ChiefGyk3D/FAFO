@@ -18,11 +18,13 @@ UNIT_CHECK = SCRIPTS / "check_unit_file.sh"
 UNIT = ROOT / "examples" / "systemd" / "fafo.service"
 
 FAKE_PIPX = """#!/bin/sh
-# Test double for pipx: records PIPX_HOME, then installs $FAKE_FAFO_SRC as $HOME/.local/bin/fafo.
+# Test double for pipx: records its output directories, then installs $FAKE_FAFO_SRC into
+# ${PIPX_BIN_DIR:-$HOME/.local/bin}, the way real pipx does.
 [ "$1" = install ] || exit 2
-printf '%s\\n' "$PIPX_HOME" >> "$FAKE_PIPX_LOG"
+printf 'PIPX_HOME=%s\\nPIPX_BIN_DIR=%s\\nPIPX_MAN_DIR=%s\\n' "$PIPX_HOME" "${PIPX_BIN_DIR:-}" "${PIPX_MAN_DIR:-}" >> "$FAKE_PIPX_LOG"
 [ -n "$FAKE_FAFO_SRC" ] || exit 0
-mkdir -p "$HOME/.local/bin" && cp "$FAKE_FAFO_SRC" "$HOME/.local/bin/fafo" && chmod 755 "$HOME/.local/bin/fafo"
+bin=${PIPX_BIN_DIR:-$HOME/.local/bin}
+mkdir -p "$bin" && cp "$FAKE_FAFO_SRC" "$bin/fafo" && chmod 755 "$bin/fafo"
 """
 
 GOOD_FAFO = """#!/bin/sh
@@ -80,6 +82,11 @@ def fake_pipx_env(tmp_path: Path, fafo_src: Path | None) -> dict:
     return env
 
 
+def pipx_values(tmp_path: Path, key: str) -> list:
+    lines = (tmp_path / "pipx.log").read_text(encoding="utf-8").splitlines()
+    return [ln.split("=", 1)[1] for ln in lines if ln.startswith(key + "=")]
+
+
 def make_wheel(tmp_path: Path) -> Path:
     wheel = tmp_path / "fafo-0.0.0-py3-none-any.whl"
     wheel.write_bytes(b"not a real wheel; the fake pipx never reads it")
@@ -111,13 +118,29 @@ def test_clean_install_work_dir_is_under_home_share_and_removed(tmp_path):
     env = fake_pipx_env(tmp_path, good_fafo(tmp_path))
     res = run_clean_install(tmp_path, env)
     assert res.returncode == 0, res.stdout + res.stderr
-    pipx_homes = (tmp_path / "pipx.log").read_text(encoding="utf-8").split()
+    pipx_homes = pipx_values(tmp_path, "PIPX_HOME")
     assert pipx_homes, "fake pipx was never called"
     root = tmp_path / "home" / ".local" / "share" / "fafo-dev"
     for p in pipx_homes:
         assert Path(p).is_relative_to(root), p
         assert not Path(p).exists(), "work directory was not removed"
     assert root.is_dir() and list(root.glob("fafo-clean-install.*")) == []
+
+
+def test_clean_install_pins_pipx_dirs_inside_work_dir(tmp_path):
+    # an inherited PIPX_BIN_DIR or PIPX_MAN_DIR must not send the install outside the work directory
+    env = fake_pipx_env(tmp_path, good_fafo(tmp_path))
+    outside = tmp_path / "outside"
+    env["PIPX_BIN_DIR"] = str(outside / "bin")
+    env["PIPX_MAN_DIR"] = str(outside / "man")
+    res = run_clean_install(tmp_path, env)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert not outside.exists(), "install wrote outside the work directory"
+    root = tmp_path / "home" / ".local" / "share" / "fafo-dev"
+    for key in ("PIPX_HOME", "PIPX_BIN_DIR", "PIPX_MAN_DIR"):
+        values = pipx_values(tmp_path, key)
+        assert values, key
+        assert all(Path(v).is_relative_to(root) for v in values), (key, values)
 
 
 def test_clean_install_fails_when_pipx_installs_no_entry_point(tmp_path):
@@ -210,6 +233,15 @@ def test_unit_check_fails_on_unknown_directive(tmp_path):
     assert res.returncode != 0
     assert "unit file check failed" in res.stderr
     assert "Unknown key" in res.stdout + res.stderr
+
+
+def test_unit_check_uses_user_scope(tmp_path):
+    # a user unit may not depend on a system-only target: system-mode verify accepts this, user mode rejects it
+    text = SHIPPED.replace("[Unit]\n", "[Unit]\nRequires=multi-user.target\n", 1)
+    assert "Requires=multi-user.target" in text
+    res = run_unit_check(tmp_path, unit_env(tmp_path), text)
+    assert res.returncode != 0
+    assert "unit file check failed" in res.stderr
 
 
 def test_unit_check_fails_without_systemd_analyze(tmp_path):
