@@ -14,7 +14,7 @@ from . import activity
 from .redact import ARGS_MODES, _secret_name
 from .repospec import valid_repo
 
-SOURCE_NAMES = ("host", "claude", "codex", "gemini", "copilot", "ollama", "runners", "codex_jobs")
+SOURCE_NAMES = ("host", "claude", "codex", "gemini", "copilot", "ollama", "runners", "codex_quota", "codex_jobs")
 # Sources that need no options are on by default; the rest need a table in the file.
 DEFAULT_ENABLED = ("host", "claude", "codex", "gemini")
 DEFAULT_INTERVAL_S = 2.0
@@ -44,6 +44,7 @@ SECRET_WORDS = ("token", "password", "secret", "key")
 OPTION_KEYS: dict[str, frozenset[str]] = {
     "claude": frozenset({"sessions_dir", "task_labels"}),
     "codex": frozenset({"active_cpu_pct"}),
+    "codex_quota": frozenset({"codex_home", "stale_after_s"}),
     "ollama": frozenset({"url", "admission_log", "servers"}),
     "runners": frozenset({"repos", "token_env", "token_file", "hosts"}),
     "copilot": frozenset({"repos", "session_paths", "token_env", "token_file"}),
@@ -282,8 +283,10 @@ def _parse_options(source: str, body: dict) -> dict[str, Any]:
             if type(v) is not bool:
                 raise _bad(n, "must be true or false")
             out[k] = v
-        elif k in ("sessions_dir", "admission_log", "jobs_dir"):
+        elif k in ("sessions_dir", "admission_log", "jobs_dir", "codex_home"):
             out[k] = _opt_path(v, n)
+        elif k == "stale_after_s":
+            out[k] = _positive_number(v, n)
         elif k == "task_labels":
             if v not in TASK_LABEL_MODES:
                 raise _bad(n, "must be one of: " + ", ".join(TASK_LABEL_MODES))
