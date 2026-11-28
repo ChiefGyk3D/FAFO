@@ -61,9 +61,11 @@ python3 -m venv ~/.local/share/fafo-venv
 ### You are here
 
 `fafo table`, `fafo sessions` and `fafo tui` take `--session ID` to mark one session id as
-yours. `--session auto` finds it by process ancestry: the nearest parent process that is a
-Claude or Codex session in the snapshot. It only works when the command runs from a terminal
-inside that session's process tree. With no match, nothing is marked.
+yours. `--session auto` first tries process ancestry: the nearest parent process that is a
+Claude or Codex session in the snapshot. That finds a match only when the command runs from a
+terminal inside that session's process tree. If none matches, auto then marks the newest Claude
+session in the snapshot (the one that started last). With no Claude session at all, nothing is
+marked.
 
 ### Using FAFO with Codex
 
@@ -140,7 +142,8 @@ intermediate process, no record matches and no session row appears.
 `fafo line` prints exactly one line from the snapshot, for a status bar or a shell prompt. It
 reads the snapshot once, with no network and no subprocess. Segments, in this order, each shown
 only while something is busy: `cl 2/5` (Claude sessions busy of total), `cx 1/3` (Codex
-processes using at least 1% CPU, of all Codex processes), `ol 1/2` (Ollama busy requests of
+processes whose activity is `active`, of all Codex processes; a process with no activity reading yet
+counts when it uses at least 1% CPU), `ol 1/2` (Ollama busy requests of
 loaded models; queued plus in-flight requests, shown as `99+` above 99), `gm 1` (Gemini processes using at least 1% CPU), `rn 1/4` (runners busy of
 total), `cp 1` (Copilot cloud runs running). A source that is down (its health status is
 `down`, an Ollama server is unreachable, or a runner is down) gets a trailing `!` (`ol!`), even

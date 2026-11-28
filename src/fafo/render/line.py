@@ -15,10 +15,12 @@ from __future__ import annotations
 
 import math
 
+from ..activity import counts as activity_counts
 from ..model import Snapshot
 from ..redact import sanitize_text
 
-ACTIVE_CPU = 1.0  # percent: a Codex or Gemini process at or above this counts as active
+ACTIVE_CPU = 1.0  # percent: a Codex or Gemini process at or above this counts as active (Codex: only
+# when its activity word is unknown; Gemini: always)
 MAX_FUTURE_S = 60.0  # a snapshot stamped further ahead than this is not trusted
 MAX_SEGMENT = 24
 MAX_COUNT = 99  # Ollama busy count shown as 99+ above this
@@ -50,7 +52,11 @@ def _segments(snap: Snapshot) -> list[tuple[str, str]]:
     claude = [s for s in snap.sessions if s.agent == "claude" and s.pid > 0]
     cl_busy = sum(1 for s in claude if s.state == "busy")
     codex = [p for p in snap.procs if p.agent == "codex"]
-    cx_busy = sum(1 for p in codex if _cpu_active(p.cpu))
+    # the activity word (CPU time over recent samples) decides; the CPU rule only fills in when a
+    # worker has no word yet
+    cx_busy, _ = activity_counts(
+        [p.activity for p in codex], [_cpu_active(p.cpu) for p in codex],
+    )
     # queued and admitted requests are separate work (the table shows both counts): they add
     ol_busy = sum(s.queue + len(s.inflight) for s in snap.llms)
     ol_models = sum(len(s.models) for s in snap.llms)
