@@ -7,6 +7,14 @@ release may change behavior, and the notes say so.
 
 ## [Unreleased]
 
+### Added
+
+- Runner keep-awake facts, opt-in per runner host with `keepawake = true` (needs `ssh`): the
+  effective `HandleLidSwitch` value, the Wi-Fi power save state and the `ActiveState` of the
+  `ra-runner-egress.service` unit. Three fixed read-only ssh ops, validated shapes, `unknown` when
+  unreadable. Carried on each runner row in the snapshot as `lid`, `wifi` and `egress`. Older
+  snapshots still read (as not checked). An older reader refuses a snapshot with these fields.
+
 ## [0.1.0]
 
 First release. FAFO is a read-only observer: it never kills, dispatches or merges anything.

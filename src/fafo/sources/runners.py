@@ -9,6 +9,12 @@ previous rows and reports the source stale or down.
 
 Row state: busy (an in-progress job matched, or a Runner.Worker process is running), down
 (ssh worked but no Runner.Listener process exists) or idle.
+
+Keep-awake facts (off unless a host sets keepawake = true, which needs its ssh alias): the
+effective HandleLidSwitch value, the Wi-Fi power save state and the ActiveState of the egress
+filter unit. They come from three fixed read-only ssh ops, are validated against small shapes
+and are "unknown" when not readable (never guessed). They are read only when the host's other
+ssh checks succeeded in the same poll. Job directory counts and the runner image are not read.
 """
 
 from __future__ import annotations
@@ -28,7 +34,11 @@ MAX_RUNS_PER_REPO = 20
 MAX_JOBS_TOTAL = 100
 TEXT_MAX = 200
 UNKNOWN = -1.0
+KA_UNKNOWN = "unknown"
 _RUN_STATUSES = ("in_progress", "queued")
+_KA_LID = re.compile(r"HandleLidSwitch=([a-z-]{1,32})")
+_KA_WIFI = re.compile(r"Power save:\s*(on|off)", re.IGNORECASE)
+_KA_EGRESS = re.compile(r"[a-z]{1,16}")
 
 
 @dataclass
@@ -36,6 +46,7 @@ class RunnerHost:
     name: str
     ssh: SshHost | None = None
     repos: list[str] | None = None
+    keepawake: bool = False
 
 
 @dataclass
@@ -114,6 +125,30 @@ def _parse_disk(text: str) -> float:
     return _finite(float(cols[4].rstrip("%")))
 
 
+def _parse_lid(text: str) -> str:
+    """The effective HandleLidSwitch value: the last matching line wins, as in logind."""
+    value = KA_UNKNOWN
+    for line in text.splitlines():
+        m = _KA_LID.fullmatch(line.strip())
+        if m:
+            value = m[1]
+    return value
+
+
+def _parse_wifi(text: str) -> str:
+    """on or off for the first wireless device that reports one."""
+    for line in text.splitlines():
+        m = _KA_WIFI.fullmatch(line.strip())
+        if m:
+            return m[1].lower()
+    return KA_UNKNOWN
+
+
+def _parse_egress(text: str) -> str:
+    value = text.strip()
+    return value if _KA_EGRESS.fullmatch(value) else KA_UNKNOWN
+
+
 def _scan_procs(text: str) -> tuple[bool, bool]:
     """(listener, worker) from `ps -eo pid,etimes,comm,args` lines, judged by the comm column.
 
@@ -188,6 +223,25 @@ class RunnersSource:
             listener, worker = None, False
         return load, mem, disk, listener, worker
 
+    def _keepawake(self, host: RunnerHost, notes: list[str], skip: bool) -> tuple[str, str, str]:
+        """(lid, wifi, egress). ("", "", "") when the host did not opt in. `skip` is set when
+        the host's ssh already failed this poll: its keep-awake ops are not retried."""
+        if not host.keepawake:
+            return "", "", ""
+        if host.ssh is None or skip:
+            return KA_UNKNOWN, KA_UNKNOWN, KA_UNKNOWN
+        try:
+            lid = _parse_lid(self._ssh(host.ssh, "lid"))
+            wifi = _parse_wifi(self._ssh(host.ssh, "wifi"))
+            egress = _parse_egress(self._ssh(host.ssh, "egress"))
+        except SshError as exc:
+            notes.append(f"{_txt(host.name)}: keep-awake ssh {_txt(str(exc))}")
+            return KA_UNKNOWN, KA_UNKNOWN, KA_UNKNOWN
+        except ValueError:
+            notes.append(f"{_txt(host.name)}: keep-awake output not understood")
+            return KA_UNKNOWN, KA_UNKNOWN, KA_UNKNOWN
+        return lid, wifi, egress
+
     # -- collect -----------------------------------------------------------------------------
 
     def collect(self, ctx: Ctx) -> SourceResult:
@@ -205,7 +259,9 @@ class RunnersSource:
                 ),
                 None,
             )
+            notes_before = len(notes)
             load, mem, disk, listener, worker = self._host(host, notes)
+            lid, wifi, egress = self._keepawake(host, notes, skip=len(notes) > notes_before)
             repo = wf = jobname = step = ""
             step_n = step_total = 0
             elapsed = 0.0
@@ -236,6 +292,9 @@ class RunnersSource:
                     load=load,
                     mem=mem,
                     disk=disk,
+                    lid=lid,
+                    wifi=wifi,
+                    egress=egress,
                 )
             )
         self.note = sanitize_text("; ".join(notes), 500)

@@ -78,13 +78,30 @@ def test_argv_is_list_with_hardening_options_and_fixed_command():
 
 
 def test_every_op_is_one_fixed_string():
-    assert set(OPS) == {"loadavg", "meminfo", "df", "workers"}
+    assert set(OPS) == {"loadavg", "meminfo", "df", "workers", "lid", "wifi", "egress"}
     for op, cmd in OPS.items():
         argv = build_argv(SshHost(alias="runner-a"), op)
         assert argv[-1] == cmd
     # bracket trick: the pattern must not match the grep process's own command line
     assert "'[R]unner.Worker|[R]unner.Listener'" in OPS["workers"]
     assert "Runner.Worker|Runner.Listener" not in OPS["workers"]
+
+
+def test_keepawake_ops_are_fixed_read_only_commands():
+    # Each keep-awake op only reads: no privileged, mutating or redirecting command.
+    for op in ("lid", "wifi", "egress"):
+        cmd = OPS[op]
+        assert build_argv(HOST, op)[-1] == cmd
+        for bad in ("sudo", "rm ", "tee", " > ", "start", "stop", "restart", "enable", "disable", "kill"):
+            assert bad not in cmd, (op, bad)
+
+
+def test_keepawake_no_match_is_empty_but_unit_error_is_not():
+    # grep finds no HandleLidSwitch line (rc 1): a normal answer, the source reads it as unknown.
+    assert ssh_ro(HOST, "lid", runner=Fake(rc=1, out=b"")) == ""
+    assert ssh_ro(HOST, "wifi", runner=Fake(rc=1, out=b"")) == ""
+    with pytest.raises(SshError):
+        ssh_ro(HOST, "egress", runner=Fake(rc=1, out=b""))
 
 
 def test_env_is_minimal(monkeypatch):

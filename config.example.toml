@@ -136,6 +136,10 @@ enabled = true
 # key_path = "~/.ssh/id_example"
 ## Optional: only match jobs from these repositories.
 # repos = ["owner/name"]
+## Optional, needs ssh: read the keep-awake facts (lid switch, Wi-Fi power save, egress filter
+## unit) over the same read-only ssh alias. Off by default. Values show as "unknown" when they
+## cannot be read. Job directory counts and the runner image are not read.
+# keepawake = false
 #@ END example
 
 #@ BEGIN example

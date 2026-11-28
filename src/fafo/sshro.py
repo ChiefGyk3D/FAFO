@@ -30,7 +30,14 @@ OPS: dict[str, str] = {
     "meminfo": "cat /proc/meminfo",
     "df": "df -P -k /",
     "workers": "ps -eo pid,etimes,comm,args --no-headers | grep -E '[R]unner.Worker|[R]unner.Listener'",
+    # Keep-awake facts (read only, opt-in per runner host): the effective lid switch setting,
+    # the Wi-Fi power save state of each wireless device, and the state of the egress filter unit.
+    "lid": "systemd-analyze cat-config systemd/logind.conf 2>/dev/null | grep -E '^HandleLidSwitch='",
+    "wifi": "for i in $(iw dev 2>/dev/null | awk '$1==\"Interface\"{print $2}'); do iw dev \"$i\" get power_save 2>/dev/null; done",
+    "egress": "systemctl show -p ActiveState --value ra-runner-egress.service",
 }
+# Ops where grep finding no line (exit 1, empty output) is a normal answer, not an error.
+_NO_MATCH_OK = frozenset({"workers", "lid", "wifi"})
 
 _BASE_ARGV = (
     "ssh",
@@ -158,8 +165,8 @@ def ssh_ro(
         raise _fail(f"ssh {op} output over {MAX_OUTPUT} bytes")
     if rc == 255:
         raise _fail("ssh connection, host key or auth failure (exit 255)")
-    if rc == 1 and op == "workers" and not out:
-        return ""  # grep found no runner process: a normal answer
+    if rc == 1 and op in _NO_MATCH_OK and not out:
+        return ""  # grep found no matching line (no runner process, no setting): a normal answer
     if rc != 0:
         raise _fail(f"ssh {op} exited with {rc}")
     return out.decode("utf-8", "replace")

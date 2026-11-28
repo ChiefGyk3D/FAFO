@@ -189,6 +189,8 @@ anything, copy `config.example.toml` somewhere and pass it with `--config PATH` 
 Ollama: one `url`, or up to 8 `[[sources.ollama.servers]]` tables (`name`, `url`), polled on their own so one
 dead server never hides the others; its last rows stay and show their age. Each server's poll (two requests) has one deadline, min(6, `timeout_s` minus 0.5) seconds, always less than `timeout_s` (the Ollama `timeout_s` must be at least 1 second, a lower value is refused; 2.5 s for the `timeout_s = 3` in the example, 4.5 s for the default 5), with the servers polled in parallel; a hung server costs one abandoned daemon thread, never more. See `config.example.toml`.
 
+Runner keep-awake: `keepawake = true` on a runner host (it needs `ssh`) reads three facts over the same read-only ssh alias: the effective `HandleLidSwitch` value, the Wi-Fi power save state and the `ActiveState` of the `ra-runner-egress.service` unit. The commands are fixed in `src/fafo/sshro.py`. It is off by default, and a value that cannot be read is `unknown`. The snapshot carries them on each runner row as `lid`, `wifi` and `egress`; the terminal UI and the line do not show them yet, and job directory counts and the runner image are not read. An older reader refuses a snapshot that has these fields, so upgrade the readers with the collector.
+
 Helper processes: a session that runs many short helpers (`sleep`, `tail`, shells) would fill
 the screen, so the table, the terminal UI and the Claude pane show one summary row per session,
 for example `+16 helpers (sleep x6, bash x4, cat x3)` (the count is exact, the three most common

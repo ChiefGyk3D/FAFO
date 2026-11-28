@@ -327,3 +327,97 @@ def test_runner_rows_stay_distinct_when_names_look_like_credentials():
     res = collect(RunnersSource(cfg(runners=hosts), FakeGh(), ssh=good_ssh))
     names = [r.name for r in res.runners]
     assert len(names) == 10 and len(set(names)) == 10
+
+
+# --- keep-awake facts (opt-in per host, read-only, synthetic values only) -------------------
+
+KA_LID = "HandleLidSwitch=suspend\nHandleLidSwitch=ignore\n"  # later drop-in wins
+KA_WIFI = "Power save: off\n"
+KA_EGRESS = "active\n"
+KA_OPS = ("lid", "wifi", "egress")
+
+
+def ka_ssh(seen, lid=KA_LID, wifi=KA_WIFI, egress=KA_EGRESS):
+    def ssh(host, op, timeout_s=6.0):
+        seen.append(op)
+        if op in KA_OPS:
+            return {"lid": lid, "wifi": wifi, "egress": egress}[op]
+        return good_ssh(host, op)
+
+    return ssh
+
+
+def ka_cfg(keepawake=True):
+    return cfg(runners=[RunnerHost("runner-a", SshHost("runner-a"), None, keepawake=keepawake)])
+
+
+def ka_row(ssh, keepawake=True):
+    seen: list[str] = []
+    src = RunnersSource(ka_cfg(keepawake), FakeGh(), ssh=ka_ssh(seen, **ssh) if isinstance(ssh, dict) else ssh)
+    (r,) = collect(src).runners
+    return r, seen, src
+
+
+def test_keepawake_is_off_by_default_and_never_reads_it():
+    seen: list[str] = []
+    src = RunnersSource(cfg(), FakeGh(), ssh=ka_ssh(seen))
+    (r,) = collect(src).runners
+    assert not set(KA_OPS) & set(seen)
+    assert (r.lid, r.wifi, r.egress) == ("", "", "")
+
+
+def test_keepawake_reports_lid_wifi_and_egress():
+    r, seen, _ = ka_row({})
+    assert set(KA_OPS) <= set(seen)
+    assert (r.lid, r.wifi, r.egress) == ("ignore", "off", "active")
+
+
+def test_keepawake_negative_cases_are_unknown_not_guessed():
+    # a comment, a similarly named key and a wrong shape must not count as the setting
+    r, _, _ = ka_row({"lid": "# HandleLidSwitch=ignore\nHandleLidSwitchDocked=ignore\n"})
+    assert r.lid == "unknown"
+    r, _, _ = ka_row({"wifi": "power-save: off\n"})
+    assert r.wifi == "unknown"
+    r, _, _ = ka_row({"egress": "active; extra words\n"})
+    assert r.egress == "unknown"
+    r, _, _ = ka_row({"lid": "", "wifi": "", "egress": ""})
+    assert (r.lid, r.wifi, r.egress) == ("unknown", "unknown", "unknown")
+
+
+def test_keepawake_control_bytes_and_long_values_are_unknown():
+    r, _, _ = ka_row({"lid": "HandleLidSwitch=ig" + ESC + "[0mnore\n", "egress": "a" * 40 + "\n"})
+    assert r.lid == "unknown" and r.egress == "unknown"
+    assert ESC not in r.lid
+
+
+def test_keepawake_ssh_failure_is_a_note_and_host_fields_stay():
+    def ssh(host, op, timeout_s=6.0):
+        if op in KA_OPS:
+            raise SshError("ssh connection, host key or auth failure (exit 255)")
+        return good_ssh(host, op)
+
+    src = RunnersSource(ka_cfg(), FakeGh(), ssh=ssh)
+    (r,) = collect(src).runners
+    assert (r.lid, r.wifi, r.egress) == ("unknown", "unknown", "unknown")
+    assert r.load == pytest.approx(0.5) and r.mem == pytest.approx(75.0)
+    assert "runner-a" in src.note and "ssh" in src.note
+
+
+def test_keepawake_without_ssh_alias_is_unknown_not_a_crash():
+    host = RunnerHost("runner-a", None, None, keepawake=True)
+    (r,) = collect(RunnersSource(cfg(runners=[host]), FakeGh(), ssh=good_ssh)).runners
+    assert (r.lid, r.wifi, r.egress) == ("unknown", "unknown", "unknown")
+
+
+def test_keepawake_not_retried_when_the_host_ssh_already_failed_this_poll():
+    seen: list[str] = []
+
+    def ssh(host, op, timeout_s=6.0):
+        seen.append(op)
+        if op == "loadavg":
+            raise SshError("ssh connection, host key or auth failure (exit 255)")
+        return good_ssh(host, op)
+
+    (r,) = collect(RunnersSource(ka_cfg(), FakeGh(), ssh=ssh)).runners
+    assert not set(KA_OPS) & set(seen)
+    assert (r.lid, r.wifi, r.egress) == ("unknown", "unknown", "unknown")
