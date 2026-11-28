@@ -73,14 +73,27 @@ session id as the address, and `you are here`, install a SessionStart hook:
 
 1. Copy `examples/codex/fafo-session-hook.sh` somewhere you own and make it executable.
 2. Register it as a Codex `SessionStart` command hook in `$CODEX_HOME/hooks.json` (usually
-   `~/.codex/hooks.json`; the exact path below must be absolute and quoted for a shell string):
+   `~/.codex/hooks.json`; the exact path below must be absolute and quoted for a shell string).
+   Codex also reads `.codex/hooks.json` in a trusted project and `/etc/codex/hooks.json`, and an
+   inline `[hooks]` table in `config.toml` (`[[hooks.SessionStart]]` and
+   `[[hooks.SessionStart.hooks]]`) is supported too; this example uses the user file:
 
    ```json
    {
      "hooks": {
        "SessionStart": [
          {
-           "matcher": "startup|resume",
+           "matcher": "startup",
+           "hooks": [
+             {
+               "type": "command",
+               "command": "'/home/you/.codex/hooks/fafo-session-hook.sh'",
+               "statusMessage": "Recording session for FAFO"
+             }
+           ]
+         },
+         {
+           "matcher": "resume",
            "hooks": [
              {
                "type": "command",
@@ -94,24 +107,32 @@ session id as the address, and `you are here`, install a SessionStart hook:
    }
    ```
 
-   The `matcher` makes resumed sessions record too. The `timeout` default is irrelevant: the
-   hook finishes at once.
-3. Trust the hook once. Codex requires you to review and trust a user hook definition before it
-   runs: open `/hooks` inside Codex and trust it. An untrusted hook does not run, and FAFO then
+   The two matcher groups make resumed sessions record too; a matcher of `clear`, `compact` or
+   `fork` is a separate group if you want those. An empty matcher or `*` matches all. `timeout`
+   is in seconds and defaults to 600; the hook finishes at once, so the default does not matter.
+3. Trust the hook once. Codex requires you to review and trust a non-managed hook before it
+   runs: open `/hooks` inside Codex and trust it. Trust is tied to the hook's hash, so an edited
+   hook is skipped until you trust it again. An untrusted hook does not run, and FAFO then
    shows the session as a plain process row.
 4. Verify by hand: (a) start Codex; (b) check that `<codex pid>.json` exists in the
    `codex-here` folder (see below) with mode 0600 and contains only `session_id`, `ppid` and
    `started_at`; (c) run `fafo tui --session auto` in a pane whose shell descends from the Codex
    process, or `fafo tui --session CODEX_SESSION_ID` from anywhere, and look for the marker.
 
-What is documented and what is not: per the Codex hooks page as read 2026-11-27 (confirm with
-`/hooks`), user hooks live in `$CODEX_HOME/hooks.json`, the format is JSON, SessionStart entries
-have a `matcher` and a `hooks` list of `type`/`command`/`statusMessage` handlers, the hook gets
-one JSON object on stdin with `session_id`, and exit 0 with no output is success. The exact
-top-level `{"hooks": {...}}` wrapper was inferred from the statement that SessionStart sits in
-the top-level hooks object, not copied verbatim. The page does not say whether `command` is a
-shell string or an argument list (the quoted path above works for a shell string), what the
-hook's environment is, or which process is the hook's parent.
+What is documented: the Codex hooks page, `https://developers.openai.com/codex/hooks` (it
+redirects to `https://learn.chatgpt.com/docs/hooks`), read 2026-11-28. It documents user hooks in
+`$CODEX_HOME/hooks.json`, a top-level `hooks` object keyed by event name, each event an array of
+matcher groups with a `hooks` array of handlers, SessionStart matchers `startup`, `resume`,
+`clear`, `compact` and `fork`, handler fields `type` (`command`), `command`, optional
+`statusMessage` and `timeout` in seconds, and that non-managed hooks must be reviewed and trusted
+with `/hooks`. The hook gets one JSON object on stdin with `session_id`, and exit 0 with no output
+is success. Re-check `/hooks` after any edit, since an edited hook is skipped until trusted again.
+
+What remains UNVERIFIED: whether `command` is run as a shell string or as an argument list (the
+quoted path above assumes a shell string), what the hook's environment is, and whether the hook's
+parent process is the Codex process. An open upstream report says a trusted SessionStart hook may
+not run in the Codex desktop app; FAFO has not tested that, so on the desktop app the session may
+show as a plain process row.
 
 What the hook writes: `<state dir>/codex-here/<codex pid>.json` with exactly `session_id`,
 `ppid` and `started_at`, atomically, mode 0600 in a 0700 directory. The state dir is the
