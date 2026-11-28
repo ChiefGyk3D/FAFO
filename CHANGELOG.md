@@ -7,6 +7,12 @@ release may change behavior, and the notes say so.
 
 ## [Unreleased]
 
+### Added
+
+- The Claude pane header takes a text color from the provider of the current session: Claude and Codex
+  have their own, other providers keep the default. The colors come from a fixed table in the mod; a
+  color string in `views.json` is never used. Dark theme text colors only, no fills.
+
 ### Changed
 
 - README: the Codex SessionStart hook registration format is now cited to the official Codex hooks
@@ -14,6 +20,8 @@ release may change behavior, and the notes say so.
   uses one matcher group per value (`startup`, `resume`). The caveats that remain unverified are
   stated: whether `command` runs as a shell string, the hook's environment and parent process, and
   an open upstream report that a trusted SessionStart hook may not run in the desktop app.
+- `--session auto` falls back to the newest Claude session in the snapshot when no process
+  ancestor matches. Display only: it marks that session as yours and triggers nothing.
 - `fafo line` counts Codex workers by their activity field (`active` or `idle`, from
   CPU time over recent samples). A worker with no activity reading yet still uses the
   1% CPU rule, so `cx` counts are unchanged until a reading exists.
