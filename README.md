@@ -192,7 +192,7 @@ anything, copy `config.example.toml` somewhere and pass it with `--config PATH` 
 Claude quota (`[sources.claude_quota]`, off until configured): shows the 5-hour and weekly usage
 windows (used percent, time to reset) in the QUOTA block. It reads `usage_cache`, a JSON file that
 another tool writes; FAFO never writes it and never contacts Claude. The file must be a regular file
-you own with mode 0600 in a directory you own that is not group or other writable, at most 64 KB,
+you own with mode 0600 or tighter (no group or other permission bits) in a directory you own that is not group or other writable, at most 64 KB,
 shaped `{"windows": [{"label": "5h", "used_percent": 41.4, "resets_at": 1800007800, "captured_at":
 1799999940}, {"label": "weekly", ...}]}` (exactly those four keys per window; `resets_at` may be
 null; times are epoch seconds). A percent is clamped to 0..100. A window captured more than 30

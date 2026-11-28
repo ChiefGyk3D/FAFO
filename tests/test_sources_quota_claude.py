@@ -356,3 +356,11 @@ def test_cache_error_accepts_only_reason_words(reason):
 def test_cache_error_refuses_non_reason_text(text):
     with pytest.raises(ValueError):
         quota_claude.QuotaCacheError(text)
+
+
+def test_owner_read_only_mode_0400_accepted(cache, monkeypatch):
+    # The documented rule is "0600 or tighter, no group or other bits": a read-only
+    # owner file is accepted. A tightened check (exact 0600) must fail here.
+    put(cache, good())
+    _fake_stat(monkeypatch, regular=True, mode=stat.S_IFREG | stat.S_IRUSR)
+    assert run(cache).quota["claude"]["weekly"]["used_pct"] == 63.0
