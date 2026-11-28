@@ -109,6 +109,18 @@ def _state(state: str, stale: bool, age: str) -> str:
     return f"{state} ~{age}" if stale and age else state
 
 
+def _activity_word(activity: str) -> str:
+    """`active` or `idle` when known; nothing for unknown, so other rows look as before."""
+    return activity if activity in ("active", "idle") else ""
+
+
+def _session_state(n: SessionNode) -> str:
+    """The reported state; when it is blank or unknown, the CPU-based activity word if known."""
+    if n.state in ("", "unknown"):
+        return _activity_word(n.activity) or n.state
+    return n.state
+
+
 def _session_row(n: SessionNode, indent: int = 0) -> _Row:
     return _Row(
         [
@@ -116,7 +128,7 @@ def _session_row(n: SessionNode, indent: int = 0) -> _Row:
             n.name or "-",
             n.project,
             n.task,
-            _state(n.state, n.stale, n.age),
+            _state(_session_state(n), n.stale, n.age),
             n.elapsed,
             n.cpu,
             n.agent,
@@ -130,7 +142,7 @@ def _session_row(n: SessionNode, indent: int = 0) -> _Row:
 
 def _proc_row(p: ProcNode, indent: int) -> _Row:
     return _Row(
-        [str(p.pid), "", "", p.cmd, _state("", p.stale, p.age).strip(), "", p.cpu, p.agent, "", p.rss],
+        [str(p.pid), "", "", p.cmd, _state(_activity_word(p.activity), p.stale, p.age).strip(), "", p.cpu, p.agent, "", p.rss],
         indent=indent,
     )
 
@@ -226,6 +238,22 @@ def format_table(views: Views, width: int = 100) -> str:
             items.append(f"  +{views.runners_hidden} more runners")
         lines += _grid(_R_HEAD, items, _R_PRIO, {"JOB", "REPO", "WORKFLOW"}, width)
 
+    if views.jobs is not None:
+        j = views.jobs
+        lines.append("")
+        lines.append("JOBS")
+        lines.append(f"  {j.running} running, {j.done} done recently, {j.failed} failed recently")
+        for r in j.rows:
+            label = " ".join(x for x in (r.kind, r.phase) if x)
+            parts = [f"{r.state:<7}", r.age.rjust(4), label]
+            if r.title:
+                parts.append(r.title)
+            lines.append("  " + "  ".join(p for p in parts if p).rstrip())
+        if j.hidden:
+            lines.append(f"  +{j.hidden} more jobs")
+        if j.invalid or j.unread:
+            lines.append(f"  {j.invalid} unreadable job files, {j.unread} not examined")
+
     if views.quota:
         lines.append("")
         lines.append("QUOTA")
@@ -254,6 +282,8 @@ def _snapshot_doc(snap: Snapshot) -> dict:
     for copy, server in zip(doc["llms"], snap.llms):
         copy["gpu"] = finite_copy(server.gpu)
     doc["llm"] = doc["llms"][0] if doc["llms"] else None  # first server, for older readers
+    if doc.get("jobs") is None:
+        doc.pop("jobs", None)  # additive key: absent unless a jobs source ran
     return doc
 
 

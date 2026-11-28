@@ -10,10 +10,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from . import activity
 from .redact import ARGS_MODES, _secret_name
 from .repospec import valid_repo
 
-SOURCE_NAMES = ("host", "claude", "codex", "gemini", "copilot", "ollama", "runners", "codex_quota")
+SOURCE_NAMES = ("host", "claude", "codex", "gemini", "copilot", "ollama", "runners", "codex_quota", "codex_jobs")
 # Sources that need no options are on by default; the rest need a table in the file.
 DEFAULT_ENABLED = ("host", "claude", "codex", "gemini")
 DEFAULT_INTERVAL_S = 2.0
@@ -42,10 +43,12 @@ SECRET_WORDS = ("token", "password", "secret", "key")
 # Source-specific option keys, per source. Anything else is an unknown key.
 OPTION_KEYS: dict[str, frozenset[str]] = {
     "claude": frozenset({"sessions_dir", "task_labels"}),
+    "codex": frozenset({"active_cpu_pct"}),
     "codex_quota": frozenset({"codex_home", "stale_after_s"}),
     "ollama": frozenset({"url", "admission_log", "servers"}),
     "runners": frozenset({"repos", "token_env", "token_file", "hosts"}),
     "copilot": frozenset({"repos", "session_paths", "token_env", "token_file"}),
+    "codex_jobs": frozenset({"jobs_dir", "window_minutes", "show_titles"}),
 }
 HOST_KEYS = frozenset({"name", "ssh", "key_path", "repos"})
 MAX_PATH_LEN = 4096
@@ -272,7 +275,15 @@ def _parse_options(source: str, body: dict) -> dict[str, Any]:
         if k in SOURCE_KEYS:
             continue
         n = f"{p}.{k}"
-        if k in ("sessions_dir", "admission_log", "codex_home"):
+        if k == "window_minutes":
+            if type(v) is not int or not 1 <= v <= 1440:
+                raise _bad(n, "must be a whole number of minutes from 1 to 1440")
+            out[k] = v
+        elif k == "show_titles":
+            if type(v) is not bool:
+                raise _bad(n, "must be true or false")
+            out[k] = v
+        elif k in ("sessions_dir", "admission_log", "jobs_dir", "codex_home"):
             out[k] = _opt_path(v, n)
         elif k == "stale_after_s":
             out[k] = _positive_number(v, n)
@@ -280,6 +291,10 @@ def _parse_options(source: str, body: dict) -> dict[str, Any]:
             if v not in TASK_LABEL_MODES:
                 raise _bad(n, "must be one of: " + ", ".join(TASK_LABEL_MODES))
             out[k] = v
+        elif k == "active_cpu_pct":
+            if not activity.valid_pct(v):
+                raise _bad(n, f"must be a number from {activity.MIN_ACTIVE_PCT} to {activity.MAX_ACTIVE_PCT}")
+            out[k] = float(v)
         elif k == "url":
             out[k] = _opt_text(v, n, MAX_URL_LEN)
         elif k == "repos":
