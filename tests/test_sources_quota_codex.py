@@ -148,12 +148,15 @@ def test_only_the_tail_is_read(tmp_path, monkeypatch):
     real_read = os.read
     monkeypatch.setattr(os, "read", lambda fd, n: seen_read.append(n) or real_read(fd, n))
     assert run(tmp_path).quota["codex"]["5h"] == 42.5
-    assert sum(n for n, _ in sizes) <= quota_codex.TAIL_BYTES
-    assert max(n for n, _ in sizes) <= quota_codex.TAIL_BYTES
+    # The reader reads TAIL_BYTES plus one lookbehind byte before the tail (see _read_tail): the
+    # extra byte is the only allowance on each of these three bounds. Any larger read fails here.
+    lookbehind = 1
+    assert sum(n for n, _ in sizes) <= quota_codex.TAIL_BYTES + lookbehind
+    assert max(n for n, _ in sizes) <= quota_codex.TAIL_BYTES + lookbehind
     assert seen_read == []
     size = next(tmp_path.rglob("rollout-*.jsonl")).stat().st_size
     assert size > 4 * quota_codex.TAIL_BYTES
-    assert min(off for _, off in sizes) >= size - quota_codex.TAIL_BYTES
+    assert min(off for _, off in sizes) >= size - quota_codex.TAIL_BYTES - lookbehind
 
 
 def test_half_written_last_line_is_skipped(tmp_path):
@@ -193,6 +196,16 @@ def test_tail_starting_exactly_on_a_line_start_keeps_the_first_line(tmp_path):
     res = run(tmp_path)
     assert res.status != "absent"
     assert res.quota["codex"]["5h"] == 66.0
+
+
+def test_oversized_record_is_refused_when_its_tail_is_whitespace_padded(tmp_path):
+    # Leading whitespace pushes the record past MAX_LINE_BYTES; the 64 KB tail keeps only the
+    # whitespace suffix plus the record, which looks small. The full line is over the cap.
+    record = json.dumps(json.loads(rec(iso(NOW - 5), p=(300, 66, NOW + 60), s=None)))
+    line = " " * (quota_codex.MAX_LINE_BYTES + 1000) + record
+    assert len(line) > quota_codex.MAX_LINE_BYTES > quota_codex.TAIL_BYTES
+    make(tmp_path, [text_line("y" * 1000), line])
+    assert run(tmp_path).status == "absent"
 
 
 def test_tail_starting_inside_a_line_still_drops_its_first_line(tmp_path):

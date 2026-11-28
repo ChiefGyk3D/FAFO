@@ -10,7 +10,8 @@ conversations. This module therefore reads as little as it can and keeps only nu
   is opened to compare). A symlink, a directory named like a rollout and any non-regular file
   is never a candidate.
 * Exactly ONE file is opened (descriptor, no-follow, non-blocking so a FIFO cannot hang it),
-  checked with `fstat` (regular file, owned by the user) and read from its last 64 KB only.
+  checked with `fstat` (regular file, owned by the user) and read from its last 64 KB only,
+  plus one byte before that window: the lookbehind that tells whether the window starts a line.
 * Lines are parsed from the end backwards. A line is parsed only when it contains the literal
   `"rate_limits"` and is under the line cap and the nesting cap (checked by an iterative scan
   before any JSON parser sees it). Only the timestamp and, per window, `window_minutes`,
@@ -131,15 +132,15 @@ def _stamp(v: object) -> float | None:
     return ts if math.isfinite(ts) and ts > 0 else None
 
 
-def parse_tail(data: bytes, now: float) -> tuple[float | None, dict] | None:
+def parse_tail(data: bytes, now: float, *, partial_first: bool) -> tuple[float | None, dict] | None:
     """The newest usable rate-limit record in `data`: (record time or None, {label: (pct, left)}).
 
-    Walks lines from the end. The first line may start mid-record (the tail was cut inside it),
-    but it is not dropped on that account: a cut fragment is not valid JSON with a usable window,
-    so it yields nothing, while a whole record that starts the tail (the byte before the tail is
-    a newline) is kept. Returns None when no line carries a usable window. Never raises.
+    Walks lines from the end. `partial_first`: the first line may start mid-line, so it is
+    skipped. Returns None when no line carries a usable window. Never raises.
     """
     lines = data.split(b"\n")
+    if partial_first and lines:
+        lines = lines[1:]
     for raw in reversed(lines):
         if _MARK not in raw or len(raw) > MAX_LINE_BYTES or _too_deep(raw):
             continue
@@ -247,8 +248,8 @@ def _open_dir_chain(root_fd: int, rel: tuple[str, ...]) -> int | None:
     return cur
 
 
-def _read_tail(dir_fd: int, name: str) -> tuple[bytes, float] | None:
-    """(last TAIL_BYTES bytes, mtime) of one file, opened once, else None."""
+def _read_tail(dir_fd: int, name: str) -> tuple[bytes, bool, float] | None:
+    """(last TAIL_BYTES bytes, started_mid_file, mtime) of one file, opened once, else None."""
     try:
         fd = os.open(name, os.O_RDONLY | _O_NOFOLLOW | _O_NONBLOCK | _O_CLOEXEC, dir_fd=dir_fd)
     except OSError:
@@ -257,14 +258,22 @@ def _read_tail(dir_fd: int, name: str) -> tuple[bytes, float] | None:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode) or st.st_uid != _euid():
             return None
-        start = max(0, st.st_size - TAIL_BYTES)
+        # The read is the last TAIL_BYTES bytes plus exactly one byte before them. That byte is
+        # the lookbehind: if it is a newline, the window starts a line and its first line is
+        # whole, so it is kept; otherwise the first line is a fragment and is dropped. A whole
+        # record longer than MAX_LINE_BYTES therefore cannot pass as a short first line.
+        size = st.st_size
+        start = max(0, size - TAIL_BYTES - 1)
+        want = size - start
         buf = bytearray()
-        while len(buf) < TAIL_BYTES:
-            chunk = os.pread(fd, TAIL_BYTES - len(buf), start + len(buf))
+        while len(buf) < want:
+            chunk = os.pread(fd, want - len(buf), start + len(buf))
             if not chunk:
                 break
             buf += chunk
-        return bytes(buf), st.st_mtime
+        if start == 0 or not buf:
+            return bytes(buf), False, st.st_mtime
+        return bytes(buf[1:]), buf[:1] != b"\n", st.st_mtime
     except OSError:
         return None
     finally:
@@ -316,8 +325,8 @@ class CodexQuotaSource:
             _close(dir_fd)
         if got is None:
             return "unreadable"
-        data, mtime = got
-        parsed = parse_tail(data, now)
+        data, partial, mtime = got
+        parsed = parse_tail(data, now, partial_first=partial)
         del data
         if parsed is None:
             return "no-rate-limits"
