@@ -131,15 +131,15 @@ def _stamp(v: object) -> float | None:
     return ts if math.isfinite(ts) and ts > 0 else None
 
 
-def parse_tail(data: bytes, now: float, *, partial_first: bool) -> tuple[float | None, dict] | None:
+def parse_tail(data: bytes, now: float) -> tuple[float | None, dict] | None:
     """The newest usable rate-limit record in `data`: (record time or None, {label: (pct, left)}).
 
-    Walks lines from the end. `partial_first`: the first line may start mid-line, so it is
-    skipped. Returns None when no line carries a usable window. Never raises.
+    Walks lines from the end. The first line may start mid-record (the tail was cut inside it),
+    but it is not dropped on that account: a cut fragment is not valid JSON with a usable window,
+    so it yields nothing, while a whole record that starts the tail (the byte before the tail is
+    a newline) is kept. Returns None when no line carries a usable window. Never raises.
     """
     lines = data.split(b"\n")
-    if partial_first and lines:
-        lines = lines[1:]
     for raw in reversed(lines):
         if _MARK not in raw or len(raw) > MAX_LINE_BYTES or _too_deep(raw):
             continue
@@ -247,8 +247,8 @@ def _open_dir_chain(root_fd: int, rel: tuple[str, ...]) -> int | None:
     return cur
 
 
-def _read_tail(dir_fd: int, name: str) -> tuple[bytes, bool, float] | None:
-    """(last TAIL_BYTES bytes, started_mid_file, mtime) of one file, opened once, else None."""
+def _read_tail(dir_fd: int, name: str) -> tuple[bytes, float] | None:
+    """(last TAIL_BYTES bytes, mtime) of one file, opened once, else None."""
     try:
         fd = os.open(name, os.O_RDONLY | _O_NOFOLLOW | _O_NONBLOCK | _O_CLOEXEC, dir_fd=dir_fd)
     except OSError:
@@ -264,7 +264,7 @@ def _read_tail(dir_fd: int, name: str) -> tuple[bytes, bool, float] | None:
             if not chunk:
                 break
             buf += chunk
-        return bytes(buf), start > 0, st.st_mtime
+        return bytes(buf), st.st_mtime
     except OSError:
         return None
     finally:
@@ -316,8 +316,8 @@ class CodexQuotaSource:
             _close(dir_fd)
         if got is None:
             return "unreadable"
-        data, partial, mtime = got
-        parsed = parse_tail(data, now, partial_first=partial)
+        data, mtime = got
+        parsed = parse_tail(data, now)
         del data
         if parsed is None:
             return "no-rate-limits"

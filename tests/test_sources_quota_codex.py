@@ -173,6 +173,37 @@ def test_first_partial_line_of_the_tail_is_not_parsed(tmp_path):
     assert run(tmp_path).status == "absent"
 
 
+def _padded_record(length):
+    """A rate-limit record of exactly `length` bytes (padding in a spare key)."""
+    doc = json.loads(rec(iso(NOW - 5), p=(300, 66, NOW + 60), s=None))
+    doc["pad"] = ""
+    doc["pad"] = "z" * (length - len(json.dumps(doc)))
+    line = json.dumps(doc)
+    assert len(line) == length
+    return line
+
+
+def test_tail_starting_exactly_on_a_line_start_keeps_the_first_line(tmp_path):
+    # The record is the only usable line and it is the first line of the tail: the byte before
+    # the tail is a newline, so the first line is complete and must not be discarded.
+    line = _padded_record(quota_codex.TAIL_BYTES - 1)
+    path = make(tmp_path, [text_line("y" * 1000), line])
+    data = path.read_bytes()
+    assert data[-quota_codex.TAIL_BYTES - 1 : -quota_codex.TAIL_BYTES] == b"\n"  # precondition
+    res = run(tmp_path)
+    assert res.status != "absent"
+    assert res.quota["codex"]["5h"] == 66.0
+
+
+def test_tail_starting_inside_a_line_still_drops_its_first_line(tmp_path):
+    # Negative case: the record is longer than the tail, so the tail begins mid-record.
+    line = _padded_record(quota_codex.TAIL_BYTES + 100)
+    path = make(tmp_path, [text_line("y" * 1000), line])
+    data = path.read_bytes()
+    assert data[-quota_codex.TAIL_BYTES - 1 : -quota_codex.TAIL_BYTES] != b"\n"  # precondition
+    assert run(tmp_path).status == "absent"
+
+
 # -- hostile content ---------------------------------------------------------------------------
 
 
