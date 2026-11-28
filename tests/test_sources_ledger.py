@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import stat
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -37,10 +38,33 @@ def row(kind: str, call: str, ts: str, job: str = "rescue") -> str:
     return json.dumps({"type": kind, "call_id": call, "ts": ts, "job": job})
 
 
-def write(path: Path, lines: list[str]) -> Path:
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    os.chmod(path, 0o600)
+def private_file(path: Path, text: str) -> Path:
+    """A new file with owner-only mode (0600). No chmod: the mode is set at creation, and the
+    umask can only remove bits. Real test files never carry group or other bits."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(text)
     return path
+
+
+def write(path: Path, lines: list[str]) -> Path:
+    return private_file(path, "\n".join(lines) + "\n")
+
+
+def fake_stat(monkeypatch, *, mode=None, uid=None):
+    """Hostile modes and owners through a patched fstat. The real file stays owner-only; the
+    source module sees a copy of the real stat_result with st_mode and st_uid replaced."""
+    real = os.fstat
+
+    def fstat(fd):
+        fields = list(real(fd))
+        if mode is not None:
+            fields[stat.ST_MODE] = mode
+        if uid is not None:
+            fields[stat.ST_UID] = uid
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(ledger.os, "fstat", fstat)
 
 
 def collect(path, **kw):
@@ -133,17 +157,25 @@ def test_symlink_is_refused(tmp_path):
     assert res.ledger is None
 
 
-def test_group_writable_file_is_refused(tmp_path):
+@pytest.mark.parametrize(
+    ("extra_bit", "accepted"),
+    [(0, True), (stat.S_IWGRP, False), (stat.S_IWOTH, False)],
+)
+def test_group_or_other_write_bits_refused(tmp_path, monkeypatch, extra_bit, accepted):
     p = write(tmp_path / "l.jsonl", [row("call_start", "c1", TODAY_A)])
-    os.chmod(p, 0o620)
-    assert collect(p).ledger is None
+    fake_stat(monkeypatch, mode=stat.S_IFREG | stat.S_IRUSR | stat.S_IWUSR | extra_bit)
+    res = collect(p)
+    if accepted:
+        assert res.ledger.entries_today == 1  # the owner-only control is read
+    else:
+        assert res.status == "absent" and res.ledger is None
 
 
-def test_wrong_owner_is_refused(tmp_path, monkeypatch):
+def test_foreign_owner_is_refused(tmp_path, monkeypatch):
     p = write(tmp_path / "l.jsonl", [row("call_start", "c1", TODAY_A)])
-    real = os.geteuid()
-    monkeypatch.setattr(ledger.os, "geteuid", lambda: real + 1)
-    assert collect(p).ledger is None
+    fake_stat(monkeypatch, uid=os.geteuid() + 1)
+    res = collect(p)
+    assert res.status == "absent" and res.ledger is None
 
 
 def no_read(monkeypatch):
@@ -153,20 +185,20 @@ def no_read(monkeypatch):
     monkeypatch.setattr(ledger, "_tail", boom)
 
 
-def test_non_regular_file_is_refused_before_any_read(tmp_path, monkeypatch):
+def test_directory_is_refused_before_any_read(tmp_path, monkeypatch):
     d = tmp_path / "dir.jsonl"
-    d.mkdir()
-    os.chmod(d, 0o700)  # owned and not writable by others: only the regular-file check refuses it
+    d.mkdir(mode=0o700)
     no_read(monkeypatch)
     assert collect(d).ledger is None
 
 
-def test_character_device_is_refused_before_any_read(monkeypatch):
-    # /dev/null opens and reads as empty; without the regular-file check it would be read.
-    if not os.path.exists("/dev/null"):
-        pytest.skip("no /dev/null on this platform")
+@pytest.mark.parametrize("kind", [stat.S_IFIFO, stat.S_IFCHR, stat.S_IFDIR])
+def test_non_regular_type_is_refused_before_any_read(tmp_path, monkeypatch, kind):
+    # The file is owner-only and really regular; only the reported type is hostile.
+    p = write(tmp_path / "l.jsonl", [row("call_start", "c1", TODAY_A)])
+    fake_stat(monkeypatch, mode=kind | stat.S_IRUSR | stat.S_IWUSR)
     no_read(monkeypatch)
-    assert collect("/dev/null").ledger is None
+    assert collect(p).ledger is None
 
 
 def test_reads_only_the_tail_and_bounds_line_length(tmp_path, monkeypatch):
@@ -196,16 +228,14 @@ def test_snapshot_round_trip_and_key_omitted_when_empty(tmp_path):
 
 def test_config_off_by_default_and_ledger_path_parsed(tmp_path):
     assert load_config(None).sources["ledger"].enabled is False
-    f = tmp_path / "c.toml"
-    f.write_text('[sources.ledger]\nenabled = true\nledger_path = "~/calls.jsonl"\n', encoding="utf-8")
+    f = private_file(tmp_path / "c.toml", '[sources.ledger]\nenabled = true\nledger_path = "~/calls.jsonl"\n')
     cfg = load_config(f)
     assert cfg.sources["ledger"].options == {"ledger_path": "~/calls.jsonl"}
 
 
 @pytest.mark.parametrize("line", ["ledger_path = 3", 'ledger_path = ""', 'ledger_path = ["MARKER-x"]'])
 def test_config_refuses_bad_path_without_echoing_it(tmp_path, line):
-    f = tmp_path / "c.toml"
-    f.write_text(f"[sources.ledger]\nenabled = true\n{line}\n", encoding="utf-8")
+    f = private_file(tmp_path / "c.toml", f"[sources.ledger]\nenabled = true\n{line}\n")
     with pytest.raises(ConfigError) as exc:
         load_config(f)
     assert "MARKER" not in str(exc.value)
@@ -214,11 +244,10 @@ def test_config_refuses_bad_path_without_echoing_it(tmp_path, line):
 def test_registry_needs_ledger_path_and_builds(tmp_path):
     from fafo.registry import build
 
-    f = tmp_path / "c.toml"
-    f.write_text("[sources.ledger]\nenabled = true\n", encoding="utf-8")
+    f = private_file(tmp_path / "c.toml", "[sources.ledger]\nenabled = true\n")
     with pytest.raises(ConfigError):
         build(load_config(f), {})
-    f.write_text('[sources.ledger]\nledger_path = "/x"\n', encoding="utf-8")
+    f = private_file(tmp_path / "c2.toml", '[sources.ledger]\nledger_path = "/x"\n')
     res = build(load_config(f), {})
     src = next(s for s in res.sources if s.name == "ledger")
     assert isinstance(src, LedgerSource) and src.ledger_path == "/x"
