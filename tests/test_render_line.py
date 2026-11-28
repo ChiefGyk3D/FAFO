@@ -134,6 +134,29 @@ def test_active_cpu_threshold_is_inclusive():
     assert line(s) == "cx 1/2"
 
 
+def codex_act(pid, cpu, activity):
+    return Proc(pid=pid, ppid=1, session_pid=None, agent="codex", cmd="codex", cpu=cpu, rss=1,
+                started=NOW, activity=activity)
+
+
+def test_codex_known_activity_wins_over_cpu():
+    # a known word decides the count; the CPU rule only fills in when the word is unknown
+    s = snap(procs=[
+        codex_act(1, 0.0, "active"),  # flat CPU reading, but activity says active: counted
+        codex_act(2, 50.0, "idle"),  # busy CPU reading, but activity says idle: not counted
+        codex_act(3, 50.0, "idle"),  # same: the CPU rule must not count it
+        codex_act(4, 50.0, "unknown"),  # no word: the CPU rule counts it
+        codex_act(5, 0.0, "unknown"),  # no word and no CPU: not counted
+        codex_act(6, 0.0, "bogus"),  # a word that is not one of the three is unknown
+    ])
+    assert line(s) == "cx 2/6"
+
+
+def test_codex_all_idle_by_activity_is_empty():
+    s = snap(procs=[codex_act(1, 80.0, "idle"), codex_act(2, 80.0, "idle")])
+    assert line(s) == ""
+
+
 def test_ascii_only():
     out = line(busy_mix())
     assert out.isascii() and out.isprintable()
