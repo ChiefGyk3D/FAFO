@@ -9,10 +9,20 @@ release may change behavior, and the notes say so.
 
 ### Added
 
-- A Codex quota source (`codex_quota`) that shows the 5-hour and weekly rate-limit windows from
-  the newest Codex rollout file. It reads only rate-limit numbers, never transcript text. It is on
-  by default (owner decision 2026-11-28); set `enabled = false` in `[sources.codex_quota]` to turn
-  it off. An absent Codex home is reported as `absent`, not as an error.
+- The Claude pane header takes a text color from the provider of the current session: Claude and Codex
+  have their own, other providers keep the default. The colors come from a fixed table in the mod; a
+  color string in `views.json` is never used. Dark theme text colors only, no fills.
+
+### Changed
+
+- `--session auto` falls back to the newest Claude session in the snapshot when no process
+  ancestor matches. Display only: it marks that session as yours and triggers nothing.
+- `fafo line` counts Codex workers by their activity field (`active` or `idle`, from
+  CPU time over recent samples). A worker with no activity reading yet still uses the
+  1% CPU rule, so `cx` counts are unchanged until a reading exists.
+- The existing `codex_quota` source is on by default (owner decision 2026-11-28), with an opt-out:
+  set `enabled = false` in `[sources.codex_quota]`. It reads only rate-limit numbers, never
+  transcript text, and an absent Codex home is reported as `absent`, not as an error.
 
 ## [0.1.0]
 

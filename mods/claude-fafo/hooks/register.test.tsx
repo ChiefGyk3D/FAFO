@@ -1,6 +1,8 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
+import { buildLines } from './layout'
+import { parseViews } from './views'
 
 const PLUGIN = 'fafo-pane'
 const NOW_S = 1_000_000
@@ -577,4 +579,45 @@ test('a ~/ path under home with nested folders is read', { options: { viewsPath:
 test('a file name other than views.json is refused even when absolute and clean', { options: { viewsPath: '/srv/example/views.json.old' } }, async ($, on) => {
   const { ctl } = await boot($, on)
   expect(ctl.reads.count).toBe(0)
+})
+
+// Header color per provider. buildLines is pure, so these read its lines directly.
+function headerColor(sessions: unknown[], ownId: string = OWN): string | undefined {
+  const parsed = parseViews(JSON.stringify(views({ sessions, session_index: [] })))
+  if (!parsed.ok) throw new Error('fixture did not parse')
+  const lines = buildLines(
+    { views: parsed.views, ownId, nowMs: NOW_S * 1000, goodAtMs: NOW_S * 1000, note: null },
+    120,
+    40,
+  )
+  return lines[0]?.color
+}
+
+test('the header takes the color of the own provider from the table', () => {
+  expect(headerColor([node(2, { ...OWN_NODE, agent: 'claude' })])).toBe('claude')
+  expect(headerColor([node(2, { ...OWN_NODE, agent: 'codex' })])).toBe('suggestion')
+})
+
+test('an unknown provider keeps the default header color', () => {
+  expect(headerColor([node(2, { ...OWN_NODE, agent: 'mystery' })])).toBe('claude')
+})
+
+test('a color string from the file never reaches the header', () => {
+  expect(headerColor([node(2, { ...OWN_NODE, agent: '#ff0000' })])).toBe('claude')
+  expect(headerColor([node(2, { ...OWN_NODE, agent: 'red' })])).toBe('claude')
+})
+
+// The exporter writes child rows without a session id (ProcNode has none), so a child never
+// matches the own id in a real file and carries no provider color. Only sessions do.
+test('a child row from the export never sets the header provider color', () => {
+  const child = {
+    pid: 9,
+    agent: 'codex',
+    cmd: 'codex exec',
+    cpu: '1%',
+    rss: '1M',
+    stale: false,
+    age: '',
+  }
+  expect(headerColor([node(2, { session_id: 'sid-2', children: [child] })])).toBeUndefined()
 })

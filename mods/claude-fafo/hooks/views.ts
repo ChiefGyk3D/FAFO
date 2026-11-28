@@ -285,6 +285,7 @@ export type Found = {
   task: string
   pid: number | null
   state: string
+  agent?: string
 }
 
 export function findOwn(views: Views, id: string | null): Found | null {
