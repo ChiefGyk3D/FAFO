@@ -256,3 +256,29 @@ def test_unit_check_fails_without_systemd_analyze(tmp_path):
     res = run([bash, str(UNIT_CHECK), str(unit)], env, timeout=60)
     assert res.returncode != 0
     assert "systemd-analyze" in res.stderr
+
+
+# ---- docs: the release steps name the user-scope verifier ----------------------------------
+
+
+def clean_install_section(text: str) -> str:
+    start = text.find("## Clean-install check")
+    assert start != -1, "clean-install section missing"
+    end = text.find("\n## ", start + 1)
+    return text[start : end if end != -1 else len(text)]
+
+
+def bare_system_verify(section: str) -> bool:
+    return "systemd-analyze verify" in section.replace("systemd-analyze --user verify", "")
+
+
+def test_releasing_doc_names_user_scope_verify():
+    section = clean_install_section((ROOT / "docs" / "RELEASING.md").read_text(encoding="utf-8"))
+    assert "systemd-analyze --user verify" in section
+    assert not bare_system_verify(section)
+
+
+def test_doc_guard_bites():
+    # negative case: a section that names only the system-mode verifier must be refused
+    bad = "## Clean-install check\n\nrun systemd-analyze verify on the unit\n"
+    assert bare_system_verify(clean_install_section(bad))
