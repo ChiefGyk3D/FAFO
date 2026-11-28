@@ -451,6 +451,37 @@ def test_help_documents_auto_limit(capsys):
     flat = " ".join(capsys.readouterr().out.split())
     assert "terminal inside a Claude or Codex session" in flat
     assert "newest Claude session" in flat
+    # Ordered: ancestry is tried first, the newest-Claude fallback second; never "only works".
+    assert "only works" not in flat
+    assert flat.index("process ancestry") < flat.index("newest Claude session")
+
+
+def auto_section_ordered(text: str) -> bool:
+    """True when the 'You are here' section says ancestry first, then the newest-Claude fallback."""
+    flat = " ".join(text.split())
+    start = flat.index("### You are here")
+    end = flat.find("###", start + 5)
+    section = flat[start:end if end != -1 else len(flat)]
+    return (
+        "only works" not in section
+        and "first" in section
+        and "then" in section
+        and section.index("process ancestry") < section.index("newest Claude session")
+    )
+
+
+def test_readme_auto_paragraph_orders_ancestry_before_fallback():
+    assert auto_section_ordered(README.read_text(encoding="utf-8"))
+
+
+def test_readme_order_check_bites():
+    """Negative case: the pre-fix wording (ancestry-only, 'only works') must fail the same check."""
+    old = (
+        "### You are here\n\n`--session auto` finds it by process ancestry: the nearest parent. "
+        "It only works when the command runs from a terminal inside that session. With no "
+        "match, it marks the newest Claude session in the snapshot."
+    )
+    assert not auto_section_ordered(old)
 
 
 # ---- example systemd unit ------------------------------------------------------------------

@@ -44,9 +44,9 @@ SESSION_ID_RE = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 TUI_HINT = "fafo: the tui needs Textual: pip install textual (or reinstall fafo with its dependencies)"
 
 AUTO_HELP = (
-    "session id to mark as 'you', or 'auto' to find it by process ancestry. auto only works "
-    "when the command is run from a terminal inside a Claude or Codex session; otherwise it marks "
-    "the newest Claude session in the snapshot"
+    "session id to mark as 'you', or 'auto': first the Claude or Codex session found by process "
+    "ancestry (this needs the command run from a terminal inside a Claude or Codex session); "
+    "if none matches, the newest Claude session in the snapshot"
 )
 
 # Test seams.
