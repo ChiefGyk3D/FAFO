@@ -7,6 +7,13 @@ release may change behavior, and the notes say so.
 
 ## [Unreleased]
 
+### Added
+
+- A Codex quota source (`codex_quota`) that shows the 5-hour and weekly rate-limit windows from
+  the newest Codex rollout file. It reads only rate-limit numbers, never transcript text. It is on
+  by default (owner decision 2026-11-28); set `enabled = false` in `[sources.codex_quota]` to turn
+  it off. An absent Codex home is reported as `absent`, not as an error.
+
 ## [0.1.0]
 
 First release. FAFO is a read-only observer: it never kills, dispatches or merges anything.

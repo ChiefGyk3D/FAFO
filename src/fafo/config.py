@@ -16,7 +16,9 @@ from .repospec import valid_repo
 
 SOURCE_NAMES = ("host", "claude", "codex", "gemini", "copilot", "ollama", "runners", "codex_quota", "codex_jobs")
 # Sources that need no options are on by default; the rest need a table in the file.
-DEFAULT_ENABLED = ("host", "claude", "codex", "gemini")
+# codex_quota is on by default (owner decision 2026-11-28): it reads only rate-limit numbers, and
+# an absent Codex home is reported as absent. Opt out with [sources.codex_quota] enabled = false.
+DEFAULT_ENABLED = ("host", "claude", "codex", "gemini", "codex_quota")
 DEFAULT_INTERVAL_S = 2.0
 DEFAULT_TIMEOUT_S = 5.0
 MAX_SECONDS = 86400

@@ -247,7 +247,9 @@ def uncommented_example() -> str:
 
 def test_example_file_loads_as_shipped(tmp_path):
     cfg = load_config(EXAMPLE)
-    assert {n for n, s in cfg.sources.items() if s.enabled} == {"host", "claude", "codex", "gemini"}
+    assert {n for n, s in cfg.sources.items() if s.enabled} == {
+        "host", "claude", "codex", "gemini", "codex_quota",
+    }
 
 
 def test_example_file_with_every_example_block_loads_and_builds(tmp_path):

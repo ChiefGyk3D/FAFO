@@ -34,7 +34,7 @@ def token_file(tmp_path: Path, text: str = TOKEN, mode: int = OWNER_RW) -> Path:
 
 
 def config(tmp_path: Path, source: str, tf: Path, with_env: bool = False) -> Path:
-    names = ("host", "claude", "codex", "gemini", "ollama", "runners", "copilot")
+    names = ("host", "claude", "codex", "gemini", "ollama", "runners", "copilot", "codex_quota")
     text = "".join(f"[sources.{n}]\nenabled = false\n" for n in names if n != source)
     text += f'[sources.{source}]\ninterval_s = 0.2\ntimeout_s = 5\nrepos = ["example-org/example-repo"]\n'
     text += f'token_file = "{tf}"\n'

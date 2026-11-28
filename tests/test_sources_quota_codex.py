@@ -444,7 +444,17 @@ def test_config_parses_options_and_refuses_bad_ones(tmp_path):
             load_config(f)
 
 
-def test_off_by_default():
+def test_on_by_default():
     from fafo.config import load_config
 
-    assert load_config(None).sources["codex_quota"].enabled is False
+    assert load_config(None).sources["codex_quota"].enabled is True
+
+
+def test_opt_out_turns_it_off_and_it_is_not_built(tmp_path):
+    from fafo.config import load_config
+
+    f = tmp_path / "off.toml"
+    f.write_text("[sources.codex_quota]\nenabled = false\n")
+    cfg = load_config(f)
+    assert cfg.sources["codex_quota"].enabled is False
+    assert not [s for s in build(cfg, {}).sources if s.name == "codex_quota"]
