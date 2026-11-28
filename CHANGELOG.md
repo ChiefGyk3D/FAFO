@@ -7,6 +7,14 @@ release may change behavior, and the notes say so.
 
 ## [Unreleased]
 
+### Added
+
+- `ledger` source (`[sources.ledger]`, off by default, `ledger_path` required): reads a JSONL call
+  ledger and reports the entries dated today, the age of the newest entry, and calls in flight.
+  The file is opened without following links and must be a regular file you own, not group or
+  world writable. Only `type`, `call_id`, `ts` and `job` are read from each row. The snapshot gains
+  an optional `ledger` key, present only when the source ran.
+
 ## [0.1.0]
 
 First release. FAFO is a read-only observer: it never kills, dispatches or merges anything.
