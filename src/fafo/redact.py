@@ -449,6 +449,7 @@ def _decide(texts: list[str], cut: bool) -> list[bool]:
     mask_next = False
     key_before = False  # the previous word names a secret ("password"); a separator may follow
     flag_before = False  # the previous word is a secret flag ("--token"); a dash-led value may follow
+    colon_before = False  # the previous word is a secret key with its separator ("password:")
     prev = ""
     for index, raw in enumerate(texts):
         word = _normalize(raw)
@@ -457,11 +458,14 @@ def _decide(texts: list[str], cut: bool) -> list[bool]:
         key = word.rstrip("=:")
         # After a secret key, a value that starts with a separator or a dash is a value, and so is
         # a value joined to its key by a separator with any spacing ("password =x" as one pair).
-        after_key_value = key_before and word[:1] in ("=", ":") and word not in ("=", ":")
+        after_key_value = (
+            key_before and word[:1] in ("=", ":", "-") and word not in ("=", ":")
+        )
         after_flag = flag_before and word.startswith("-") and not word.startswith("--")
+        after_colon = colon_before and word.startswith("-")  # "password: -x": the dash is a value
         pair_kv = (
             bool(prev)
-            and _ends_in_secret(prev.rstrip("=:"))
+            and _secret_key(prev.rstrip("=:"))
             and (prev[-1:] in ("=", ":") or word[:1] in ("=", ":"))
             and _CREDENTIAL_VALUE.search(f"{prev} {word}") is not None
         )
@@ -470,6 +474,7 @@ def _decide(texts: list[str], cut: bool) -> list[bool]:
             or (mask_next and not is_flag)
             or after_key_value
             or after_flag
+            or after_colon
             or pair_kv
             or len(word) > MAX_TOKEN_LEN
             or _is_credential(word)
@@ -477,25 +482,27 @@ def _decide(texts: list[str], cut: bool) -> list[bool]:
         # The word after a secret-named flag ("--token x", "-p x"), a header scheme, a secret
         # key with its separator ("token=", "password:") or a separator after a secret key
         # ("password = x", split by whitespace or controls) is a value.
+        colon_key = key != word and key != "" and _secret_key(key)
         mask_next = (
             word.lower().rstrip(":") in ("bearer", "basic", "authorization")
             or (is_flag and "=" not in word and _secret_name(word.lstrip("-")))
-            or (key != word and key != "" and _secret_name(key) and _ends_in_secret(key))
+            or colon_key
             or (is_sep and key_before)
         )
         key_before = not is_flag and not is_sep and key == word and _secret_name(word)
         flag_before = is_flag and "=" not in word and _secret_name(word.lstrip("-"))
+        colon_before = colon_key
         prev = word
     return flags
 
 
-_SECRET_END = re.compile(r"(?:token|secret|pass|passwd|pwd|auth|bearer|cred|key|private|cookie|session|phrase|jwt|signature)$")
+_ERROR_TYPE = re.compile(r"[A-Za-z]+(?:Error|Exception)")
 
 
-def _ends_in_secret(key: str) -> bool:
-    """A key that ends in a secret word ("api_key", "password", "auth"), so "GhAuthError:" (a
-    type name that only contains one) does not make the next word a value."""
-    return _SECRET_END.search(key.lower().rstrip("_-")) is not None
+def _secret_key(key: str) -> bool:
+    """A secret key word ("password", "keys", "token2"), except a CamelCase exception or error
+    type name that merely contains one ("GhAuthError", "ValueError"): its text is not a secret."""
+    return _secret_name(key) and _ERROR_TYPE.fullmatch(key) is None
 
 
 def _render(word: str) -> str:

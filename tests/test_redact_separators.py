@@ -80,6 +80,7 @@ def test_direct_callers_of_mask_credentials_see_controls_as_breaks(text):
         "key" + CR + LF + "=" + TAB + SEP_CANARY,
         "key" + NUL + "=" + SEP_CANARY,
         "--token" + " " + "-" + SEP_CANARY,
+        "password" + " " + "-" + SEP_CANARY,
     ],
 )
 def test_secret_key_then_separator_led_value_is_masked(text):
