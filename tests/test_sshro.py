@@ -78,7 +78,7 @@ def test_argv_is_list_with_hardening_options_and_fixed_command():
 
 
 def test_every_op_is_one_fixed_string():
-    assert set(OPS) == {"loadavg", "meminfo", "df", "workers", "lid", "wifi", "egress"}
+    assert set(OPS) == {"loadavg", "meminfo", "df", "workers", "keepawake"}
     for op, cmd in OPS.items():
         argv = build_argv(SshHost(alias="runner-a"), op)
         assert argv[-1] == cmd
@@ -87,21 +87,21 @@ def test_every_op_is_one_fixed_string():
     assert "Runner.Worker|Runner.Listener" not in OPS["workers"]
 
 
-def test_keepawake_ops_are_fixed_read_only_commands():
-    # Each keep-awake op only reads: no privileged, mutating or redirecting command.
-    for op in ("lid", "wifi", "egress"):
-        cmd = OPS[op]
-        assert build_argv(HOST, op)[-1] == cmd
-        for bad in ("sudo", "rm ", "tee", " > ", "start", "stop", "restart", "enable", "disable", "kill"):
-            assert bad not in cmd, (op, bad)
+def test_keepawake_op_is_fixed_read_only_one_line_per_fact():
+    # one call returns all three facts; nothing privileged, mutating or redirecting
+    cmd = OPS["keepawake"]
+    assert build_argv(HOST, "keepawake")[-1] == cmd
+    for bad in ("sudo", "rm ", "tee", " > ", "start", "stop", "restart", "enable", "disable", "kill", "cat-config", "logind.conf"):
+        assert bad not in cmd, bad
+    assert "busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager HandleLidSwitch" in cmd
+    assert "systemctl show -p ActiveState --value ra-runner-egress.service" in cmd
+    assert cmd.count("echo ") == 3  # one labelled line per fact
 
 
-def test_keepawake_no_match_is_empty_but_unit_error_is_not():
-    # grep finds no HandleLidSwitch line (rc 1): a normal answer, the source reads it as unknown.
-    assert ssh_ro(HOST, "lid", runner=Fake(rc=1, out=b"")) == ""
-    assert ssh_ro(HOST, "wifi", runner=Fake(rc=1, out=b"")) == ""
+def test_keepawake_failure_is_a_clean_ssh_error_not_a_no_match():
+    # the op always exits 0 with a line per fact, so exit 1 is abnormal, never an empty answer
     with pytest.raises(SshError):
-        ssh_ro(HOST, "egress", runner=Fake(rc=1, out=b""))
+        ssh_ro(HOST, "keepawake", runner=Fake(rc=1, out=b""))
 
 
 def test_env_is_minimal(monkeypatch):

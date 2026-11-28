@@ -30,14 +30,20 @@ OPS: dict[str, str] = {
     "meminfo": "cat /proc/meminfo",
     "df": "df -P -k /",
     "workers": "ps -eo pid,etimes,comm,args --no-headers | grep -E '[R]unner.Worker|[R]unner.Listener'",
-    # Keep-awake facts (read only, opt-in per runner host): the effective lid switch setting,
-    # the Wi-Fi power save state of each wireless device, and the state of the egress filter unit.
-    "lid": "systemd-analyze cat-config systemd/logind.conf 2>/dev/null | grep -E '^HandleLidSwitch='",
-    "wifi": "for i in $(iw dev 2>/dev/null | awk '$1==\"Interface\"{print $2}'); do iw dev \"$i\" get power_save 2>/dev/null; done",
-    "egress": "systemctl show -p ActiveState --value ra-runner-egress.service",
+    # Keep-awake facts (read only, opt-in per runner host), one call, one line per fact:
+    # the live logind HandleLidSwitch property (busctl prints `s "value"`), the Wi-Fi power
+    # save state of the first wireless device that reports one, and the ActiveState of the
+    # egress filter unit. Every line is written even when its fact is empty; the command exits 0.
+    "keepawake": (
+        'echo "lid=$(busctl get-property org.freedesktop.login1 /org/freedesktop/login1 '
+        'org.freedesktop.login1.Manager HandleLidSwitch 2>/dev/null)"; '
+        'echo "wifi=$(for i in $(iw dev 2>/dev/null | awk \'$1=="Interface"{print $2}\'); '
+        'do iw dev "$i" get power_save 2>/dev/null; done | head -n 1)"; '
+        'echo "egress=$(systemctl show -p ActiveState --value ra-runner-egress.service 2>/dev/null)"'
+    ),
 }
 # Ops where grep finding no line (exit 1, empty output) is a normal answer, not an error.
-_NO_MATCH_OK = frozenset({"workers", "lid", "wifi"})
+_NO_MATCH_OK = frozenset({"workers"})
 
 _BASE_ARGV = (
     "ssh",
