@@ -7,6 +7,13 @@ release may change behavior, and the notes say so.
 
 ## [Unreleased]
 
+### Added
+
+- `fafo events`, a quiet change monitor. It prints one line per session that appears or goes
+  idle, per source that goes down or recovers, and per quota threshold (60 or 85 percent)
+  crossed upward. It prints nothing when nothing changes, is capped at 6 lines a minute, reads
+  the snapshot only through the checked reader, and exits cleanly on SIGINT or a closed pipe.
+
 ## [0.1.0]
 
 First release. FAFO is a read-only observer: it never kills, dispatches or merges anything.

@@ -165,6 +165,26 @@ Options: `--width N`, `--color`, `--quiet`, `--stale-after SECONDS` (and `--snap
 PS1='$(fafo line --quiet) \$ '
 ```
 
+### Change monitor
+
+`fafo events` reads the snapshot every `--interval` seconds (default 5, from 1 to 300) and prints
+one line for each meaningful change since the previous read. It runs until SIGINT or a closed
+pipe, then exits 0. It is display only: it never starts a process, sends a message or changes a
+file.
+
+- A session appears (a new session key), or a session goes idle (its activity moves from active
+  to idle). An idle session that stays idle prints nothing.
+- A source goes down, or recovers from down. A stale source prints nothing.
+- A quota value crosses 60 or 85 percent upward; one line shows the highest level crossed. Only
+  numeric quota values count. No source fills quota yet, so this line stays silent until one does.
+
+The first read is a baseline and prints nothing, and an unchanged snapshot prints nothing. Each
+line starts with a clock stamp and holds only fixed labels, counts and sanitized names. At most
+6 lines print in any 60 seconds; changes beyond that are counted and reported in one later line
+("N more changes not shown (rate cap)"). The snapshot is read only through the same owner, mode
+and size checks as the other readers, so a file that fails them prints nothing. Start it with
+`fafo events --interval 5` (`--snapshot` and `--config` work as in the other commands).
+
 ### Claude pane
 
 The Claude Code pane ships in this repository as the mod in `mods/claude-fafo` (plugin name

@@ -26,6 +26,7 @@ from ..config import load_config
 from ..model import Session
 from ..redact import sanitize_text
 from ..store import read_snapshot
+from .events import INTERVAL_DEFAULT, interval_arg
 from .table import format_json, format_sessions, format_table
 from .view import HelperPolicy, build_views, policy_from_config
 
@@ -222,6 +223,15 @@ def _cmd_line(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_events(args: argparse.Namespace) -> int:
+    """Quiet change monitor: one line per meaningful change, rate capped (see render/events.py)."""
+    from . import events as evmod
+
+    return evmod.run(
+        _snapshot_path(args), interval=args.interval, clock=_now, sleep=time.sleep, out=sys.stdout,
+    )
+
+
 def _cmd_tui(args: argparse.Namespace) -> int:
     path = _snapshot_path(args)
     try:
@@ -281,6 +291,17 @@ def add_render_commands(subparsers: Any) -> None:
         help=f"snapshot older than this counts as no collector (default {LINE_STALE_AFTER:g})",
     )
     ln.set_defaults(handler=_cmd_line)
+
+    ev = subparsers.add_parser(
+        "events", help="print one line per meaningful change, rate capped; runs until SIGINT"
+    )
+    _common(ev, session=False)
+    ev.add_argument(
+        "--interval", type=interval_arg, default=INTERVAL_DEFAULT, metavar="SECONDS",
+        help=f"seconds between reads, 1 to 300 (default {INTERVAL_DEFAULT:g}); at most 6 lines "
+        "a minute, the rest counted in one notice",
+    )
+    ev.set_defaults(handler=_cmd_events)
 
     u = subparsers.add_parser("tui", help="full-screen view (needs Textual)")
     _common(u)
