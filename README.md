@@ -161,7 +161,8 @@ intermediate process, no record matches and no session row appears.
 `fafo line` prints exactly one line from the snapshot, for a status bar or a shell prompt. It
 reads the snapshot once, with no network and no subprocess. Segments, in this order, each shown
 only while something is busy: `cl 2/5` (Claude sessions busy of total), `cx 1/3` (Codex
-processes using at least 1% CPU, of all Codex processes), `ol 1/2` (Ollama busy requests of
+processes whose activity is `active`, of all Codex processes; a process with no activity reading yet
+counts when it uses at least 1% CPU), `ol 1/2` (Ollama busy requests of
 loaded models; queued plus in-flight requests, shown as `99+` above 99), `gm 1` (Gemini processes using at least 1% CPU), `rn 1/4` (runners busy of
 total), `cp 1` (Copilot cloud runs running). A source that is down (its health status is
 `down`, an Ollama server is unreachable, or a runner is down) gets a trailing `!` (`ol!`), even

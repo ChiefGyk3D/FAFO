@@ -14,6 +14,9 @@ release may change behavior, and the notes say so.
   uses one matcher group per value (`startup`, `resume`). The caveats that remain unverified are
   stated: whether `command` runs as a shell string, the hook's environment and parent process, and
   an open upstream report that a trusted SessionStart hook may not run in the desktop app.
+- `fafo line` counts Codex workers by their activity field (`active` or `idle`, from
+  CPU time over recent samples). A worker with no activity reading yet still uses the
+  1% CPU rule, so `cx` counts are unchanged until a reading exists.
 
 ## [0.1.0]
 
