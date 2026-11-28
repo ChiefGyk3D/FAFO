@@ -51,6 +51,9 @@ export PIPX_BIN_DIR=$HOME/.local/bin
 export PIPX_MAN_DIR=$HOME/.local/share/man
 mkdir -p -- "$HOME" "$XDG_CONFIG_HOME" || die "cannot create home"
 snapshot=$state/snapshot.json
+# The unit check's runtime directory: inside the work directory, so it is removed with it.
+runtime=$work/rt
+mkdir -p -- "$runtime" || die "cannot create runtime dir"
 
 step() {
     printf '== %s\n' "$*"
@@ -67,7 +70,7 @@ fafo=$HOME/.local/bin/fafo
 step "fafo --version"
 timeout 30 "$fafo" --version < /dev/null || die "fafo --version failed"
 step "user unit file"
-timeout 60 "$here/check_unit_file.sh" "$unit" < /dev/null || die "unit file check failed"
+timeout 60 "$here/check_unit_file.sh" "$unit" "$runtime" < /dev/null || die "unit file check failed"
 step "fafo doctor"
 # Exit 0 or 1 only (1: some source is down or stale), a `host ok` line, no traceback; the rule lives in
 # check_doctor_output.py. Output goes to a file inside the work directory, then is shown.

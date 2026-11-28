@@ -9,7 +9,10 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "scripts"
@@ -72,8 +75,17 @@ def run(args, env, timeout=180):
     )
 
 
-def fake_pipx_env(tmp_path: Path, fafo_src: Path | None) -> dict:
-    home = tmp_path / "home"
+@pytest.fixture
+def short_base():
+    # The user bus socket path (runtime dir + /bus) must fit in 108 bytes, so the work directory
+    # is kept short here; pytest's tmp_path is too long for the unit check's runtime directory.
+    d = Path(tempfile.mkdtemp(prefix="fh"))
+    yield d
+    shutil.rmtree(d, ignore_errors=True)
+
+
+def fake_pipx_env(tmp_path: Path, fafo_src: Path | None, base: Path) -> dict:
+    home = base / "home"
     fakebin = write_exec(tmp_path / "fakebin" / "pipx", FAKE_PIPX)
     env = base_env(home)
     env["PATH"] = f"{fakebin.parent}{os.pathsep}{env['PATH']}"
@@ -107,58 +119,58 @@ def run_clean_install(tmp_path, env, unit=None):
 # ---- clean_install_check.sh: entry point and doctor ----------------------------------------
 
 
-def test_clean_install_passes_with_good_entry_point(tmp_path):
-    env = fake_pipx_env(tmp_path, good_fafo(tmp_path))
+def test_clean_install_passes_with_good_entry_point(tmp_path, short_base):
+    env = fake_pipx_env(tmp_path, good_fafo(tmp_path), short_base)
     res = run_clean_install(tmp_path, env)
     assert res.returncode == 0, res.stdout + res.stderr
     assert "== ok" in res.stdout and "doctor exit=0" in res.stdout
 
 
-def test_clean_install_work_dir_is_under_home_share_and_removed(tmp_path):
-    env = fake_pipx_env(tmp_path, good_fafo(tmp_path))
+def test_clean_install_work_dir_is_under_home_share_and_removed(tmp_path, short_base):
+    env = fake_pipx_env(tmp_path, good_fafo(tmp_path), short_base)
     res = run_clean_install(tmp_path, env)
     assert res.returncode == 0, res.stdout + res.stderr
     pipx_homes = pipx_values(tmp_path, "PIPX_HOME")
     assert pipx_homes, "fake pipx was never called"
-    root = tmp_path / "home" / ".local" / "share" / "fafo-dev"
+    root = short_base / "home" / ".local" / "share" / "fafo-dev"
     for p in pipx_homes:
         assert Path(p).is_relative_to(root), p
         assert not Path(p).exists(), "work directory was not removed"
     assert root.is_dir() and list(root.glob("fafo-clean-install.*")) == []
 
 
-def test_clean_install_pins_pipx_dirs_inside_work_dir(tmp_path):
+def test_clean_install_pins_pipx_dirs_inside_work_dir(tmp_path, short_base):
     # an inherited PIPX_BIN_DIR or PIPX_MAN_DIR must not send the install outside the work directory
-    env = fake_pipx_env(tmp_path, good_fafo(tmp_path))
+    env = fake_pipx_env(tmp_path, good_fafo(tmp_path), short_base)
     outside = tmp_path / "outside"
     env["PIPX_BIN_DIR"] = str(outside / "bin")
     env["PIPX_MAN_DIR"] = str(outside / "man")
     res = run_clean_install(tmp_path, env)
     assert res.returncode == 0, res.stdout + res.stderr
     assert not outside.exists(), "install wrote outside the work directory"
-    root = tmp_path / "home" / ".local" / "share" / "fafo-dev"
+    root = short_base / "home" / ".local" / "share" / "fafo-dev"
     for key in ("PIPX_HOME", "PIPX_BIN_DIR", "PIPX_MAN_DIR"):
         values = pipx_values(tmp_path, key)
         assert values, key
         assert all(Path(v).is_relative_to(root) for v in values), (key, values)
 
 
-def test_clean_install_fails_when_pipx_installs_no_entry_point(tmp_path):
-    env = fake_pipx_env(tmp_path, None)
+def test_clean_install_fails_when_pipx_installs_no_entry_point(tmp_path, short_base):
+    env = fake_pipx_env(tmp_path, None, short_base)
     res = run_clean_install(tmp_path, env)
     assert res.returncode != 0
     assert "console script missing" in res.stderr
 
 
-def test_clean_install_fails_when_fafo_version_fails(tmp_path):
-    env = fake_pipx_env(tmp_path, write_exec(tmp_path / "src" / "fafo", BAD_VERSION_FAFO))
+def test_clean_install_fails_when_fafo_version_fails(tmp_path, short_base):
+    env = fake_pipx_env(tmp_path, write_exec(tmp_path / "src" / "fafo", BAD_VERSION_FAFO), short_base)
     res = run_clean_install(tmp_path, env)
     assert res.returncode != 0
     assert "fafo --version failed" in res.stderr
 
 
-def test_clean_install_fails_when_doctor_prints_traceback(tmp_path):
-    env = fake_pipx_env(tmp_path, write_exec(tmp_path / "src" / "fafo", TRACEBACK_FAFO))
+def test_clean_install_fails_when_doctor_prints_traceback(tmp_path, short_base):
+    env = fake_pipx_env(tmp_path, write_exec(tmp_path / "src" / "fafo", TRACEBACK_FAFO), short_base)
     res = run_clean_install(tmp_path, env)
     assert res.returncode != 0
     assert "doctor output refused" in res.stderr
@@ -167,15 +179,15 @@ def test_clean_install_fails_when_doctor_prints_traceback(tmp_path):
 # ---- clean_install_check.sh: user unit -----------------------------------------------------
 
 
-def test_clean_install_passes_with_shipped_unit(tmp_path):
-    env = fake_pipx_env(tmp_path, good_fafo(tmp_path))
+def test_clean_install_passes_with_shipped_unit(tmp_path, short_base):
+    env = fake_pipx_env(tmp_path, good_fafo(tmp_path), short_base)
     res = run_clean_install(tmp_path, env)
     assert res.returncode == 0, res.stdout + res.stderr
     assert "unit file ok" in res.stdout
 
 
-def test_clean_install_fails_when_unit_is_broken(tmp_path):
-    env = fake_pipx_env(tmp_path, good_fafo(tmp_path))
+def test_clean_install_fails_when_unit_is_broken(tmp_path, short_base):
+    env = fake_pipx_env(tmp_path, good_fafo(tmp_path), short_base)
     bad = tmp_path / "broken.service"
     bad.write_text(
         UNIT.read_text(encoding="utf-8").replace("ExecStart=%h/.local/bin/fafo run",
@@ -200,10 +212,16 @@ def unit_env(tmp_path: Path, with_binary: bool = True, executable: bool = True) 
     return base_env(home)
 
 
+def runtime_dir(tmp_path: Path) -> Path:
+    rt = tmp_path / "rt"
+    rt.mkdir(exist_ok=True)
+    return rt
+
+
 def run_unit_check(tmp_path, env, unit_text):
     unit = tmp_path / "fafo.service"
     unit.write_text(unit_text, encoding="utf-8")
-    return run(["bash", str(UNIT_CHECK), str(unit)], env, timeout=60)
+    return run(["bash", str(UNIT_CHECK), str(unit), str(runtime_dir(tmp_path))], env, timeout=60)
 
 
 SHIPPED = UNIT.read_text(encoding="utf-8")
@@ -244,6 +262,44 @@ def test_unit_check_uses_user_scope(tmp_path):
     assert "unit file check failed" in res.stderr
 
 
+def test_unit_check_needs_a_runtime_dir_argument(tmp_path):
+    unit = tmp_path / "fafo.service"
+    unit.write_text(SHIPPED, encoding="utf-8")
+    res = run(["bash", str(UNIT_CHECK), str(unit)], unit_env(tmp_path), timeout=60)
+    assert res.returncode != 0
+    assert "usage" in res.stderr
+
+
+def test_unit_check_refuses_a_runtime_path_too_long_for_the_bus_socket(tmp_path):
+    long_rt = tmp_path / ("r" * 110)
+    long_rt.mkdir()
+    unit = tmp_path / "fafo.service"
+    unit.write_text(SHIPPED, encoding="utf-8")
+    res = run(["bash", str(UNIT_CHECK), str(unit), str(long_rt)], unit_env(tmp_path), timeout=60)
+    assert res.returncode != 0
+    assert "runtime directory path too long for the user bus socket" in res.stderr
+
+
+def scripts_code_lines(text: str) -> list:
+    return [ln for ln in text.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
+
+
+def uses_tmp(text: str) -> bool:
+    return any("/tmp" in ln for ln in scripts_code_lines(text))
+
+
+def test_scripts_never_use_tmp():
+    for name in ("clean_install_check.sh", "check_unit_file.sh"):
+        text = (SCRIPTS / name).read_text(encoding="utf-8")
+        assert not uses_tmp(text), name
+
+
+def test_tmp_guard_bites():
+    # negative case: a code line that makes a directory under /tmp must be flagged
+    assert uses_tmp("rt=$(mktemp -d -- /tmp/fafo-unit.XXXXXXXX)\n")
+    assert not uses_tmp("# the work directory is never under /tmp\nmkdir -p x\n")
+
+
 def test_unit_check_fails_without_systemd_analyze(tmp_path):
     empty = tmp_path / "emptypath"
     empty.mkdir()
@@ -253,7 +309,7 @@ def test_unit_check_fails_without_systemd_analyze(tmp_path):
     assert bash is not None
     unit = tmp_path / "fafo.service"
     unit.write_text(SHIPPED, encoding="utf-8")
-    res = run([bash, str(UNIT_CHECK), str(unit)], env, timeout=60)
+    res = run([bash, str(UNIT_CHECK), str(unit), str(runtime_dir(tmp_path))], env, timeout=60)
     assert res.returncode != 0
     assert "systemd-analyze" in res.stderr
 
