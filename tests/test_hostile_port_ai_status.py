@@ -26,6 +26,8 @@ from fafo.render.line import render_line
 from fafo.render.table import format_table
 from fafo.render.view import build_views
 from fafo.source import Ctx
+from fafo.sources import codex as codex_source
+from fafo.sources.codex import CodexSource
 from fafo.sources.codex_jobs import CodexJobsSource
 from fafo.sources.ollama import HttpResponse, OllamaSource
 from fafo.store import write_snapshot
@@ -39,6 +41,7 @@ NL = chr(10)
 URL = "http://localhost:11434"
 CTX = Ctx(cfg=SourceCfg(), clock=lambda: NOW, log=logging.getLogger("test.hostile_port"))
 RUN_A = "A" * 50
+SHOW_ARGS = {"exec", "resume", "--resume", "--model"}
 HOSTILE_KIND = "res" + ESC + "]0;pwn" + BEL + "c"
 HOSTILE_PHASE = "do" + ESC + "[2Jne"
 HOSTILE_TITLE = (
@@ -222,3 +225,58 @@ def test_cli_table_output_is_clean_end_to_end(tmp_path):
     assert run.returncode == 0, run.stderr[-300:]
     assert _control_chars(run.stdout) == []
     assert "il;rm$(id)" in run.stdout
+
+
+# ---- Codex process table (source layer; the reviewer's gap on PR #122) ----
+
+
+class _StubProc:
+    """The psutil.Process methods CodexSource reads, with a hostile command line."""
+
+    def __init__(self, pid, argv):
+        self.pid = pid
+        self._argv = argv
+
+    def ppid(self):
+        return 1
+
+    def cmdline(self):
+        return list(self._argv)
+
+    def cpu_percent(self, interval=None):
+        return 1.5
+
+    def memory_info(self):
+        return type("Mem", (), {"rss": 4096})()
+
+    def create_time(self):
+        return 100.0
+
+
+def test_codex_process_source_cleans_hostile_argv_before_render():
+    argv = [
+        "codex",
+        "exec",
+        "--model",
+        "ev" + chr(1) + chr(2) + "il;rm$(id)" + chr(3) + "café",
+        ESC + "[31mred" + BEL,
+    ]
+    result = CodexSource(lister=lambda: [_StubProc(500, argv)], show_args=SHOW_ARGS).collect(CTX)
+    assert len(result.procs) == 1, "codex process was not collected"
+    cmd = result.procs[0].cmd
+    assert _control_chars(cmd) == [], "source layer must strip controls from the command"
+    assert "il;rm$(id)" in cmd, "shell text must stay as inert text"
+    assert ESC not in cmd and BEL not in cmd
+    assert "<arg>" in cmd, "a positional argument that is not shown must stay masked"
+
+
+def test_codex_process_source_does_not_trust_redaction_alone(monkeypatch):
+    # The source cleans its own output too: if the redactor ever passed controls through, the
+    # command must still come out clean. This is the layer that the argv test cannot reach.
+    hostile = "codex --model ev" + chr(1) + "il;rm$(id)" + chr(3) + " " + ESC + "[31mred" + BEL
+    monkeypatch.setattr(codex_source, "redact_argv", lambda *a, **k: hostile)
+    argv = ["codex", "exec"]
+    result = CodexSource(lister=lambda: [_StubProc(500, argv)], show_args=SHOW_ARGS).collect(CTX)
+    cmd = result.procs[0].cmd
+    assert _control_chars(cmd) == [] and ESC not in cmd and BEL not in cmd
+    assert "il;rm$(id)" in cmd
