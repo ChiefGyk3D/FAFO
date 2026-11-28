@@ -61,9 +61,11 @@ python3 -m venv ~/.local/share/fafo-venv
 ### You are here
 
 `fafo table`, `fafo sessions` and `fafo tui` take `--session ID` to mark one session id as
-yours. `--session auto` finds it by process ancestry: the nearest parent process that is a
-Claude or Codex session in the snapshot. It only works when the command runs from a terminal
-inside that session's process tree. With no match, nothing is marked.
+yours. `--session auto` first tries process ancestry: the nearest parent process that is a
+Claude or Codex session in the snapshot. That finds a match only when the command runs from a
+terminal inside that session's process tree. If none matches, auto then marks the newest Claude
+session in the snapshot (the one that started last). With no Claude session at all, nothing is
+marked.
 
 ### Using FAFO with Codex
 

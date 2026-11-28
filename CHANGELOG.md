@@ -13,9 +13,14 @@ release may change behavior, and the notes say so.
   idle, per source that goes down or recovers, and per quota threshold (60 or 85 percent)
   crossed upward. It prints nothing when nothing changes, is capped at 6 lines a minute, reads
   the snapshot only through the checked reader, and exits cleanly on SIGINT or a closed pipe.
+- The Claude pane header takes a text color from the provider of the current session: Claude and Codex
+  have their own, other providers keep the default. The colors come from a fixed table in the mod; a
+  color string in `views.json` is never used. Dark theme text colors only, no fills.
 
 ### Changed
 
+- `--session auto` falls back to the newest Claude session in the snapshot when no process
+  ancestor matches. Display only: it marks that session as yours and triggers nothing.
 - `fafo line` counts Codex workers by their activity field (`active` or `idle`, from
   CPU time over recent samples). A worker with no activity reading yet still uses the
   1% CPU rule, so `cx` counts are unchanged until a reading exists.
