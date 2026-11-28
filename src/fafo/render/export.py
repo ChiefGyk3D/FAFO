@@ -104,6 +104,8 @@ def views_to_dict(
     doc["banner"] = None
     if doc.get("jobs") is None:
         doc.pop("jobs", None)  # additive key: absent unless a jobs source ran
+    if doc.get("totals") is None:
+        doc.pop("totals", None)  # additive key: absent without a snapshot
     doc["age_s"] = _finite(views.age_s)
     for node in doc["sessions"]:
         node["is_current"] = False

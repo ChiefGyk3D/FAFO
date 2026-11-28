@@ -7,6 +7,13 @@ release may change behavior, and the notes say so.
 
 ## [Unreleased]
 
+### Added
+
+- `fafo table` prints a `TOTAL` line under the header (Claude processes and CPU, Codex active and
+  idle, Ollama loaded models and in-flight calls, Gemini processes), and labels the host figures
+  `[machine]` and the quota section `[account]`. Segments that do not fit the width are dropped whole.
+  The Claude pane's `views.json` gains the same counts as an additive `totals` key (absent without a snapshot).
+
 ## [0.1.0]
 
 First release. FAFO is a read-only observer: it never kills, dispatches or merges anything.
