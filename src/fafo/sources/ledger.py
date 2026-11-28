@@ -161,20 +161,21 @@ def _summarize(lines: list[bytes], now: float) -> LedgerSummary:
         if type(kind) is not str:
             invalid += 1
             continue
-        if ts <= now and (newest is None or ts > newest):
-            newest = ts
-        if datetime.fromtimestamp(ts).astimezone().date() == today:
-            entries += 1
+        call = None
         if kind in (_START, _END):
             call = _call_id(doc.get("call_id"))
             if call is None:
-                invalid += 1
+                invalid += 1  # a malformed call row counts nowhere, not even as an entry
                 continue
-            if kind == _END:
-                ended.add(call)
-            elif datetime.fromtimestamp(ts).astimezone().date() == today:
-                job = doc.get("job")
-                starts[call] = (ts, masked_text(job, MAX_JOB, MAX_LINE) if type(job) is str else "")
+        if newest is None or ts > newest:
+            newest = ts  # rows up to SKEW_S ahead are valid, so they set the newest too
+        if datetime.fromtimestamp(ts).astimezone().date() == today:
+            entries += 1
+        if kind == _END:
+            ended.add(call)
+        elif kind == _START and datetime.fromtimestamp(ts).astimezone().date() == today:
+            job = doc.get("job")
+            starts[call] = (ts, masked_text(job, MAX_JOB, MAX_LINE) if type(job) is str else "")
     open_calls = [(ts, job) for call, (ts, job) in starts.items() if call not in ended]
     open_calls.sort(key=lambda t: t[0])
     inflight = [

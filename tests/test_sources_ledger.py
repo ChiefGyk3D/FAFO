@@ -69,6 +69,26 @@ def test_counts_today_newest_age_and_in_flight(tmp_path):
     assert s.invalid == 0
 
 
+def test_row_within_skew_counts_as_newest_with_zero_age(tmp_path):
+    # Valid rows up to SKEW_S ahead count; the newest must not drop them to None.
+    p = write(tmp_path / "l.jsonl", [row("call_start", "c1", iso(NOW + 30))])
+    s = collect(p).ledger
+    assert s.entries_today == 1
+    assert s.newest_age == 0.0
+    assert s.invalid == 0
+
+
+def test_invalid_call_id_does_not_count_or_set_newest(tmp_path):
+    bad_ids = [json.dumps({"type": "call_start", "call_id": "", "ts": TODAY_A, "job": "j"}),
+               json.dumps({"type": "call_end", "call_id": "x" * 500, "ts": TODAY_A}),
+               json.dumps({"type": "call_start", "ts": TODAY_A, "job": "j"})]
+    p = write(tmp_path / "l.jsonl", bad_ids)
+    s = collect(p).ledger
+    assert s.entries_today == 0
+    assert s.newest_age is None
+    assert s.invalid == 3
+
+
 def test_bad_rows_are_invalid_and_never_counted(tmp_path):
     future = iso(NOW + 3600)
     p = write(tmp_path / "l.jsonl", [
