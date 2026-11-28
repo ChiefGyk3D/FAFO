@@ -9,6 +9,7 @@ import os
 import re
 import sys
 import types
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -288,13 +289,36 @@ def test_auto_end_to_end(snap_path, monkeypatch, capfdbinary):
     assert out.splitlines()[0].startswith("* ")
 
 
-def test_auto_without_match_is_silent(snap_path, capfdbinary):
-    code, out, err, _ = run(capfdbinary, "table", "--snapshot", str(snap_path), "--session", "auto")
+def claude_at(pid, sid, name, started, agent="claude"):
+    return replace(sess(pid, sid, name, agent=agent), started=started)
+
+
+def test_auto_without_match_marks_newest_claude(tmp_path, capfdbinary):
+    p = tmp_path / "s.json"
+    write_snapshot(p, snap_with(claude_at(100, SID_A, "older", NOW - 900),
+                                claude_at(200, SID_B, "newest", NOW - 100)))
+    code, out, err, _ = run(capfdbinary, "table", "--snapshot", str(p), "--session", "auto")
+    assert code == 0 and err == ""
+    assert "you are here: newest" in out
+    assert "you are here: older" not in out
+    _, out, _, _ = run(capfdbinary, "sessions", "--snapshot", str(p), "--session", "auto")
+    marked = [line for line in out.splitlines() if line.startswith("* ")]
+    assert len(marked) == 1 and "newest" in marked[0]
+
+
+def test_auto_without_any_claude_session_marks_nothing(tmp_path, capfdbinary):
+    p = tmp_path / "s.json"
+    write_snapshot(p, snap_with(claude_at(200, "cod-1", "codexy", NOW - 10, agent="codex")))
+    code, out, err, _ = run(capfdbinary, "table", "--snapshot", str(p), "--session", "auto")
     assert code == 0 and err == ""
     assert "you are here" not in out and "unknown session" not in out
-    assert out == format_table(build_views(
-        snap_with(sess(100, SID_A, "src-1"), sess(200, SID_B, "src-2", "beta-proj")), NOW),
-        commands.default_width())
+
+
+def test_auto_missing_snapshot_marks_nothing(tmp_path, capfdbinary):
+    code, out, err, _ = run(capfdbinary, "table", "--snapshot", str(tmp_path / "none.json"),
+                            "--session", "auto")
+    assert code == 0 and err == ""
+    assert "you are here" not in out
 
 
 def test_auto_passes_resolved_id_to_tui(snap_path, monkeypatch, capfdbinary):
@@ -303,6 +327,61 @@ def test_auto_passes_resolved_id_to_tui(snap_path, monkeypatch, capfdbinary):
     run(capfdbinary, "tui", "--snapshot", str(snap_path), "--session", "auto")
     run(capfdbinary, "tui", "--snapshot", str(snap_path))
     assert [c[1] for c in calls] == [SID_B, None]
+
+
+def test_auto_tui_falls_back_to_newest_claude(tmp_path, monkeypatch, capfdbinary):
+    calls = fake_tui(monkeypatch)
+    p = tmp_path / "s.json"
+    write_snapshot(p, snap_with(claude_at(100, SID_A, "older", NOW - 900),
+                                claude_at(200, SID_B, "newest", NOW - 100)))
+    run(capfdbinary, "tui", "--snapshot", str(p), "--session", "auto")
+    assert [c[1] for c in calls] == [SID_B]
+
+
+# ---- auto resolution: ancestry first, then the newest Claude session ----------------------
+
+SID_C = "33333333-cccc-4ccc-8ccc-000000000003"
+
+
+def test_fallback_picks_newest_claude_when_no_ancestor_matches():
+    snap = snap_with(claude_at(100, SID_A, "old", NOW - 900),
+                     claude_at(200, SID_B, "new", NOW - 100),
+                     claude_at(300, SID_C, "mid", NOW - 500))
+    assert commands._current_id("auto", snap) == SID_B
+
+
+def test_fallback_skips_newer_non_claude_sessions():
+    snap = snap_with(claude_at(100, SID_A, "old", NOW - 900),
+                     claude_at(200, "cod-1", "cx", NOW - 10, agent="codex"),
+                     claude_at(300, "gem-1", "gm", NOW - 5, agent="gemini"))
+    assert commands._current_id("auto", snap) == SID_A
+
+
+def test_fallback_none_without_any_claude_session():
+    assert commands._current_id("auto", snap_with(claude_at(200, "cod-1", "cx", NOW - 10,
+                                                            agent="codex"))) is None
+
+
+def test_fallback_tie_on_start_time_is_deterministic():
+    snap = snap_with(claude_at(100, SID_A, "a", NOW - 100), claude_at(200, SID_B, "b", NOW - 100))
+    assert commands._current_id("auto", snap) == commands._current_id("auto", snap) == SID_B
+
+
+def test_ancestry_match_beats_newer_fallback(monkeypatch):
+    monkeypatch.setattr(commands, "_parent_of", chain(4000, 100, 1))
+    snap = snap_with(claude_at(100, SID_A, "matched", NOW - 900),
+                     claude_at(200, SID_B, "newer", NOW - 10))
+    assert commands._current_id("auto", snap) == SID_A
+
+
+def test_fallback_never_applies_to_explicit_id():
+    snap = snap_with(claude_at(200, SID_B, "newest", NOW - 10))
+    assert commands._current_id(SID_A, snap) == SID_A
+    assert commands._current_id(None, snap) is None
+
+
+def test_no_snapshot_means_no_fallback():
+    assert commands._current_id("auto", None) is None
 
 
 # ---- hostile text, width -------------------------------------------------------------------
@@ -371,6 +450,7 @@ def test_help_documents_auto_limit(capsys):
         cli.main(["table", "--help"])
     flat = " ".join(capsys.readouterr().out.split())
     assert "terminal inside a Claude or Codex session" in flat
+    assert "newest Claude session" in flat
 
 
 # ---- example systemd unit ------------------------------------------------------------------

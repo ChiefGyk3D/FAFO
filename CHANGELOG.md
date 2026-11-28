@@ -7,6 +7,11 @@ release may change behavior, and the notes say so.
 
 ## [Unreleased]
 
+### Changed
+
+- `--session auto` falls back to the newest Claude session in the snapshot when no process
+  ancestor matches. Display only: it marks that session as yours and triggers nothing.
+
 ## [0.1.0]
 
 First release. FAFO is a read-only observer: it never kills, dispatches or merges anything.
