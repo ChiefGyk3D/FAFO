@@ -458,3 +458,20 @@ def test_opt_out_turns_it_off_and_it_is_not_built(tmp_path):
     cfg = load_config(f)
     assert cfg.sources["codex_quota"].enabled is False
     assert not [s for s in build(cfg, {}).sources if s.name == "codex_quota"]
+
+
+def test_default_interval_of_quota_source_is_thirty_seconds():
+    # Owner-visible cadence: the on-by-default quota source must not poll every 2 seconds.
+    from fafo.config import load_config
+
+    cfg = load_config(None)
+    assert cfg.sources["codex_quota"].interval_s == 30
+    assert cfg.sources["host"].interval_s == 2.0  # the other sources keep the general default
+
+
+def test_explicit_quota_interval_wins_over_the_default(tmp_path):
+    from fafo.config import load_config
+
+    f = tmp_path / "iv.toml"
+    f.write_text("[sources.codex_quota]\ninterval_s = 5\n")
+    assert load_config(f).sources["codex_quota"].interval_s == 5
