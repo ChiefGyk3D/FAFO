@@ -15,6 +15,8 @@ release may change behavior, and the notes say so.
 
 ### Changed
 
+- `--session auto` falls back to the newest Claude session in the snapshot when no process
+  ancestor matches. Display only: it marks that session as yours and triggers nothing.
 - `fafo line` counts Codex workers by their activity field (`active` or `idle`, from
   CPU time over recent samples). A worker with no activity reading yet still uses the
   1% CPU rule, so `cx` counts are unchanged until a reading exists.
