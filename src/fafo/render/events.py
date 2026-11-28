@@ -82,11 +82,17 @@ def _number(value: object) -> float | None:
 def state_of(snap: Snapshot) -> State:
     sessions = {f"{s.agent}:{s.session_id or s.pid}": (s.agent, s.activity) for s in snap.sessions}
     health = {h.name: h.status for h in snap.health}
-    quota = {}
-    for key, value in snap.quota.items():
+    quota: dict[str, float] = {}
+    for provider, value in snap.quota.items():
+        # The collector writes provider -> window -> value; a top-level number is kept as is.
         number = _number(value)
         if number is not None:
-            quota[key] = number
+            quota[str(provider)] = number
+        elif isinstance(value, dict):
+            for window, nested in value.items():
+                number = _number(nested)
+                if number is not None:
+                    quota[f"{provider}/{window}"] = number
     return State(sessions, health, quota)
 
 
@@ -114,7 +120,7 @@ def diff(prev: State | None, cur: State) -> Diff:
         was_status = prev.health.get(name)
         if status == "down" and was_status != "down":
             add(Event("down", _label(name), 0.0, 0.0))
-        elif status != "down" and was_status == "down":
+        elif status == "ok" and was_status == "down":  # stale or absent is not healthy: silent
             add(Event("recovered", _label(name), 0.0, 0.0))
     for key, percent in cur.quota.items():
         was_percent = prev.quota.get(key, 0.0)  # a key first seen counts up from zero
@@ -122,6 +128,18 @@ def diff(prev: State | None, cur: State) -> Diff:
         if crossed:
             add(Event("quota", _label(key), percent, max(crossed)))
     return Diff(found, overflow)
+
+
+def carry(prev: State | None, cur: State) -> State:
+    """The state to remember after a read. A source that was down stays down in memory while
+    it reads stale, absent or not at all, so its return to ok is still seen as a recovery."""
+    if prev is None:
+        return cur
+    health = dict(cur.health)
+    for name, was in prev.health.items():
+        if was == "down" and health.get(name) not in ("ok", "down"):
+            health[name] = "down"
+    return State(cur.sessions, health, cur.quota)
 
 
 class RateCap:
@@ -216,7 +234,7 @@ def run(
                 now = clock()
                 cur = state_of(snap)
                 result = diff(prev, cur)
-                prev = cur
+                prev = carry(prev, cur)
                 for event in result.events:
                     if gate.offer(now):
                         out.write(format_event(event, now) + "\n")

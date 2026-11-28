@@ -143,6 +143,58 @@ def test_state_of_snapshot_collects_keys():
     assert st.quota == {"5h": 1.0}
 
 
+def test_quota_nested_window_crossing_is_reported():
+    """The collector writes provider -> window -> value; a window crossing 60 must show."""
+    prev = ev.state_of(snap(quota={"claude": {"5h": 55}}))
+    cur = ev.state_of(snap(quota={"claude": {"5h": 61}}))
+    assert [(e.kind, e.subject, e.limit) for e in ev.diff(prev, cur).events] == [
+        ("quota", "claude/5h", 60.0)
+    ]
+
+
+def test_state_of_nested_quota_keeps_numbers_only():
+    s = snap(quota={"claude": {"5h": 41, "wk": "x", "t": True, "n": float("inf")}})
+    assert ev.state_of(s).quota == {"claude/5h": 41.0}
+
+
+def test_nested_quota_under_threshold_is_silent():
+    prev = ev.state_of(snap(quota={"claude": {"5h": 10}}))
+    cur = ev.state_of(snap(quota={"claude": {"5h": 40}}))
+    assert ev.diff(prev, cur).events == []
+
+
+def test_source_recovers_only_when_ok():
+    """down -> stale and down -> absent are not recoveries; down -> ok is."""
+    for to in ("stale", "absent"):
+        d = ev.diff(state(health={"codex": "down"}), state(health={"codex": to}))
+        assert d.events == [], to
+    stale_then_ok = ev.diff(state(health={"codex": "stale"}), state(health={"codex": "ok"}))
+    assert stale_then_ok.events == []  # never went down: not a recovery
+
+
+def test_recovery_after_a_stale_gap_is_still_reported(tmp_path):
+    """down -> stale -> ok is one recovery, reported once, when the source is back to ok."""
+    out = io.StringIO()
+    clock = FakeClock()
+    seq = [snap(health={"codex": "ok"}), snap(health={"codex": "down"}),
+           snap(health={"codex": "stale"}), snap(health={"codex": "ok"})]
+    ev.run(tmp_path / "snap.json", interval=1.0, clock=clock, sleep=FakeSleep(clock), out=out,
+           ticks=len(seq), reader=Reader(seq))
+    lines = out.getvalue().splitlines()
+    assert [line.split(" ", 1)[1] for line in lines] == [
+        "source down: codex", "source recovered: codex"]
+
+
+def test_stale_gap_without_down_prints_nothing(tmp_path):
+    out = io.StringIO()
+    clock = FakeClock()
+    seq = [snap(health={"codex": "ok"}), snap(health={"codex": "stale"}),
+           snap(health={"codex": "ok"})]
+    ev.run(tmp_path / "snap.json", interval=1.0, clock=clock, sleep=FakeSleep(clock), out=out,
+           ticks=len(seq), reader=Reader(seq))
+    assert out.getvalue() == ""
+
+
 # -- rate cap --------------------------------------------------------------------------------
 
 
