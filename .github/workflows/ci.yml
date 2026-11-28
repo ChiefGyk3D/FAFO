@@ -56,9 +56,6 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-    defaults:
-      run:
-        working-directory: mods/claude-fafo
     steps:
       # Egress block, same pin and allow-list shape as the GYST jobs. The hosts are the checkout (github.com,
       # api.github.com), npm ci (registry.npmjs.org; the lockfile resolves only there) and the runner's own results
@@ -78,9 +75,13 @@ jobs:
           persist-credentials: false
       # Pinned TypeScript from the lockfile (integrity hashes), no install scripts; the API types are the vendored copy.
       - name: Install the pinned TypeScript
-        run: npm ci --ignore-scripts --no-audit --no-fund
+        run: |
+          cd mods/claude-fafo
+          npm ci --ignore-scripts --no-audit --no-fund
       - name: Type-check the hooks module
-        run: npx --no-install tsc -p .
+        run: |
+          cd mods/claude-fafo
+          npx --no-install tsc -p .
 
   ci-green:
     name: CI green
