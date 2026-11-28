@@ -626,7 +626,7 @@ def build_views(
 
     host = _host_view(snap.host)
     jobs = _jobs_view(snap.jobs) if snap.jobs is not None else None
-    totals = _totals_view(snap, shown_llms)
+    totals = _totals_view(snap, snap.llms)  # all servers: TOTAL is summed over the snapshot
     return Views(
         status=status,
         age_s=age,

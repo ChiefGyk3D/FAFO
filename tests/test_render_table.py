@@ -327,3 +327,17 @@ def test_total_line_drops_trailing_segments_to_fit_width():
 
 def test_total_line_absent_without_collector():
     assert "TOTAL" not in format_table(build_views(None, NOW), 144)
+
+
+def test_total_counts_servers_hidden_from_the_display():
+    # FAFO#106 review: TOTAL is summed over the snapshot, so a server past the display cap still counts.
+    from fafo.model import MAX_LLM_SERVERS
+
+    snap = golden_snapshot()
+    snap.llms = [
+        LlmServer(models=[LoadedModel(f"m-{i}", 1024**3, 4000, NOW + 60)], queue=1,
+                  inflight=[Inflight(f"m-{i}", None, NOW - 1)], gpu={}, name=f"s{i}")
+        for i in range(MAX_LLM_SERVERS + 1)
+    ]
+    line = next(x for x in format_table(views(snap), 200).splitlines() if x.startswith("TOTAL"))
+    assert f"ollama {MAX_LLM_SERVERS + 1} loaded {MAX_LLM_SERVERS + 1} in-flight" in line
