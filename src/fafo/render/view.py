@@ -264,6 +264,7 @@ class JobsView:
 class QuotaLine:
     name: str
     text: str
+    stale: bool = False  # any window in the row is stale: the page dims it
 
 
 @dataclass
@@ -444,6 +445,12 @@ def _window_text(w: dict, now: float) -> str:
     return text
 
 
+def _row_stale(val: object) -> bool:
+    if not isinstance(val, dict):
+        return False
+    return any(isinstance(w, dict) and w.get("stale") is True for w in val.values())
+
+
 def _quota_lines(quota: dict, now: float = 0.0) -> list[QuotaLine]:
     def fmt(v: object) -> str:
         n = _num(v)
@@ -461,7 +468,7 @@ def _quota_lines(quota: dict, now: float = 0.0) -> list[QuotaLine]:
             text = "  ".join(parts)
         else:
             text = fmt(val)
-        out.append(QuotaLine(_s(key, 32), text))
+        out.append(QuotaLine(_s(key, 32), text, _row_stale(val)))
     return out
 
 

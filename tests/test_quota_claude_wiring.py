@@ -118,3 +118,25 @@ def test_error_detail_hostile_cache_message_falls_back_to_class(tmp_path):
     detail = cli._error_detail(cfg, exc)
     assert detail == "QuotaCacheError"
     assert "HOSTILE" not in detail and "secret" not in detail
+
+
+def test_view_row_flags_stale_and_fresh():
+    q = {"claude": {"weekly": _win(63.0, None, stale=True, as_of=NOW - 7200)}}
+    assert build_views(snap(quota=q), NOW).quota[0].stale is True
+    fresh = {"claude": {"weekly": _win(63.0, 3 * 86400)}}
+    assert build_views(snap(quota=fresh), NOW).quota[0].stale is False
+
+
+def test_quota_page_dims_stale_row_only():
+    from fafo.render.tui import build_quota_page
+
+    q = {
+        "claude": {"weekly": _win(63.0, None, stale=True, as_of=NOW - 7200)},
+        "codex": {"weekly": _win(10.0, 3 * 86400)},
+    }
+    page = build_quota_page(build_views(snap(quota=q), NOW), "")
+    styles = {}
+    for it in page.items:
+        _, cells, _ = page.cells(it)
+        styles[it.a.name] = cells["USAGE"][1]
+    assert styles == {"claude": "stale", "codex": "fg"}
