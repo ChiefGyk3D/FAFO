@@ -7,6 +7,12 @@ release may change behavior, and the notes say so.
 
 ## [Unreleased]
 
+### Added
+
+- The Claude pane header takes a text color from the provider of the current session: Claude and Codex
+  have their own, other providers keep the default. The colors come from a fixed table in the mod; a
+  color string in `views.json` is never used. Dark theme text colors only, no fills.
+
 ## [0.1.0]
 
 First release. FAFO is a read-only observer: it never kills, dispatches or merges anything.

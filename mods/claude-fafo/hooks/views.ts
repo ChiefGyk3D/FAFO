@@ -285,6 +285,7 @@ export type Found = {
   task: string
   pid: number | null
   state: string
+  agent?: string
 }
 
 export function findOwn(views: Views, id: string | null): Found | null {
@@ -293,7 +294,7 @@ export function findOwn(views: Views, id: string | null): Found | null {
     if (s.sessionId === id) return s
     for (const c of s.children) {
       if (c.sessionId === id) {
-        return { name: c.cmd, project: s.project, task: '', pid: c.pid, state: '' }
+        return { name: c.cmd, project: s.project, task: '', pid: c.pid, state: '', agent: c.agent }
       }
     }
   }
