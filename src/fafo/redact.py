@@ -374,26 +374,206 @@ def sanitize_text(s: str, max_len: int = 200) -> str:
 
 
 def mask_credentials(text: str) -> str:
-    """Mask credential-looking whitespace-separated words in already-rendered text.
+    """Mask credential-looking words in already-rendered text.
 
     For sources that hand over a finished command line: the argv is gone, so this is
     defense in depth, not allowlist redaction. Input is capped at 4 * MAX_REDACTED_LEN
-    characters and every word is checked by the same bounded patterns as redact_argv.
+    characters. Text past the cap is ignored, and a word that the cap cuts is masked whole,
+    never kept as a fragment.
     """
     if not isinstance(text, str):
         return ""
-    words = _strip(text[: MAX_REDACTED_LEN * 4]).split()
-    out: list[str] = []
+    head = text[: MAX_REDACTED_LEN * 4]
+    return _mask(head, cut=len(text) > len(head))
+
+
+_DEFAULT_IGNORABLE = (
+    (0x034F, 0x034F), (0x115F, 0x1160), (0x17B4, 0x17B5), (0x180B, 0x180F), (0x2060, 0x206F),
+    (0x3164, 0x3164), (0xFE00, 0xFE0F), (0xFFA0, 0xFFA0), (0xE0000, 0xE0FFF),
+)
+
+
+def _is_delimiter(ch: str) -> bool:
+    """Real whitespace: the only thing that separates original words."""
+    return ch.isspace() or unicodedata.category(ch) in ("Zs", "Zl", "Zp")
+
+
+def _is_invisible(ch: str) -> bool:
+    """Format, surrogate, combining and default-ignorable characters (and controls, which are
+    checked by the caller). Removed with no break in the glued reading, a break in the split."""
+    cat = unicodedata.category(ch)
+    if cat in ("Cc", "Cf", "Cs", "Mn", "Me"):
+        return True
+    cp = ord(ch)
+    return any(lo <= cp <= hi for lo, hi in _DEFAULT_IGNORABLE)
+
+
+def _is_control(ch: str) -> bool:
+    return not _is_delimiter(ch) and (unicodedata.category(ch) == "Cc" or _is_invisible(ch))
+
+
+def _tokens(s: str, glued: bool) -> list[tuple[str, int, int]]:
+    """Tokens of one reading: (text, start, end) with the span in the original text `s`.
+
+    Split: a control or invisible character ends a token. Glued: it is dropped and the token
+    goes on, so a token can span it. Either way real whitespace ends a token."""
+    out: list[tuple[str, int, int]] = []
+    buf: list[str] = []
+    start = end = 0
+
+    def flush() -> None:
+        if buf:
+            out.append(("".join(buf), start, end))
+            buf.clear()
+
+    for i, ch in enumerate(s):
+        if _is_delimiter(ch):
+            flush()
+        elif _is_control(ch):
+            if not glued:
+                flush()
+        else:
+            if not buf:
+                start = i
+            buf.append(ch)
+            end = i + 1
+    flush()
+    return out
+
+
+def _decide(texts: list[str], cut: bool) -> list[bool]:
+    """Which tokens of one reading are credentials, with the context rules: a secret key word
+    marks the value after it, and a separator or dash after a secret key marks its value."""
+    flags: list[bool] = []
+    cut_word = len(texts) - 1 if cut and texts else -1
     mask_next = False
-    for raw in words[: MAX_TOKENS * 16]:
+    key_before = False  # the previous word names a secret ("password"); a separator may follow
+    flag_before = False  # the previous word is a secret flag ("--token"); a dash-led value may follow
+    colon_before = False  # the previous word is a secret key with its separator ("password:")
+    prev = ""
+    for index, raw in enumerate(texts):
         word = _normalize(raw)
         is_flag = word.startswith("-")
-        if (mask_next and not is_flag) or len(word) > MAX_TOKEN_LEN or _is_credential(word):
+        is_sep = word in ("=", ":")
+        key = word.rstrip("=:")
+        # After a secret key, a value that starts with a separator or a dash is a value, and so is
+        # a value joined to its key by a separator with any spacing ("password =x" as one pair).
+        after_key_value = (
+            key_before and word[:1] in ("=", ":", "-") and word not in ("=", ":")
+        )
+        after_flag = flag_before and word.startswith("-") and not word.startswith("--")
+        after_colon = colon_before and word.startswith("-")  # "password: -x": the dash is a value
+        pair_kv = (
+            bool(prev)
+            and _secret_key(prev.rstrip("=:"))
+            and (prev[-1:] in ("=", ":") or word[:1] in ("=", ":"))
+            and _CREDENTIAL_VALUE.search(f"{prev} {word}") is not None
+        )
+        flags.append(
+            index == cut_word
+            or (mask_next and not is_flag)
+            or after_key_value
+            or after_flag
+            or after_colon
+            or pair_kv
+            or len(word) > MAX_TOKEN_LEN
+            or _is_credential(word)
+        )
+        # The word after a secret-named flag ("--token x", "-p x"), a header scheme, a secret
+        # key with its separator ("token=", "password:") or a separator after a secret key
+        # ("password = x", split by whitespace or controls) is a value.
+        colon_key = key != word and key != "" and _secret_key(key)
+        mask_next = (
+            word.lower().rstrip(":") in ("bearer", "basic", "authorization")
+            or (is_flag and "=" not in word and _secret_name(word.lstrip("-")))
+            or colon_key
+            or (is_sep and key_before)
+        )
+        key_before = not is_flag and not is_sep and key == word and _secret_name(word)
+        flag_before = is_flag and "=" not in word and _secret_name(word.lstrip("-"))
+        colon_before = colon_key
+        prev = word
+    return flags
+
+
+_ERROR_TYPE = re.compile(r"[A-Za-z]+(?:Error|Exception)")
+
+
+def _secret_key(key: str) -> bool:
+    """A secret key word ("password", "keys", "token2"), except a CamelCase exception or error
+    type name that merely contains one ("GhAuthError", "ValueError"): its text is not a secret."""
+    return _secret_name(key) and _ERROR_TYPE.fullmatch(key) is None
+
+
+def _render(word: str) -> str:
+    """Visible form of an original word: each run of controls and invisibles becomes one space,
+    the rest is kept (NFKC), so benign text reads with single spaces."""
+    out: list[str] = []
+    pending = False
+    for ch in word:
+        if _is_control(ch):
+            pending = True
+        else:
+            if pending and out:
+                out.append(" ")
+            pending = False
+            out.append(ch)
+    return _normalize("".join(out))
+
+
+def _mask(text: str, cut: bool) -> str:
+    """Mask by the union of two readings, never by choosing one.
+
+    Each token of the split and the glued reading is judged with the same rules. A token that is
+    masked in either reading marks every original word (real-whitespace-delimited) it overlaps,
+    and a marked word is replaced whole by the marker. No count decides anything."""
+    s = _escape_free(text)
+    n = len(s)
+    covered = [0] * (n + 1)
+    for glued in (False, True):
+        toks = _tokens(s, glued)
+        flags = _decide([t for t, _, _ in toks], cut)
+        for (_, a, b), flag in zip(toks, flags):
+            if flag:
+                covered[a] += 1
+                covered[b] -= 1
+    # prefix sums: covered_pos[i] = number of masked-token characters before position i
+    inside = [0] * (n + 1)
+    run = 0
+    for i in range(n):
+        run += covered[i]
+        inside[i + 1] = inside[i] + (1 if run > 0 else 0)
+    out: list[str] = []
+    i = 0
+    while i < n:
+        if _is_delimiter(s[i]):
+            i += 1
+            continue
+        j = i
+        while j < n and not _is_delimiter(s[j]):
+            j += 1
+        if inside[j] - inside[i] > 0:
             out.append(MASK)
         else:
-            out.append(word)
-        # The word after a secret-named flag ("--token x", "-p x") or a header scheme is a value.
-        mask_next = word.lower().rstrip(":") in ("bearer", "basic", "authorization") or (
-            is_flag and "=" not in word and _secret_name(word.lstrip("-"))
-        )
+            rendered = _render(s[i:j])
+            if rendered:
+                out.append(rendered)
+        i = j
     return " ".join(out)
+
+
+def _escape_free(text: str) -> str:
+    """Remove terminal escape sequences, which a terminal hides."""
+    s = _ESC_STRING.sub("", text)
+    s = _CSI.sub("", s)
+    return _ESC_OTHER.sub("", s)
+
+
+def masked_text(text: str, cap: int, bound: int = 64 * 1024) -> str:
+    """Mask credentials, then cut to `cap`, over the input up to `bound` characters.
+
+    The bound is the size of a job file. Input past it is ignored, and a word that the bound cuts
+    is masked whole (see mask_credentials). Callers that display text cut by `cap` should use this,
+    not sanitize_text after mask_credentials on a pre-cut string: the cut would come first.
+    """
+    return sanitize_text(_mask(text[:bound], cut=len(text) > bound), cap)

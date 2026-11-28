@@ -140,7 +140,8 @@ intermediate process, no record matches and no session row appears.
 `fafo line` prints exactly one line from the snapshot, for a status bar or a shell prompt. It
 reads the snapshot once, with no network and no subprocess. Segments, in this order, each shown
 only while something is busy: `cl 2/5` (Claude sessions busy of total), `cx 1/3` (Codex
-processes using at least 1% CPU, of all Codex processes), `ol 1/2` (Ollama busy requests of
+processes whose activity is `active`, of all Codex processes; a process with no activity reading yet
+counts when it uses at least 1% CPU), `ol 1/2` (Ollama busy requests of
 loaded models; queued plus in-flight requests, shown as `99+` above 99), `gm 1` (Gemini processes using at least 1% CPU), `rn 1/4` (runners busy of
 total), `cp 1` (Copilot cloud runs running). A source that is down (its health status is
 `down`, an Ollama server is unreachable, or a runner is down) gets a trailing `!` (`ol!`), even
@@ -182,7 +183,7 @@ behavior tests run locally with `claude plugin test mods/claude-fafo`.
 ### Configuration
 
 FAFO needs no config file. Without one, four local sources are enabled: `host`, `claude`,
-`codex` and `gemini`. `ollama`, `runners` and `copilot` are off until configured. To change
+`codex` and `gemini`. `ollama`, `runners`, `copilot` and `codex_jobs` are off until configured. To change
 anything, copy `config.example.toml` somewhere and pass it with `--config PATH` to `run`,
 `doctor` or any render command; FAFO does not search for a config file on its own.
 
@@ -197,6 +198,23 @@ minutes ago is marked `stale` and keeps its original age; it never disappears. A
 `absent`; an unreadable, oversized, corrupt or wrongly shaped file is reported as a reason class
 only (`unreadable`, `refused`, `too_large`, `corrupt`, `schema`), never with its content or path.
 
+Codex quota (`codex_quota`, off until you enable it): the 5-hour and weekly rate-limit windows
+Codex writes into its newest session rollout file, shown as the `codex` quota row (`5h` and `wk`
+percent used, `5h_resets_in_s`, `wk_resets_in_s`, `as_of`, `stale`). Options: `codex_home`
+(default `$CODEX_HOME`, else `~/.codex`) and `stale_after_s` (default 1800; an older reading keeps
+its original `as_of`, gets `stale` 1 and is not removed). Rollout files are private
+conversations, so the source picks the newest file by name and `lstat` only, opens that one file
+(no-follow, regular file owned by you), reads its last 64 KB, parses lines from the end, keeps only
+the window length, percent used (clamped 0..100) and reset time, and logs nothing from the file.
+Symlinks: the configured `codex_home` path itself may be a symlink (it is your own configuration and
+is resolved once). Everything below it is opened without following links: `sessions` and every
+directory and file under it. A symlink is never a rollout candidate, and only the tail of the one
+chosen file is read. It skips lines over 256 KB or nested deeper than 12 levels. A missing or
+unreadable file gives status `absent` and no quota. The layout it reads (`payload.rate_limits.primary` and
+`secondary`, with `window_minutes`, `used_percent`, `resets_at`) is what Codex writes today, not a
+documented interface; if Codex changes it the row simply goes absent. The stale rendering is
+not dimmed yet; read `stale` in the snapshot.
+
 Ollama: one `url`, or up to 8 `[[sources.ollama.servers]]` tables (`name`, `url`), polled on their own so one
 dead server never hides the others; its last rows stay and show their age. Each server's poll (two requests) has one deadline, min(6, `timeout_s` minus 0.5) seconds, always less than `timeout_s` (the Ollama `timeout_s` must be at least 1 second, a lower value is refused; 2.5 s for the `timeout_s = 3` in the example, 4.5 s for the default 5), with the servers polled in parallel; a hung server costs one abandoned daemon thread, never more. See `config.example.toml`.
 
@@ -209,6 +227,26 @@ that is not boring runs below it. Set `collapse_helpers = false` to turn this of
 In the terminal UI, Enter or `x` on the summary row lists up to 256 of that session's helpers, followed by a
 row counting any not shown, and toggles it back; the session screen always lists every process. The pane reads `collapsed` and
 `collapsed_names` from `views.json` (additive fields, schema unchanged).
+
+Codex plugin jobs (`[sources.codex_jobs]`): shows running jobs and jobs finished within
+`window_minutes` (default 60, 1 to 1440) as a short JOBS section in the table, with running,
+done and failed counts. `jobs_dir` is required: the folder holding the plugin's
+`<id>/jobs/*.json` folders (one level) or the job files directly. A running job counts only while
+its `pid` is alive. Job files are untrusted: each is opened without following links and must be a
+regular file you own, not group or world writable, at most 64 KB, with a known `status`;
+anything else is counted as unreadable and never shown. At most 512 directory entries are
+examined and 64 rows kept; the rest are counted. A `*.json` entry whose status cannot be read
+is counted as unreadable, and each folder the budget does not reach counts as not examined.
+Job titles can contain your prompt text, so they are hidden unless `show_titles = true`; titles
+are never logged. The snapshot gains an optional `jobs` key, present only when this source ran,
+so snapshots without it are unchanged.
+
+Shown titles are free text and masking is best effort. It covers token shapes, `key=value` and
+flag-value forms (`--token value`, including values split by tabs, newlines or other control
+characters) and keyword phrases. It does not cover a bare secret word followed by a plain value
+(`api_key hunter2`), nor a secret flag split by a terminal escape sequence. Enable `show_titles`
+only if you accept that titles may appear on screen and in snapshots. Titles are cut to 60
+characters after masking.
 
 ### Task labels
 
