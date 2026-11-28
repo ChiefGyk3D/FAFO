@@ -294,7 +294,7 @@ export function findOwn(views: Views, id: string | null): Found | null {
     if (s.sessionId === id) return s
     for (const c of s.children) {
       if (c.sessionId === id) {
-        return { name: c.cmd, project: s.project, task: '', pid: c.pid, state: '', agent: c.agent }
+        return { name: c.cmd, project: s.project, task: '', pid: c.pid, state: '' }
       }
     }
   }

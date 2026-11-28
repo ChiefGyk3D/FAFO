@@ -607,7 +607,9 @@ test('a color string from the file never reaches the header', () => {
   expect(headerColor([node(2, { ...OWN_NODE, agent: 'red' })])).toBe('claude')
 })
 
-test('a child process of the own session takes its provider color', () => {
+// The exporter writes child rows without a session id (ProcNode has none), so a child never
+// matches the own id in a real file and carries no provider color. Only sessions do.
+test('a child row from the export never sets the header provider color', () => {
   const child = {
     pid: 9,
     agent: 'codex',
@@ -616,7 +618,6 @@ test('a child process of the own session takes its provider color', () => {
     rss: '1M',
     stale: false,
     age: '',
-    session_id: OWN,
   }
-  expect(headerColor([node(2, { session_id: 'sid-2', children: [child] })])).toBe('suggestion')
+  expect(headerColor([node(2, { session_id: 'sid-2', children: [child] })])).toBeUndefined()
 })
