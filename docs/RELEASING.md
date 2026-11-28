@@ -55,9 +55,14 @@ python -m build
 scripts/clean_install_check.sh dist/fafo-X.Y.Z-py3-none-any.whl
 ```
 
-The script makes a fresh venv in a directory under `~/.cache` (never `/tmp`), installs the wheel,
-runs `fafo --version`, `fafo doctor` and `fafo table` with a throwaway state directory, and removes
-only that directory.
+The script makes a throwaway directory under `~/.local/share/fafo-dev` (never `/tmp`), runs
+`pipx install` of the wheel into it (PIPX_HOME is inside that directory), checks that the console
+script exists, runs `fafo --version`, then runs `scripts/check_unit_file.sh` on
+`examples/systemd/fafo.service` (`systemd-analyze verify`, with no warnings allowed; the unit's
+`%h/.local/bin/fafo` must be the installed command). It then runs `fafo doctor` and `fafo table`
+with a throwaway state directory, and removes only that directory. A second argument replaces the
+unit file to check. The behavior is covered offline by `tests/test_clean_install_check.py`, which
+uses a fake pipx and stub binaries.
 
 The doctor step passes when `fafo doctor` exits 0 or 1 (1 means some source is down or stale; sources
 such as claude, codex and gemini may be absent on a clean machine), its output has a `host ok` line
