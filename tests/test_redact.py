@@ -123,3 +123,37 @@ def test_sanitize_truncates():
 def test_sanitize_huge_hostile_input():
     s = (ESC + "]") * 200_000 + (ESC + "[") * 200_000
     assert sanitize_text(s) == ""
+
+
+def test_sanitize_text_scans_only_a_bounded_multiple_of_max_len(monkeypatch):
+    import fafo.redact as r
+
+    seen = []
+    real = r._strip
+    monkeypatch.setattr(r, "_strip", lambda s: (seen.append(len(s)), real(s))[1])
+    out = sanitize_text("a" * 5_000_000, 20)
+    assert out == "a" * 20
+    assert seen and max(seen) <= r.SANITIZE_SCAN_FACTOR * 20 + r.SANITIZE_SCAN_SLACK
+
+
+def test_sanitize_text_bound_never_leaves_half_an_escape_sequence():
+    import fafo.redact as r
+
+    cap = r.SANITIZE_SCAN_FACTOR * 20 + r.SANITIZE_SCAN_SLACK
+    esc = chr(27)
+    seqs = (esc + "]0;title" + chr(7), esc + "[31;1m", esc + "Pdata" + esc + "\\")
+    for lead in range(cap - 6, cap + 2):
+        for seq in seqs:
+            out = sanitize_text("a" * lead + seq + "b" * 100, cap + 100)
+            assert esc not in out and "title" not in out and "data" not in out, (lead, seq)
+            assert "[31" not in out and "]0;" not in out
+
+
+def test_sanitize_text_large_hostile_input_is_cheap():
+    import time
+
+    esc = chr(27)
+    t = time.perf_counter()
+    assert sanitize_text(esc * 3_000_000, 50) == ""
+    assert sanitize_text(esc + "]0;" + "t" * 3_000_000, 50) == ""
+    assert time.perf_counter() - t < 2.0

@@ -366,11 +366,23 @@ def _strip(s: str) -> str:
     return "".join(kept)
 
 
+SANITIZE_SCAN_FACTOR = 8
+SANITIZE_SCAN_SLACK = 256
+
+
 def sanitize_text(s: str, max_len: int = 200) -> str:
-    """Strip control chars and terminal escape sequences, then truncate."""
+    """Strip control chars and terminal escape sequences, then truncate to `max_len`.
+
+    Bounded input: only the first SANITIZE_SCAN_FACTOR * max_len + SANITIZE_SCAN_SLACK characters
+    are scanned, so the work and the copy do not grow with an untrusted input. Text past that
+    bound is ignored. An escape sequence that the bound cuts is removed whole: an unterminated
+    sequence runs to the end of the scanned text, so no half of one stays in the output. The
+    factor leaves room for text that is mostly escape sequences and control characters to still
+    fill `max_len`; callers that need more output pass a larger `max_len`.
+    """
     if max_len <= 0:
         return ""
-    return _strip(s)[:max_len]
+    return _strip(s[: SANITIZE_SCAN_FACTOR * max_len + SANITIZE_SCAN_SLACK])[:max_len]
 
 
 def mask_credentials(text: str) -> str:
