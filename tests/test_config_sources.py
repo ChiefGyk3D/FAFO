@@ -241,13 +241,15 @@ def uncommented_example() -> str:
         else:
             out.append(line)
     assert not inside
-    assert blocks == 6  # codex_quota, ollama, runners, copilot, codex_jobs, ledger: something was collected
+    assert blocks == 7  # claude_quota, codex_quota, ollama, runners, copilot, codex_jobs, ledger: something was collected
     return "\n".join(out) + "\n"
 
 
 def test_example_file_loads_as_shipped(tmp_path):
     cfg = load_config(EXAMPLE)
-    assert {n for n, s in cfg.sources.items() if s.enabled} == {"host", "claude", "codex", "gemini"}
+    assert {n for n, s in cfg.sources.items() if s.enabled} == {
+        "host", "claude", "codex", "gemini", "codex_quota",
+    }
 
 
 def test_example_file_with_every_example_block_loads_and_builds(tmp_path):

@@ -232,12 +232,23 @@ behavior tests run locally with `claude plugin test mods/claude-fafo`.
 
 ### Configuration
 
-FAFO needs no config file. Without one, four local sources are enabled: `host`, `claude`,
-`codex` and `gemini`. `ollama`, `runners`, `copilot`, `codex_jobs` and `ledger` are off until configured. To change
+FAFO needs no config file. Without one, five local sources are enabled: `host`, `claude`,
+`codex`, `gemini` and `codex_quota`. `ollama`, `runners`, `copilot`, `codex_jobs`, `ledger` and `claude_quota` are off until configured. To change
 anything, copy `config.example.toml` somewhere and pass it with `--config PATH` to `run`,
 `doctor` or any render command; FAFO does not search for a config file on its own.
 
-Codex quota (`codex_quota`, off until you enable it): the 5-hour and weekly rate-limit windows
+Claude quota (`[sources.claude_quota]`, off until configured): shows the 5-hour and weekly usage
+windows (used percent, time to reset) in the QUOTA block. It reads `usage_cache`, a JSON file that
+another tool writes; FAFO never writes it and never contacts Claude. The file must be a regular file
+you own with mode 0600 or tighter (no group or other permission bits) in a directory you own that is not group or other writable, at most 64 KB,
+shaped `{"windows": [{"label": "5h", "used_percent": 41.4, "resets_at": 1800007800, "captured_at":
+1799999940}, {"label": "weekly", ...}]}` (exactly those four keys per window; `resets_at` may be
+null; times are epoch seconds). A percent is clamped to 0..100. A window captured more than 30
+minutes ago is marked `stale` and keeps its original age; it never disappears. A missing file is
+`absent`; an unreadable, oversized, corrupt or wrongly shaped file is reported as a reason class
+only (`unreadable`, `refused`, `too_large`, `corrupt`, `schema`), never with its content or path.
+
+Codex quota (`codex_quota`, on by default; set `enabled = false` in `[sources.codex_quota]` to turn it off): the 5-hour and weekly rate-limit windows
 Codex writes into its newest session rollout file, shown as the `codex` quota row (`5h` and `wk`
 percent used, `5h_resets_in_s`, `wk_resets_in_s`, `as_of`, `stale`). Options: `codex_home`
 (default `$CODEX_HOME`, else `~/.codex`) and `stale_after_s` (default 1800; an older reading keeps

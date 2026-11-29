@@ -14,11 +14,27 @@ from . import activity
 from .redact import ARGS_MODES, _secret_name
 from .repospec import valid_repo
 
-SOURCE_NAMES = ("host", "claude", "codex", "gemini", "copilot", "ollama", "runners", "codex_quota",
-                "codex_jobs", "ledger")
+SOURCE_NAMES = (
+    "host",
+    "claude",
+    "claude_quota",
+    "codex",
+    "gemini",
+    "copilot",
+    "ollama",
+    "runners",
+    "codex_quota",
+    "codex_jobs",
+    "ledger",
+)
 # Sources that need no options are on by default; the rest need a table in the file.
-DEFAULT_ENABLED = ("host", "claude", "codex", "gemini")
+# codex_quota is on by default (owner decision 2026-11-28): it reads only rate-limit numbers, and
+# an absent Codex home is reported as absent. Opt out with [sources.codex_quota] enabled = false.
+DEFAULT_ENABLED = ("host", "claude", "codex", "gemini", "codex_quota")
 DEFAULT_INTERVAL_S = 2.0
+# codex_quota re-walks the sessions folder and reopens the newest rollout on every collection, so
+# its default cadence is the 30 s of the example file, not the general 2 s (on by default since 2026-11-28).
+SOURCE_INTERVAL_S = {"codex_quota": 30.0}
 DEFAULT_TIMEOUT_S = 5.0
 MAX_SECONDS = 86400
 OLLAMA_MIN_TIMEOUT_S = 1.0  # smallest sources.ollama.timeout_s: two requests need a real budget
@@ -44,6 +60,7 @@ SECRET_WORDS = ("token", "password", "secret", "key")
 # Source-specific option keys, per source. Anything else is an unknown key.
 OPTION_KEYS: dict[str, frozenset[str]] = {
     "claude": frozenset({"sessions_dir", "task_labels"}),
+    "claude_quota": frozenset({"usage_cache"}),
     "codex": frozenset({"active_cpu_pct"}),
     "codex_quota": frozenset({"codex_home", "stale_after_s"}),
     "ollama": frozenset({"url", "admission_log", "servers"}),
@@ -289,7 +306,7 @@ def _parse_options(source: str, body: dict) -> dict[str, Any]:
             if type(v) is not bool:
                 raise _bad(n, "must be true or false")
             out[k] = v
-        elif k in ("sessions_dir", "admission_log", "jobs_dir", "ledger_path", "codex_home"):
+        elif k in ("sessions_dir", "admission_log", "usage_cache", "jobs_dir", "ledger_path", "codex_home"):
             out[k] = _opt_path(v, n)
         elif k == "stale_after_s":
             out[k] = _positive_number(v, n)
@@ -328,7 +345,13 @@ def _parse_options(source: str, body: dict) -> dict[str, Any]:
 def _parse_sources(raw: object) -> dict[str, SourceCfg]:
     if not isinstance(raw, dict):
         raise ConfigError("'sources' must be a table")
-    out = {name: SourceCfg(enabled=name in DEFAULT_ENABLED) for name in SOURCE_NAMES}
+    out = {
+        name: SourceCfg(
+            enabled=name in DEFAULT_ENABLED,
+            interval_s=SOURCE_INTERVAL_S.get(name, DEFAULT_INTERVAL_S),
+        )
+        for name in SOURCE_NAMES
+    }
     for name, body in raw.items():
         if name not in SOURCE_NAMES:
             raise ConfigError(f"unknown source '{name}'")
@@ -351,7 +374,8 @@ def _parse_sources(raw: object) -> dict[str, SourceCfg]:
         out[name] = SourceCfg(
             enabled=enabled,
             interval_s=_positive_number(
-                body.get("interval_s", DEFAULT_INTERVAL_S), f"sources.{name}.interval_s"
+                body.get("interval_s", SOURCE_INTERVAL_S.get(name, DEFAULT_INTERVAL_S)),
+                f"sources.{name}.interval_s",
             ),
             timeout_s=timeout_s,
             options=_parse_options(name, body),

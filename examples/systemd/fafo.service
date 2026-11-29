@@ -26,7 +26,7 @@ ExecStart=%h/.local/bin/fafo run
 Restart=on-failure
 RestartSec=5
 
-# Optional config file. Without it FAFO runs its four local sources with defaults.
+# Optional config file. Without it FAFO runs its five local sources with defaults.
 # To use a config file:
 # ExecStart=%h/.local/bin/fafo run --config %h/.config/fafo/fafo.toml
 
