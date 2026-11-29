@@ -7,7 +7,8 @@ title, startedAt, completedAt. Everything else in a file is ignored.
 
 The files are untrusted bytes. Names come from one directory listing (capped), each candidate is
 opened with no-follow relative to its directory descriptor and judged on the descriptor
-(regular file, owned by this user, not group or world writable, at most 64 KB). The JSON is
+(regular file, owned by this user, not world writable, group write only on a private group,
+at most 64 KB). The JSON is
 scanned for nesting depth before it is parsed, refuses duplicate keys and NaN, and is checked
 against a fixed schema. A file that fails any of this is counted as invalid and never shown. A
 `*.json` entry that is not a regular file (symlink, FIFO, directory, device) is counted as invalid
@@ -343,7 +344,7 @@ class CodexJobsSource:
                 found, extra, invalid = _candidates(root_fd)
             except OSError:
                 return SourceResult(status="absent")
-            modes_cache: dict = {}  # group lookups, for this pass only
+            modes_cache: dict = {}  # passwd scan result and refusals, for this pass only
             counts = {"running": 0, "done": 0, "failed": 0}
             rows: list[tuple[int, float, JobRow]] = []
             for _mtime, sub, fname in found[:MAX_READ]:

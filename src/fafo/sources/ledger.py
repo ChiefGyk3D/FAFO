@@ -14,7 +14,8 @@ Bounds. The last MAX_TAIL_LINES lines are read, from at most MAX_TAIL_BYTES at t
 A line longer than MAX_LINE bytes is invalid and is never parsed. Nothing read is logged.
 
 File handling. A missing file means nothing is recorded (status ok, zero counts). A file that is a
-symlink, not a regular file, not owned by this user, or group or world writable is refused: the
+symlink, not a regular file, not owned by this user, or world writable is refused (group write is accepted only on a
+private group, see filemodes): the
 source reports absent with no ledger. The file is opened no-follow and judged on the descriptor.
 """
 
@@ -26,7 +27,7 @@ import os
 import stat
 from datetime import datetime
 
-from fafo.filemodes import write_bits_ok
+from fafo.filemodes import write_mode_reason
 from fafo.model import InflightCall, LedgerSummary
 from fafo.redact import masked_text
 from fafo.source import Ctx, SourceResult
@@ -67,21 +68,31 @@ def _call_id(value: object) -> str | None:
     return value
 
 
+class Refused(OSError):
+    """A refused ledger; `reason` is one fixed word, never a name, path or id."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__("refused")
+        self.reason = reason
+
+
 def _open_ledger(path: str, strict: bool = False) -> int | None:
-    """Descriptor of a regular, owned, not group or world writable file; None when missing.
-    Raises OSError when refused (a symlink, a directory, a bad owner or mode)."""
+    """Descriptor of a regular file owned by this user, not world writable (group write only on a
+    private group); None when missing. Raises Refused when refused (a symlink, a directory, a bad
+    owner or mode, or a group that cannot be shown private)."""
     try:
         fd = os.open(path, _OPEN_FLAGS)
     except FileNotFoundError:
         return None
     try:
         st = os.fstat(fd)
-        if (
-            not stat.S_ISREG(st.st_mode)
-            or st.st_uid != os.geteuid()
-            or not write_bits_ok(st, strict)
-        ):
-            raise OSError("refused")
+        if not stat.S_ISREG(st.st_mode):
+            raise Refused("type")
+        if st.st_uid != os.geteuid():
+            raise Refused("owner")
+        reason = write_mode_reason(st, strict)
+        if reason is not None:
+            raise Refused(reason)
     except BaseException:
         os.close(fd)
         raise
@@ -129,8 +140,9 @@ class LedgerSource:
         now = ctx.clock()
         try:
             fd = _open_ledger(self.ledger_path, self.strict_file_modes)
-        except OSError:
-            ctx.log.warning("ledger: refused (not a regular file owned by this user, or writable by others)")
+        except OSError as exc:
+            reason = exc.reason if isinstance(exc, Refused) else "open"
+            ctx.log.warning("ledger: refused (%s)", reason)
             return SourceResult(status="absent")
         if fd is None:
             return SourceResult(ledger=LedgerSummary())

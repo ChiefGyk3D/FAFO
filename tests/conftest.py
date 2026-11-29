@@ -190,29 +190,34 @@ def pytest_terminal_summary(terminalreporter):
 
 
 class _SharedGroupDb:
-    """A group lookup that says the group has another member, so a group-writable file is refused."""
+    """A group database where the user's group has another member: group-writable is refused."""
 
     def euid(self):
-        import os
         return os.geteuid()
 
     def egid(self):
-        import os
         return os.getegid()
 
-    def username(self):
+    def login_name(self):
         return "me"
 
-    def members_of(self, gid):
-        return ["someone-else"]
+    def primary_gid(self):
+        return os.getegid()
 
-    def passwd_gid_uids(self, gid):
-        return iter(())
+    def group_record(self, gid):
+        return "me", ["someone-else"]
+
+    def all_groups(self):
+        return [(os.getegid(), "me", ["someone-else"])]
+
+    def all_passwd(self):
+        return [(os.geteuid(), os.getegid())]
 
 
 @pytest.fixture
 def shared_group(monkeypatch):
-    """Make every group look shared, whatever the machine's own groups are."""
+    """Make the user's group look shared. Only for tests of the strict refusal; the group
+    states themselves are tested in tests/test_filemodes.py against their own fakes."""
     from fafo import filemodes
 
     monkeypatch.setattr(filemodes, "SYSTEM_DB", _SharedGroupDb())

@@ -312,8 +312,11 @@ regular file you own, not world writable; anything else is refused and the sourc
 absent. The snapshot gains an optional `ledger` key, present only when this source ran.
 
 Group-writable files (Codex jobs, the ledger and the `codex-here` records): a file with the group
-write bit is accepted only when its group is private to you: it is your effective group, lists no
-other member, and no other account has it as primary group. This covers a umask of 0002 on a
+write bit is accepted only when its group is provably private to you: the file is yours, the group
+is your effective and primary group and has your login name, it is the only group record with that
+number, it has no other member, and no other account has it as primary group. Anything the check
+cannot establish (a directory service that answers only some lookups, a very large database, a slow
+lookup) keeps the strict rule. This covers a umask of 0002 on a
 system that gives each user a private group. A world-writable file is always refused, and a failed
 lookup refuses. Set `strict_file_modes = true` in the source's table (`codex`, `codex_jobs` or
 `ledger`) to refuse any group-writable file. Files that hold a secret (the token file, the

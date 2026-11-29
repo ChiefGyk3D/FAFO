@@ -150,8 +150,9 @@ def read_here_dir(
     """Records for exactly these (live) pids; anything doubtful is skipped (fail closed).
 
     The directory is opened without following a final symlink and checked on the descriptor
-    (a directory owned by this user with no group or other access); `<pid>.json` is opened
-    relative to it, no-follow, and checked on its own descriptor. The directory is never listed,
+    (a directory owned by this user with no other-user access; group access only on a private
+    group, see filemodes); `<pid>.json` is opened relative to it, no-follow, and checked on its
+    own descriptor, with the group checks run again for each file. The directory is never listed,
     so the number of stale files costs nothing. At most MAX_HERE_FILES pids are tried.
     Read-only: nothing is deleted.
     """
@@ -168,7 +169,7 @@ def read_here_dir(
         return []
     try:
         st = os.fstat(dfd)
-        cache: dict = {}  # group lookups, for this pass only
+        cache: dict = {}  # passwd scan result and refusals, for this pass only
         if (
             not stat.S_ISDIR(st.st_mode)
             or st.st_uid != _euid()
