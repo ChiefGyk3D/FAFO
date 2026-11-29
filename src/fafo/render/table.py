@@ -250,6 +250,10 @@ def format_table(views: Views, width: int = 100) -> str:
         if views.llms_hidden:
             lines.append(f"  +{views.llms_hidden} more servers")
 
+    if views.leases:
+        lines.append("")
+        lines.append(views.leases)
+
     if views.runners:
         lines.append("")
         lines.append("RUNNERS")
@@ -317,6 +321,8 @@ def _snapshot_doc(snap: Snapshot) -> dict:
     doc["llm"] = doc["llms"][0] if doc["llms"] else None  # first server, for older readers
     if doc.get("jobs") is None:
         doc.pop("jobs", None)  # additive key: absent unless a jobs source ran
+    if doc.get("leases") is None:
+        doc.pop("leases", None)  # additive key: absent unless a llm_leases source ran
     return doc
 
 

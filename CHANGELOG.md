@@ -20,6 +20,13 @@ release may change behavior, and the notes say so.
 
 ### Added
 
+- `llm_leases` source (`[sources.llm_leases]`, off by default, `state_path` required): reads the
+  JSON lease state of a local model tool and reports leases in flight (total and per model), the
+  `admit`, `busy`, `retry` and `eviction` counters, and the file age. Only `counters` and each
+  lease's `pid`, `expires` and `model` are read; the key of prompt hashes in the file is never
+  looked up, stored or shown. The file must be a regular file you own with no group or other
+  permission bits. `fafo table` and the TUI local LLM page show one line while the source is ok.
+  The snapshot gains an optional `leases` key, present only when the source ran.
 - A short hint line when a source is down, for example `down: ollama, last ok 3m`, in `fafo table`,
   the TUI status line, the Claude pane and `fafo line`. One shared helper builds it from the
   snapshot's status and age fields (no new reads); names are scrubbed and the text is cut to the

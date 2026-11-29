@@ -35,9 +35,11 @@ from .model import (
     InflightCall,
     JobRow,
     JobSummary,
+    LeaseSummary,
     LedgerSummary,
     LlmServer,
     LoadedModel,
+    ModelLeaseCount,
     Proc,
     ProjectSource,
     Runner,
@@ -117,6 +119,8 @@ def write_snapshot(
         plain.pop("jobs", None)  # additive key: absent unless a jobs source ran
     if plain.get("ledger") is None:
         plain.pop("ledger", None)  # additive key: absent unless a ledger source ran
+    if plain.get("leases") is None:
+        plain.pop("leases", None)  # additive key: absent unless a llm_leases source ran
     _omit_unknown_activity(plain)
     plain["llm"] = plain["llms"][0] if plain["llms"] else None  # first server, for older readers
     payload = _encode(plain)
@@ -379,6 +383,41 @@ def _ledger(data) -> LedgerSummary:
     )
 
 
+_MAX_LEASE_MODELS = 64
+_MAX_LEASE_MODEL_NAME = 200
+_LEASE_COUNTS = ("in_flight", "models_hidden", "admit", "busy", "retry", "eviction", "invalid")
+
+
+def _leases(data) -> LeaseSummary:
+    """The optional leases section. Counts must be non-negative ints, the age a finite number or
+    null, stale a bool, and each model row a bounded string name with a count. Anything else
+    refuses the file."""
+    keys = {*_LEASE_COUNTS, "models", "age", "stale"}
+    if type(data) is not dict or set(data) != keys:
+        raise TypeError("bad leases section")
+    for name in _LEASE_COUNTS:
+        _int(data[name])
+    _opt_float_checked(data["age"])
+    _bool(data["stale"])
+    rows = data["models"]
+    if type(rows) is not list or len(rows) > _MAX_LEASE_MODELS:
+        raise TypeError("bad lease models")
+    models = []
+    for r in rows:
+        if type(r) is not dict or set(r) != {"model", "count"}:
+            raise TypeError("bad lease model row")
+        _str(r["model"])
+        _int(r["count"])
+        if len(r["model"]) > _MAX_LEASE_MODEL_NAME:
+            raise TypeError("bad lease model name")
+        models.append(ModelLeaseCount(model=r["model"], count=r["count"]))
+    return LeaseSummary(
+        in_flight=data["in_flight"], models=models, models_hidden=data["models_hidden"],
+        admit=data["admit"], busy=data["busy"], retry=data["retry"], eviction=data["eviction"],
+        invalid=data["invalid"], age=data["age"], stale=data["stale"],
+    )
+
+
 def _jobs(data, tally) -> JobSummary:
     """The optional jobs section. Rows with a bad state are refused with the file (no identity
     to drop by); a bad count is repaired to 0 like any typed number."""
@@ -599,6 +638,8 @@ def _snapshot(doc, tally) -> Snapshot:
         want.discard("jobs")  # omitted when no jobs source ran
     if "ledger" not in doc:
         want.discard("ledger")  # omitted when no ledger source ran
+    if "leases" not in doc:
+        want.discard("leases")  # omitted when no llm_leases source ran
     if old:
         want -= {"llms"}
     if set(doc) != want:
@@ -622,6 +663,7 @@ def _snapshot(doc, tally) -> Snapshot:
         health=_list(SourceHealth, doc["health"], tally),
         jobs=_jobs(doc["jobs"], tally) if "jobs" in doc else None,
         ledger=_ledger(doc["ledger"]) if "ledger" in doc else None,
+        leases=_leases(doc["leases"]) if "leases" in doc else None,
     )
 
 

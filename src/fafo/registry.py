@@ -30,6 +30,8 @@ from .sources.copilot import CopilotSource
 from .sources.gemini import GeminiSource
 from .sources.host import HostSource
 from .sources.ledger import LedgerSource
+from .sources.llm_leases import DEFAULT_STALE_AFTER_S as LEASES_STALE_S
+from .sources.llm_leases import LlmLeasesSource
 from .sources.ollama import OllamaSource, ServerSpec
 from .sources.quota_claude import ClaudeQuotaSource
 from .sources.quota_codex import DEFAULT_STALE_AFTER_S, CodexQuotaSource
@@ -110,6 +112,11 @@ def _codex_jobs(scfg: SourceCfg, cfg: Config, env: Mapping[str, str]) -> Source:
 def _ledger(scfg: SourceCfg, cfg: Config, env: Mapping[str, str]) -> Source:
     p = _need("ledger", "ledger_path", scfg)
     return LedgerSource(str(_path(p)))
+
+
+def _llm_leases(scfg: SourceCfg, cfg: Config, env: Mapping[str, str]) -> Source:
+    p = _need("llm_leases", "state_path", scfg)
+    return LlmLeasesSource(str(_path(p)), scfg.options.get("stale_after_s", LEASES_STALE_S))
 
 
 def _codex_quota(scfg: SourceCfg, cfg: Config, env: Mapping[str, str]) -> Source:
@@ -203,6 +210,7 @@ SOURCE_FACTORIES: dict[str, Factory] = {
     "codex": _codex,
     "codex_jobs": _codex_jobs,
     "ledger": _ledger,
+    "llm_leases": _llm_leases,
     "gemini": _gemini,
     "copilot": _copilot,
     "ollama": _ollama,

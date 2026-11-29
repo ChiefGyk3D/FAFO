@@ -156,6 +156,31 @@ class LedgerSummary:
 
 
 @dataclass
+class ModelLeaseCount:
+    """In-flight leases for one model. The name is scrubbed and capped."""
+
+    model: str
+    count: int
+
+
+@dataclass
+class LeaseSummary:
+    """Lease state of a local model tool: leases in flight and its counters. Counts only; no
+    prompt data. age is seconds since the state file was written (None when unknown)."""
+
+    in_flight: int = 0  # leases not yet expired
+    models: list[ModelLeaseCount] = field(default_factory=list)  # bounded, busiest first
+    models_hidden: int = 0  # distinct models past the cap
+    admit: int = 0
+    busy: int = 0
+    retry: int = 0
+    eviction: int = 0
+    invalid: int = 0  # lease rows or counters repaired or not examined
+    age: float | None = None
+    stale: bool = False  # the file is older than the source's stale_after_s
+
+
+@dataclass
 class SourceHealth:
     name: str
     status: Status
@@ -176,6 +201,7 @@ class Snapshot:
     health: list[SourceHealth] = field(default_factory=list)
     jobs: JobSummary | None = None  # Codex plugin jobs; left out of the file when None
     ledger: LedgerSummary | None = None  # JSONL call ledger; left out of the file when None
+    leases: LeaseSummary | None = None  # local model lease state; left out of the file when None
 
     @property
     def llm(self) -> LlmServer | None:

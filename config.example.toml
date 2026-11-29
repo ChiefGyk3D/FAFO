@@ -5,7 +5,7 @@
 # (a file path; the file is never read by the config).
 #
 # Sources that need no options (host, claude, codex, gemini, codex_quota) are on by default.
-# ollama, runners, copilot, codex_jobs, ledger and claude_quota are off until you add their table below.
+# ollama, runners, copilot, codex_jobs, ledger, llm_leases and claude_quota are off until you add their table below.
 #
 # The blocks between the BEGIN and END marker lines are examples. A test removes the
 # leading "# " from them and checks that the result loads and builds, so they cannot rot.
@@ -230,6 +230,23 @@ enabled = true
 # enabled = true
 # interval_s = 5
 # ledger_path = "~/calls/ledger.jsonl"
+#@ END example
+
+#@ BEGIN example
+## Local model lease state: leases in flight per model and the busy counter of a local model tool
+## that rations calls with leases kept in a JSON file. Off until this table exists. state_path is
+## required and has no default. It must be a regular file you own with no group or other
+## permission bits, and it is never created. A symlink is refused. Only the counters admit, busy,
+## retry and eviction and, per lease, pid, expires and model are read; a lease counts while its
+## expires time is in the future (no process is checked or signalled). The file also holds prompt
+## hashes: that key is never looked up, stored or shown. Model names are cut to 40 characters and
+## credential-masked. stale_after_s marks the figures as old when the file has not been written for
+## that long (default 600). fafo table shows one line when this source is ok.
+# [sources.llm_leases]
+# enabled = true
+# interval_s = 5
+# state_path = "~/path/to/lease-state.json"
+# stale_after_s = 600
 #@ END example
 
 # Hostnames and IPs are replaced by these aliases before anything is written.

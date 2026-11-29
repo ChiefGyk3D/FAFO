@@ -374,6 +374,7 @@ class Views:
     banner: Banner | None = None
     jobs: JobsView | None = None
     totals: TotalsView | None = None  # None without a snapshot
+    leases: str = ""  # one display line; empty unless the llm_leases source is ok and reported
 
 
 def _snapshot_status(
@@ -793,6 +794,7 @@ def build_views(
 
     host = _host_view(snap.host)
     jobs = _jobs_view(snap.jobs) if snap.jobs is not None else None
+    leases = _leases_line(snap, now)
     totals = _totals_view(snap, snap.llms)  # all servers: TOTAL is summed over the snapshot
     return Views(
         status=status,
@@ -813,6 +815,7 @@ def build_views(
         banner=_banner(current, current_session_id),
         jobs=jobs,
         totals=totals,
+        leases=leases,
     )
 
 
@@ -840,6 +843,20 @@ def _totals_view(snap: Snapshot, llms: list[LlmServer]) -> TotalsView:
         ollama_inflight=sum(len(s.inflight) for s in llms),
         gemini_procs=sum(1 for p in snap.procs if p.agent == "gemini"),
     )
+
+
+def _leases_line(snap: Snapshot, now: float) -> str:
+    """"local model leases: N in flight (model: n, ...), busy refusals B"; empty unless the
+    llm_leases source reported and its health is ok."""
+    lease = snap.leases
+    if lease is None or not any(h.name == "llm_leases" and h.status == "ok" for h in snap.health):
+        return ""
+    models = [f"{_s(m.model, 40)}: {m.count}" for m in lease.models]
+    if lease.models_hidden:
+        models.append(f"+{lease.models_hidden} more")
+    detail = f" ({', '.join(models)})" if models else ""
+    old = f" (state file {age_text(lease.age)} old)" if lease.stale else ""
+    return f"local model leases: {lease.in_flight} in flight{detail}, busy refusals {lease.busy}{old}"
 
 
 def _jobs_view(j) -> JobsView:

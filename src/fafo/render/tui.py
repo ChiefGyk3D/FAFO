@@ -392,7 +392,7 @@ def _wrap(text: str, width: int) -> list[str]:
 
 
 def build_llm_page(views: Views, needle: str) -> Page:
-    if not views.llms:
+    if not views.llms and not views.leases:
         return Page([], [], None, "local LLM: not reported")
     items: list[Item] = []
     for n, llm in enumerate(views.llms):
@@ -417,8 +417,12 @@ def build_llm_page(views: Views, needle: str) -> Page:
                               "stale" if llm.stale else "fg"))
     if views.llms_hidden:
         items.append(Item("more", ("m", "servers"), f"+{views.llms_hidden} more servers not shown"))
+    if views.leases:
+        items.append(Item("line", ("l", "leases"), views.leases, "head"))
 
     def cells(it: Item) -> tuple[str, dict[str, Cell], bool]:
+        if it.kind != "model":  # text items (the leases line) have no model columns
+            return " ", {}, False
         m = it.a
         col = "stale" if it.b else "fg"
         return " ", {"MODEL": (m.name, col), "VRAM": (m.vram, col),
