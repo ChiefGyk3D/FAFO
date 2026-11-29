@@ -11,6 +11,9 @@ release may change behavior, and the notes say so.
 
 - `fafo doctor` counts quota, jobs and ledger rows in its summary (counts only), so a source that
   returns only those rows no longer prints `no rows`.
+- `codex_quota` tries the 8 newest rollout files, newest first, until one has a rate-limit record,
+  so a short run that wrote no record no longer hides the quota row. The walk, file checks and
+  read caps are unchanged.
 
 ### Added
 
