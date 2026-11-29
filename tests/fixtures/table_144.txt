@@ -14,9 +14,9 @@ SESSIONS
 UNATTACHED
   PID   NAME       PROJECT  TASK        STATE  ELAPSED  CPU  AGENT    BRANCH  RSS
   codex (1)
-   500                      codex exec                  1%   codex            10M
+   500                      codex exec         1m00s    1%   codex            10M
   gemini (1)
-   501                      gemini                      1%   gemini           10M
+   501                      gemini             1m00s    1%   gemini           10M
   copilot cloud (1)
    -    agent-run  alpha    fix lint    busy   1h12m    3%   copilot  main    512M
 

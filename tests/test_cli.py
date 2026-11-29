@@ -563,6 +563,44 @@ def test_doctor_summary_ledger_with_only_invalid_lines_stays_no_rows(tmp_path, c
     assert _doctor_line(tmp_path, capsys, "codex", res) == "codex ok no rows"
 
 
+def test_doctor_summary_counts_a_lease_only_result(tmp_path, capsys):
+    from fafo.model import LeaseSummary
+
+    res = SourceResult(leases=LeaseSummary(in_flight=2))
+    assert _doctor_line(tmp_path, capsys, "codex", res) == "codex ok leases=2 in flight"
+
+
+def test_doctor_summary_counts_lease_busy_counter(tmp_path, capsys):
+    from fafo.model import LeaseSummary
+
+    res = SourceResult(leases=LeaseSummary(in_flight=1, busy=4))
+    assert _doctor_line(tmp_path, capsys, "codex", res) == "codex ok leases=1 in flight busy=4"
+
+
+@pytest.mark.parametrize("counter", ["admit", "retry", "eviction"])
+def test_doctor_summary_lease_with_only_admit_retry_or_eviction_stays_no_rows(
+    tmp_path, capsys, counter
+):
+    from fafo.model import LeaseSummary
+
+    res = SourceResult(leases=LeaseSummary(**{counter: 5}))
+    assert _doctor_line(tmp_path, capsys, "codex", res) == "codex ok no rows"
+
+
+def test_doctor_summary_empty_lease_summary_stays_no_rows(tmp_path, capsys):
+    from fafo.model import LeaseSummary
+
+    res = SourceResult(leases=LeaseSummary())
+    assert _doctor_line(tmp_path, capsys, "codex", res) == "codex ok no rows"
+
+
+def test_doctor_summary_lease_with_only_invalid_rows_stays_no_rows(tmp_path, capsys):
+    from fafo.model import LeaseSummary
+
+    res = SourceResult(leases=LeaseSummary(invalid=3))
+    assert _doctor_line(tmp_path, capsys, "codex", res) == "codex ok no rows"
+
+
 def test_doctor_summary_counts_a_scalar_quota_entry(tmp_path, capsys):
     res = SourceResult(quota={"codex": 42.0})
     assert _doctor_line(tmp_path, capsys, "codex", res) == "codex ok quota=1 providers 0 windows"

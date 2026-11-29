@@ -210,6 +210,9 @@ class ProcNode:
     age: str = ""
     activity: str = "unknown"  # active, idle or unknown (CPU time over recent samples)
     reason: str = ""  # child_issue text when this process is over a limit, else ""
+    # Time since the process started; set for unattached rows only, "" unknown. It ticks every
+    # second, so it stays out of equality: the TUI compares views to skip rebuilds.
+    elapsed: str = field(default="", compare=False)
 
 
 @dataclass(frozen=True)
@@ -458,7 +461,11 @@ def _host_view(host: dict) -> HostView:
     return v
 
 
-def _proc_node(p: Proc, all_stale: bool, snap_age: str) -> ProcNode:
+def _proc_node(p: Proc, all_stale: bool, snap_age: str, now: float | None = None) -> ProcNode:
+    elapsed = ""
+    if now is not None and p.started > 0:
+        text = elapsed_text(now - p.started)  # a start in the future or non-finite is unknown
+        elapsed = "" if text == UNKNOWN else text
     return ProcNode(
         pid=p.pid,
         agent=_s(p.agent, _CAP_SHORT),
@@ -469,6 +476,7 @@ def _proc_node(p: Proc, all_stale: bool, snap_age: str) -> ProcNode:
         age=snap_age if all_stale else "",
         activity=clean_activity(p.activity),
         reason=child_issue(p.cpu, p.rss),
+        elapsed=elapsed,
     )
 
 
@@ -958,7 +966,7 @@ def build_views(
         gname = p.agent if p.agent in ("codex", "gemini") else "other"
         g = groups.setdefault(gname, Group(gname))
         if len(g.procs) < MAX_GROUP_ROWS:
-            g.procs.append(_proc_node(p, all_stale, snap_age))
+            g.procs.append(_proc_node(p, all_stale, snap_age, now))
         else:
             g.hidden += 1
     unattached = [groups[n] for n in _GROUP_ORDER if n in groups]
