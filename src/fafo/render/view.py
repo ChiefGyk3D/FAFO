@@ -632,9 +632,8 @@ def _quota_lines(quota: dict, now: float = 0.0) -> list[QuotaLine]:
     out: list[QuotaLine] = []
     for key in sorted(quota, key=str)[:MAX_QUOTA]:
         val = quota[key]
-        flat = _flat_text(val, now) if _is_flat_quota(val) else ""
-        if flat:
-            text = flat
+        if _is_flat_quota(val):
+            text = _flat_text(val, now) or "no data"  # never the raw bookkeeping keys
         elif isinstance(val, dict):
             parts = [f"{_s(k, 16)} {fmt(val[k])}" for k in sorted(val, key=str)[:8]]
             text = "  ".join(parts)

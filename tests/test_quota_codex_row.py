@@ -54,3 +54,14 @@ def test_export_schema_unchanged():
     assert set(row) == {"name", "text", "stale", "level", "windows"}
     assert [(w["name"], w["level"]) for w in row["windows"]] == [("wk", "ok")]
     assert row["text"] == "weekly 42% resets 5d"
+
+
+def test_flat_row_without_percent_prints_no_raw_bookkeeping():
+    for q in (
+        {"as_of": NOW, "stale": 0, "5h_resets_in_s": 5.0},
+        {"as_of": NOW, "stale": 1},
+        {"5h_resets_in_s": 5.0},
+    ):
+        row = _row({"codex": q})
+        assert row.text == "no data" and row.windows == []
+        assert "as_of" not in row.text and "resets_in_s" not in row.text
