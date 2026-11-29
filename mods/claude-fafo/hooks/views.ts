@@ -150,6 +150,7 @@ function rowLevel(q: Record<string, unknown>): QuotaLevel | null {
 export type Views = {
   generated: number | null
   status: string
+  hint: string // the down hint built in the collector's views; '' when no source is down
   health: Source[]
   host: string[]
   sessions: Sess[]
@@ -250,6 +251,7 @@ export function parseViews(text: string): ParseResult {
   const views: Views = {
     generated: num(top.generated),
     status: clean(top.status, 16),
+    hint: clean(top.hint, 100),
     health: rows(top.health, MAX_LIST).map(o => ({
       name: clean(o.name, 24),
       status: clean(o.status, 16),

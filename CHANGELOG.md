@@ -9,6 +9,11 @@ release may change behavior, and the notes say so.
 
 ### Added
 
+- A short hint line when a source is down, for example `down: ollama, last ok 3m`, in `fafo table`,
+  the TUI status line, the Claude pane and `fafo line`. One shared helper builds it from the
+  snapshot's status and age fields (no new reads); names are scrubbed and the text is cut to the
+  width. Nothing is printed while every source is ok. The pane's `views.json` gains an additive
+  `hint` key.
 - Quota levels: percent used maps to `ok` (below 60), `warn` (60 to under 85) or `crit` (85 and
   above) in one helper, `quota_level` in `render/view.py`; the thresholds are constants in code.
   The TUI Quota page colors a row by its worst window (theme palette, no fills); a stale row stays

@@ -1001,7 +1001,10 @@ class FafoApp(App[int]):
         t = new_text()
         msg = self.fault or self.read_note or (
             self.views.message if self.views.status != "ok" else "")
-        color = "down" if self.fault else "waiting"
+        hint = self.views.hint
+        if hint:  # the hint first, so a cut keeps it; the stale or read message follows
+            msg = f"{hint}  {msg}" if msg else hint
+        color = "down" if self.fault or hint else "waiting"
         t.append(_one_line(msg, min(MAX_STATUS, width)), style_of(color, "panel_bg"))
         return self._pad(t, width, "panel_bg")
 

@@ -288,6 +288,8 @@ export function buildLines(shown: Shown, w: number, rowsMax: number): Line[] {
   const genAge = views.generated === null ? null : shown.nowMs / 1000 - views.generated
   const collectorDown =
     views.status === 'no-collector' || (genAge !== null && genAge > STALE_AFTER_S)
+  // the down hint goes first, so a cut keeps it, and stays beside the collector warning
+  if (views.hint !== '') head.push({ text: fit(views.hint, w), color: 'warning', dim: collectorDown })
   if (collectorDown) {
     const last =
       views.status === 'no-collector' || genAge === null

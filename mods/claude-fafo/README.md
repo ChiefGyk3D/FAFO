@@ -40,7 +40,9 @@ This matches the collector's default. If you pointed the collector somewhere els
 - Top line: `you are here: <name> | <project> | <task> | pid <pid> | <state>`, found by the
   session id from `$.session.id()` in `sessions` (then `session_index`). No match shows
   exactly `unknown session`, or `unknown session (index truncated, N hidden)` when the file says its session index was cut.
-- A health line (per source status and age), then host load.
+- A health line (per source status and age), then host load. When a source is down, one line above
+  it reads `down: <source>, last ok <age>` (from the `hint` key of `views.json`); nothing shows while
+  every source is ok.
 - Sessions, the current one first and marked `>`, each with its commands indented under it,
   then unattached groups, then LLM (one block per server, labeled with its name when there are several; a server that stopped answering is dimmed with its last good age), runners and quota (one line per row, colored by the `level` the collector writes: plain below 60 percent used, warning from 60, error from 85; a row with no level is dimmed) when there is room. Stale rows are
   dimmed with an age tag.
