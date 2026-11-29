@@ -339,3 +339,17 @@ def test_views_json_carries_the_summary_fields_and_keeps_the_schema():
     json.dumps(doc, allow_nan=False)
     for old in ("children", "children_hidden", "collapsed", "collapsed_names", "cpu", "rss"):
         assert old in node
+
+
+def test_cap_keeps_a_flagged_session_that_sorts_last(monkeypatch):
+    monkeypatch.setattr(viewmod, "MAX_SESSIONS", 3)
+    snap = busy_snapshot()
+    for p in snap.procs:
+        if p.pid == RUNAWAY_PID:
+            p.session_pid = 107  # the state-less session sorts after every busy and idle one
+    v = views_for(snap, current_session_id="sid-301")
+    assert {n.pid for n in v.sessions} >= {107, 301}
+    assert len(v.sessions) == 3 and v.sessions_hidden == 8
+    shown = [pid for g in v.projects for pid in g.pids]
+    assert sorted(shown) == sorted(n.pid for n in v.sessions)
+    assert sum(g.hidden for g in v.projects) == 8
