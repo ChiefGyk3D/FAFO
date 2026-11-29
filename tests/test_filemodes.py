@@ -542,10 +542,9 @@ def test_here_dir_rechecks_the_group_for_each_file(tmp_path, monkeypatch, privat
     _patched_fstat(monkeypatch, 0o770)
     reads = []
 
-    def read_capped(fd):
+    def read_capped(fd):  # returns None, like a record that is not usable
         reads.append(1)
         private_group.direct = (ME, ["newcomer"])  # membership changes after the first file
-        return None
 
     monkeypatch.setattr(codex, "_read_capped", read_capped)
     codex.read_here_dir(d, [41, 42])

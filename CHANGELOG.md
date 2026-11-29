@@ -18,7 +18,8 @@ release may change behavior, and the notes say so.
 - Group-writable files in a private single-member group are accepted by the `codex_jobs`, `ledger`
   and `codex` (`codex-here` records) sources. The group must be your primary and effective group,
   named like your login, the only group record with its number, with no other member and no other
-  account using it as primary group; anything not provable keeps the strict rule; world-writable files and failed lookups
+  account using it as primary group; anything not provable keeps the strict rule. World-writable
+  files and failed lookups
   are still refused. The option `strict_file_modes = true` restores the old rule. Secret-bearing
   files are unchanged.
 - A short hint line when a source is down, for example `down: ollama, last ok 3m`, in `fafo table`,
