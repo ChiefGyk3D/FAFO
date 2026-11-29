@@ -32,7 +32,7 @@ Session). The same snapshot, with a cursor, folding and a filter.
 ![fafo line: cl 2/6 cx 1/1 ol 1/1 rn 1/2](docs/images/line.png)
 
 Claude pane: screenshots of the pane will be added after the pane changes listed under "Coming
-next" are merged.
+next" (#181, #184) are merged.
 
 ## Quickstart
 
@@ -287,7 +287,7 @@ health, sessions grouped by project (collapsed: one line per session, commands o
 process is over a limit), the local LLM, runners and quota. Each project header is a button:
 press it (click, or Enter under the focus) to show the commands of that project (folded helpers stay a summary line), press it again
 to collapse it. The open projects are kept in the mod's memory only and everything starts
-collapsed. A dimmed `recap:` row on top shows the last prompt of this chat, one short line: it is
+collapsed. A dimmed `recap:` row on top shows a one or two sentence summary of this chat (what it is doing, what comes next) that the session's own model writes after each main-chat turn from the last 8 masked messages (about 1,000 to 2,500 input tokens per call; the `summary` option turns it off); it falls back to the last prompt of this chat, one short line, which is
 read locally from the chat itself, masked with `$.session.redact`, kept in the mod's memory only
 and never written to disk, sent anywhere or added to `views.json`. A `views.json` without the project groups draws the flat list as before. It does not read the
 snapshot. It reads `views.json`, which the collector writes next to the snapshot, one bounded
@@ -489,11 +489,11 @@ addresses, host suffixes, e-mail addresses and token shapes.
 
 ### Coming next
 
-These are in open pull requests and are not part of the current release: a pane refresh script
-(`scripts/install_pane.sh`, which updates the installed copy of the pane after a pipx upgrade),
-scrolling and a key hint in the pane, readable process kind labels, and changes to the pane's
-recap, identity line and quota order. Until they merge, update the pane by loading it from a
-clone as described under "Claude pane".
+Two pane changes are in open pull requests and are not part of the current release: a "you are here"
+identity line, the quota rows moved under the context row and an `UNATTACHED` marker for sessions with
+no project (#181), and `MAIN`, `OTHER AI` and `CI` blocks (#184). The pane refresh script
+(`scripts/install_pane.sh`), scrolling with a key hint, readable process kind labels and the
+model-written recap are already merged and described under "Claude pane" and "Refresh the installed copy".
 
 Status: early development. See `docs/superpowers/specs/` for the design and
 `docs/superpowers/plans/` for the implementation plan.
