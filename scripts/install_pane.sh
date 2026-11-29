@@ -15,8 +15,12 @@ set -o pipefail
 
 die() { printf 'install_pane: %s\n' "$*" >&2; exit 1; }
 
-skills=${HOME:-}/.claude/skills
-backups=${XDG_STATE_HOME:-${HOME:-}/.local/state}/fafo/pane-backups
+# Defaults only when their base is set; with HOME unset they stay empty and the check below refuses.
+skills=
+backups=
+[ -z "${HOME:-}" ] || skills=$HOME/.claude/skills
+if [ -n "${XDG_STATE_HOME:-}" ]; then backups=$XDG_STATE_HOME/fafo/pane-backups
+elif [ -n "${HOME:-}" ]; then backups=$HOME/.local/state/fafo/pane-backups; fi
 while [ "$#" -gt 0 ]; do
     case $1 in
         --skills-dir) [ "$#" -ge 2 ] || die "--skills-dir needs a value"; skills=$2; shift 2 ;;
@@ -42,7 +46,10 @@ trap cleanup EXIT
 
 (cd "$src" && tar -cf - --exclude='*.test.ts' --exclude='*.test.tsx' --exclude=node_modules --exclude=.git .) \
     | (cd "$stage" && tar -xf -) || die "copy failed"
-if find "$stage" -type l | grep -q .; then die "source contains symlinks, refusing"; fi
+# Capture find's output (stops at the first hit) rather than piping into grep -q: under pipefail a SIGPIPE
+# on find would make the test fail open.
+links=$(find "$stage" -type l -print -quit) || die "cannot scan staged copy for symlinks"
+[ -z "$links" ] || die "source contains symlinks, refusing"
 
 "$claude" plugin validate "$stage" < /dev/null || die "plugin validate failed; old copy kept"
 

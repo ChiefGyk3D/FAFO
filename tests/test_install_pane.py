@@ -77,3 +77,52 @@ def test_refuses_symlinked_target_and_leaves_settings_alone(tmp_path):
     assert r.returncode != 0
     assert list(real.iterdir()) == []
     assert settings.read_text() == "{}"
+
+
+def test_unset_home_without_options_refuses_and_creates_nothing(tmp_path):
+    claude = fake_claude(tmp_path / "claude")
+    env = {k: v for k, v in os.environ.items() if k not in ("HOME", "XDG_STATE_HOME")}
+    env["CLAUDE_BIN"] = str(claude)
+    r = subprocess.run(
+        ["env", "-u", "HOME", "-u", "XDG_STATE_HOME", "bash", str(SCRIPT)],
+        check=False, capture_output=True, text=True, env=env, cwd=tmp_path, timeout=60,
+    )
+    assert r.returncode != 0
+    assert "HOME is not set" in r.stderr
+    assert not Path("/.claude").exists() and not Path("/.local/state/fafo").exists()
+    assert not (tmp_path / "claude.log").exists()
+
+
+def test_unset_home_with_both_options_still_works(tmp_path):
+    claude = fake_claude(tmp_path / "claude")
+    env = {k: v for k, v in os.environ.items() if k not in ("HOME", "XDG_STATE_HOME")}
+    env["CLAUDE_BIN"] = str(claude)
+    r = subprocess.run(
+        ["bash", str(SCRIPT), "--skills-dir", str(tmp_path / "s"), "--backup-dir", str(tmp_path / "b")],
+        check=False, capture_output=True, text=True, env=env, cwd=tmp_path, timeout=60,
+    )
+    assert r.returncode == 0, r.stderr
+    assert (tmp_path / "s" / "fafo-pane" / ".claude-plugin" / "plugin.json").is_file()
+
+
+def test_many_source_symlinks_are_refused_despite_pipefail(tmp_path):
+    # Enough find output to fill the pipe, so `find | grep -q` would be killed by SIGPIPE.
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "install_pane.sh").write_text(SCRIPT.read_text())
+    mod = tmp_path / "mods" / "claude-fafo"
+    (mod / ".claude-plugin").mkdir(parents=True)
+    (mod / ".claude-plugin" / "plugin.json").write_text("{}")
+    (mod / "target.txt").write_text("x")
+    for i in range(4000):
+        (mod / f"link_with_a_reasonably_long_name_to_fill_the_pipe_{i:05d}").symlink_to("target.txt")
+    claude = fake_claude(tmp_path / "claude")
+    r = subprocess.run(
+        ["bash", str(tmp_path / "scripts" / "install_pane.sh"), "--skills-dir", str(tmp_path / "s"),
+         "--backup-dir", str(tmp_path / "b")],
+        check=False, capture_output=True, text=True,
+        env={**os.environ, "CLAUDE_BIN": str(claude)}, cwd=tmp_path, timeout=120,
+    )
+    assert r.returncode != 0
+    assert "symlinks" in r.stderr
+    assert not (tmp_path / "s" / "fafo-pane").exists()
+    assert not (tmp_path / "claude.log").exists()
