@@ -78,13 +78,30 @@ def test_argv_is_list_with_hardening_options_and_fixed_command():
 
 
 def test_every_op_is_one_fixed_string():
-    assert set(OPS) == {"loadavg", "meminfo", "df", "workers"}
+    assert set(OPS) == {"loadavg", "meminfo", "df", "workers", "keepawake"}
     for op, cmd in OPS.items():
         argv = build_argv(SshHost(alias="runner-a"), op)
         assert argv[-1] == cmd
     # bracket trick: the pattern must not match the grep process's own command line
     assert "'[R]unner.Worker|[R]unner.Listener'" in OPS["workers"]
     assert "Runner.Worker|Runner.Listener" not in OPS["workers"]
+
+
+def test_keepawake_op_is_fixed_read_only_one_line_per_fact():
+    # one call returns all three facts; nothing privileged, mutating or redirecting
+    cmd = OPS["keepawake"]
+    assert build_argv(HOST, "keepawake")[-1] == cmd
+    for bad in ("sudo", "rm ", "tee", " > ", "start", "stop", "restart", "enable", "disable", "kill", "cat-config", "logind.conf"):
+        assert bad not in cmd, bad
+    assert "busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager HandleLidSwitch" in cmd
+    assert "systemctl show -p ActiveState --value ra-runner-egress.service" in cmd
+    assert cmd.count("echo ") == 3  # one labelled line per fact
+
+
+def test_keepawake_failure_is_a_clean_ssh_error_not_a_no_match():
+    # the op always exits 0 with a line per fact, so exit 1 is abnormal, never an empty answer
+    with pytest.raises(SshError):
+        ssh_ro(HOST, "keepawake", runner=Fake(rc=1, out=b""))
 
 
 def test_env_is_minimal(monkeypatch):

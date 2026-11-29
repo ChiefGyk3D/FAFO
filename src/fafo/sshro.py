@@ -30,7 +30,20 @@ OPS: dict[str, str] = {
     "meminfo": "cat /proc/meminfo",
     "df": "df -P -k /",
     "workers": "ps -eo pid,etimes,comm,args --no-headers | grep -E '[R]unner.Worker|[R]unner.Listener'",
+    # Keep-awake facts (read only, opt-in per runner host), one call, one line per fact:
+    # the live logind HandleLidSwitch property (busctl prints `s "value"`), the Wi-Fi power
+    # save state of the first wireless device that reports one, and the ActiveState of the
+    # egress filter unit. Every line is written even when its fact is empty; the command exits 0.
+    "keepawake": (
+        'echo "lid=$(busctl get-property org.freedesktop.login1 /org/freedesktop/login1 '
+        'org.freedesktop.login1.Manager HandleLidSwitch 2>/dev/null)"; '
+        'echo "wifi=$(for i in $(iw dev 2>/dev/null | awk \'$1=="Interface"{print $2}\'); '
+        'do iw dev "$i" get power_save 2>/dev/null; done | head -n 1)"; '
+        'echo "egress=$(systemctl show -p ActiveState --value ra-runner-egress.service 2>/dev/null)"'
+    ),
 }
+# Ops where grep finding no line (exit 1, empty output) is a normal answer, not an error.
+_NO_MATCH_OK = frozenset({"workers"})
 
 _BASE_ARGV = (
     "ssh",
@@ -158,8 +171,8 @@ def ssh_ro(
         raise _fail(f"ssh {op} output over {MAX_OUTPUT} bytes")
     if rc == 255:
         raise _fail("ssh connection, host key or auth failure (exit 255)")
-    if rc == 1 and op == "workers" and not out:
-        return ""  # grep found no runner process: a normal answer
+    if rc == 1 and op in _NO_MATCH_OK and not out:
+        return ""  # grep found no matching line (no runner process, no setting): a normal answer
     if rc != 0:
         raise _fail(f"ssh {op} exited with {rc}")
     return out.decode("utf-8", "replace")
