@@ -451,3 +451,137 @@ def test_keepawake_not_retried_when_the_host_ssh_already_failed_this_poll():
     (r,) = collect(RunnersSource(ka_cfg(), FakeGh(), ssh=ssh)).runners
     assert KA_OP not in seen
     assert (r.lid, r.wifi, r.egress) == ("unknown", "unknown", "unknown")
+
+
+# --- job directories and image through the second, read-only status alias ------------------
+
+PING_OP = "ping"
+PING_TEXT = "ra-runner ok\nfree_gb=10\njobs=3\nimage=present\n"
+
+
+def ping_ssh(seen, text=PING_TEXT, ping_exc=None):
+    def ssh(host, op, timeout_s=6.0):
+        seen.append((host.alias if hasattr(host, "alias") else host, op, timeout_s))
+        if op == PING_OP:
+            if ping_exc is not None:
+                raise ping_exc
+            return text
+        if op == KA_OP:
+            return ka_text()
+        return good_ssh(host, op)
+
+    return ssh
+
+
+def status_cfg(keepawake=False, status=True, ssh=True):
+    host = RunnerHost(
+        "runner-a",
+        SshHost("runner-a") if ssh else None,
+        None,
+        keepawake=keepawake,
+        status=SshHost("runner-a-status") if status else None,
+    )
+    return cfg(runners=[host])
+
+
+def status_row(text=PING_TEXT, ping_exc=None, keepawake=False, source_timeout=8.0):
+    seen: list = []
+    src = RunnersSource(status_cfg(keepawake=keepawake), FakeGh(), ssh=ping_ssh(seen, text, ping_exc))
+    ctx = Ctx(cfg=SourceCfg(timeout_s=source_timeout), clock=lambda: NOW, log=logging.getLogger("test"))
+    (r,) = src.collect(ctx).runners
+    return r, seen, src
+
+
+def test_status_alias_is_off_by_default_and_never_pings():
+    seen: list = []
+    src = RunnersSource(cfg(), FakeGh(), ssh=ping_ssh(seen))
+    (r,) = collect(src).runners
+    assert not [s for s in seen if s[1] == PING_OP]
+    assert r.jobs is None and r.image == ""
+
+
+def test_ping_reads_job_count_and_image_with_one_call():
+    r, seen, _ = status_row()
+    pings = [s for s in seen if s[1] == PING_OP]
+    assert len(pings) == 1
+    assert (r.jobs, r.image) == (3, "present")
+
+
+def test_ping_uses_the_second_alias_and_never_the_primary():
+    _, seen, _ = status_row()
+    pings = [s for s in seen if s[1] == PING_OP]
+    assert pings[0][0] == "runner-a-status"
+
+
+def test_ping_deadline_is_bounded_by_the_source_timeout():
+    _, seen, _ = status_row(source_timeout=2.5)
+    pings = [s for s in seen if s[1] == PING_OP]
+    assert pings[0][2] <= 2.5
+
+
+def test_ping_missing_jobs_line_leaves_image_only():
+    r, _, src = status_row("ra-runner ok\nimage=missing\n")
+    assert (r.jobs, r.image) == (None, "missing")
+    assert "jobs" in src.note
+
+
+def test_ping_bad_image_value_is_unknown_and_scrubbed():
+    r, _, src = status_row("jobs=2\nimage=evil" + ESC + "[0m\n")
+    assert r.jobs == 2 and r.image == "unknown"
+    assert ESC not in r.image and "image" in src.note
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "jobs=5000000\nimage=present\n",  # 7 digits, over the cap of 100000
+        "jobs=-1\nimage=present\n",
+        "jobs=3 extra\nimage=present\n",
+        "# jobs=3\nimage=present\n",
+        "jobs=\nimage=present\n",
+    ],
+)
+def test_ping_bad_jobs_are_unknown_not_guessed(text):
+    r, _, _ = status_row(text)
+    assert r.jobs is None
+    assert r.image == "present"
+
+
+def test_ping_repeated_image_line_is_refused_not_guessed():
+    # a repeated fact is ambiguous: the first line wins, and the value is never invented
+    r, _, _ = status_row("jobs=3\nimage=present\nimage=missing\n")
+    assert r.image == "present"
+
+
+def test_ping_failure_degrades_per_fact_and_keeps_keepawake_facts():
+    exc = SshError("ssh connection, host key or auth failure (exit 255)")
+    r, _seen, src = status_row(ping_exc=exc, keepawake=True)
+    assert (r.jobs, r.image) == (None, "unknown")
+    assert (r.lid, r.wifi, r.egress) == ("ignore", "off", "active")
+    assert "runner-a" in src.note and "status" in src.note
+
+
+def test_ping_is_never_retried_within_a_poll():
+    exc = SshError("ssh ping timed out after 6s")
+    _, seen, _ = status_row(ping_exc=exc)
+    assert len([s for s in seen if s[1] == PING_OP]) == 1
+
+
+def test_ping_not_called_when_the_primary_ssh_already_failed_this_poll():
+    seen: list = []
+
+    def ssh(host, op, timeout_s=6.0):
+        seen.append(op)
+        if op == "loadavg":
+            raise SshError("ssh connection, host key or auth failure (exit 255)")
+        return good_ssh(host, op)
+
+    (r,) = collect(RunnersSource(status_cfg(), FakeGh(), ssh=ssh)).runners
+    assert PING_OP not in seen
+    assert (r.jobs, r.image) == (None, "unknown")
+
+
+def test_status_alias_without_keepawake_still_reads_jobs():
+    r, _, _ = status_row(keepawake=False)
+    assert (r.jobs, r.image) == (3, "present")
+    assert (r.lid, r.wifi, r.egress) == ("", "", "")

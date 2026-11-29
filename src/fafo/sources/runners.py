@@ -29,7 +29,7 @@ from fafo.ghapi import GhClient
 from fafo.model import Runner
 from fafo.redact import mask_credentials, sanitize_text
 from fafo.source import Ctx, SourceResult
-from fafo.sshro import SshError, SshHost, ssh_ro
+from fafo.sshro import DEFAULT_TIMEOUT_S, SshError, SshHost, ssh_ro
 
 MAX_RUNS_PER_REPO = 20
 MAX_JOBS_TOTAL = 100
@@ -41,6 +41,9 @@ _KA_LID = re.compile(r's "([a-z-]{1,32})"')
 _KA_WIFI = re.compile(r"Power save:\s*(on|off)", re.IGNORECASE)
 _KA_EGRESS = re.compile(r"[a-z]{1,16}")
 _KA_LINE = re.compile(r"(lid|wifi|egress)=(.*)")
+MAX_JOB_DIRS = 100_000  # a count above this is not believed: the fact is unknown
+_PING_JOBS = re.compile(r"jobs=(\d{1,7})")
+_PING_IMAGE = re.compile(r"image=(present|missing)")
 
 
 @dataclass
@@ -49,6 +52,7 @@ class RunnerHost:
     ssh: SshHost | None = None
     repos: list[str] | None = None
     keepawake: bool = False
+    status: SshHost | None = None  # second, forced-command alias for the ping verb (jobs, image)
 
 
 @dataclass
@@ -141,6 +145,28 @@ def _parse_wifi(value: str) -> str:
 def _parse_egress(value: str) -> str:
     v = value.strip()
     return v if _KA_EGRESS.fullmatch(v) else KA_UNKNOWN
+
+
+def _parse_ping(text: str) -> tuple[int | None, str]:
+    """(job directory count or None, image present|missing|unknown) from the runner's ping
+    verb. The first jobs= and the first image= line count; a repeat is never used, and a value
+    that is not exactly the expected shape is unknown."""
+    jobs: int | None = None
+    image = KA_UNKNOWN
+    seen_jobs = seen_image = False
+    for line in text.splitlines():
+        s = line.strip()
+        if not seen_jobs and s.startswith("jobs="):
+            seen_jobs = True
+            m = _PING_JOBS.fullmatch(s)
+            if m and int(m[1]) <= MAX_JOB_DIRS:
+                jobs = int(m[1])
+        elif not seen_image and s.startswith("image="):
+            seen_image = True
+            m = _PING_IMAGE.fullmatch(s)
+            if m:
+                image = m[1]
+    return jobs, image
 
 
 def _parse_keepawake(text: str) -> dict[str, str]:
@@ -247,6 +273,28 @@ class RunnersSource:
             notes.append(f"{_txt(host.name)}: keep-awake unreadable: {', '.join(missing)}")
         return lid, wifi, egress
 
+    def _status(
+        self, host: RunnerHost, ctx: Ctx, notes: list[str], skip: bool
+    ) -> tuple[int | None, str]:
+        """(jobs, image) from the ping verb on the second alias, one call, never retried.
+        (None, "") when the host did not set status_alias; `skip` as for keep-awake."""
+        if host.status is None:
+            return None, ""
+        if skip:
+            return None, KA_UNKNOWN
+        # one bounded call: the source deadline caps it, and the default caps the rest
+        budget = min(DEFAULT_TIMEOUT_S, ctx.cfg.timeout_s)
+        try:
+            text = self._ssh(host.status, "ping", timeout_s=budget)
+        except SshError as exc:
+            notes.append(f"{_txt(host.name)}: status alias ssh {_txt(str(exc))}")
+            return None, KA_UNKNOWN
+        jobs, image = _parse_ping(text)
+        missing = [n for n, v in (("jobs", jobs), ("image", image)) if v is None or v == KA_UNKNOWN]
+        if missing:  # names of unreadable facts only, never their values
+            notes.append(f"{_txt(host.name)}: status alias unreadable: {', '.join(missing)}")
+        return jobs, image
+
     # -- collect -----------------------------------------------------------------------------
 
     def collect(self, ctx: Ctx) -> SourceResult:
@@ -266,7 +314,10 @@ class RunnersSource:
             )
             notes_before = len(notes)
             load, mem, disk, listener, worker = self._host(host, notes)
-            lid, wifi, egress = self._keepawake(host, notes, skip=len(notes) > notes_before)
+            # the host's own ssh failed this poll: the keep-awake and status calls are not retried
+            primary_failed = len(notes) > notes_before
+            lid, wifi, egress = self._keepawake(host, notes, skip=primary_failed)
+            jobs, image = self._status(host, ctx, notes, skip=primary_failed)
             repo = wf = jobname = step = ""
             step_n = step_total = 0
             elapsed = 0.0
@@ -300,6 +351,8 @@ class RunnersSource:
                     lid=lid,
                     wifi=wifi,
                     egress=egress,
+                    jobs=jobs,
+                    image=image,
                 )
             )
         self.note = sanitize_text("; ".join(notes), 500)

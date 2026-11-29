@@ -844,3 +844,18 @@ def test_tui_shows_last_known_project_with_tilde(snap_path):
             assert "chatty-kathy~" in app.dump()
 
     run(go())
+
+
+def test_runner_facts_line_in_the_terminal_ui_only_when_present():
+    from fafo.model import SNAPSHOT_VERSION, Runner, Snapshot
+    from fafo.render.tui import build_runners_page
+    from fafo.render.view import build_views
+
+    def page(jobs, image):
+        r = Runner("r1", "idle", "", "", "", "", 0, 0, 0.0, 0.5, 40.0, 10.0, jobs=jobs, image=image)
+        snap = Snapshot(version=SNAPSHOT_VERSION, taken=1000.0, host={}, runners=[r])
+        return build_runners_page(build_views(snap, 1000.0), "")
+
+    with_facts = [it for it in page(3, "present").items if it.kind == "line"]
+    assert with_facts and "3 job dir" in with_facts[0].a and "image present" in with_facts[0].a
+    assert [it for it in page(None, "").items if it.kind == "line"] == []

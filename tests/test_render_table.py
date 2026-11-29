@@ -341,3 +341,13 @@ def test_total_counts_servers_hidden_from_the_display():
     ]
     line = next(x for x in format_table(views(snap), 200).splitlines() if x.startswith("TOTAL"))
     assert f"ollama {MAX_LLM_SERVERS + 1} loaded {MAX_LLM_SERVERS + 1} in-flight" in line
+
+
+def test_runner_job_dirs_and_image_shown_only_when_present():
+    snap = golden_snapshot()
+    snap.runners[0].jobs, snap.runners[0].image = 3, "present"
+    out = format_table(views(snap), 80)
+    assert "3 job dir" in out and "image present" in out
+    plain = format_table(views(golden_snapshot()), 80)
+    assert "job dir" not in plain and "image" not in plain
+    assert not [ln for ln in plain.splitlines() if ln.startswith(("  r1:", "  r2:"))]
