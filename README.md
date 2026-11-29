@@ -317,8 +317,8 @@ Group-writable files (Codex jobs, the ledger and the `codex-here` records): a fi
 write bit (for the `codex-here` records, any group bit) is accepted when all of these hold. The file
 is yours and not world writable. Its group is named like your login and is your primary and
 effective group. Exactly one group record has that number and it lists no other member. No other
-account has it as primary group. On Linux the file (or directory) has no extended ACL. Where the ACL
-cannot be checked, the old strict rule applies. A lookup error, a very large database or a slow
+account has it as primary group. On Linux the file (or directory) has no extended ACL: only an absent ACL attribute counts, so a
+filesystem that cannot report ACLs, or a platform that cannot check, keeps the old strict rule. A lookup error, a very large database or a slow
 lookup refuses, and the checks run again on every open. This covers a umask of 0002 on a system
 that gives each user a private group. A directory service whose enumeration is incomplete is a
 limit of this check: set `strict_file_modes = true` in the source's table (`codex`, `codex_jobs` or

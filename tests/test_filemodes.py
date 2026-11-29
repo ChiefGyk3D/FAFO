@@ -280,6 +280,20 @@ def test_clock_jump_during_an_empty_passwd_answer_refuses():
     assert ok(FakeDb(), clock=clock) is True  # the same answers with a fast clock accept
 
 
+def test_slow_owner_check_refuses():
+    t = [0.0]
+    db = FakeDb()
+    real_euid = db.euid
+
+    def slow_euid():
+        t[0] += filemodes.DECISION_BUDGET_S * 4
+        return real_euid()
+
+    db.euid = slow_euid
+    assert ok(db, clock=lambda: t[0]) is False
+    assert ok(FakeDb(), clock=lambda: 0.0) is True  # the same answers with a fast clock accept
+
+
 def test_clock_jump_during_the_acl_probe_refuses():
     db = FakeDb()
     t = [0.0]
@@ -338,17 +352,33 @@ def test_strict_rule_is_not_more_permissive():
         assert here_bits_ok(st(mode), True, db, fd=3) is False
 
 
-@pytest.mark.parametrize("err", [errno.ENODATA, errno.ENOTSUP, errno.EOPNOTSUPP])
-def test_real_adapter_acl_absent_or_unsupported_accepts(monkeypatch, err):
+def test_real_adapter_acl_absent_accepts(monkeypatch):
     db = real_adapter(monkeypatch, [_user()], [_grp()])
 
     def probe(fd, name):
         assert name == "system.posix_acl_access"
-        raise OSError(err, "x")
+        raise OSError(errno.ENODATA, "x")
 
     monkeypatch.setattr(os, "getxattr", probe, raising=False)
     assert db.has_extended_acl(3) is False
     assert private_group_ok(st(0o664), db, fd=3) is True
+
+
+@pytest.mark.parametrize("err", [errno.ENOTSUP, errno.EOPNOTSUPP])
+def test_real_adapter_acl_unsupported_keeps_the_strict_rule(monkeypatch, err):
+    """A filesystem that cannot report ACLs is not shown to have none."""
+    db = real_adapter(monkeypatch, [_user()], [_grp()])
+
+    def probe(fd, name):
+        raise OSError(err, "x")
+
+    monkeypatch.setattr(os, "getxattr", probe, raising=False)
+    assert private_group_ok(st(0o664), db, fd=3) is False
+    assert write_bits_ok(st(0o664), False, db, fd=3) is False
+    assert here_bits_ok(st(0o660), False, db, fd=3) is False
+    assert write_bits_ok(st(0o644), False, db, fd=3) is True  # accepted under the strict rule
+    assert write_bits_ok(st(0o600), False, db, fd=3) is True
+    assert here_bits_ok(st(0o600), False, db, fd=3) is True
 
 
 def test_real_adapter_acl_present_refuses(monkeypatch):
@@ -800,8 +830,7 @@ def test_clock_is_read_after_every_database_call_and_before_accepting():
     return. A decision whose last read is past the deadline refuses."""
     db, reads = CountingDb(FakeDb()), []
     assert ok(db, clock=lambda: reads.append(1) or 0.0) is True
-    # the owner check before the decision is the one adapter call that is not followed by a read
-    assert len(reads) == 1 + (db.calls - 1) + 1
+    assert len(reads) == 1 + db.calls + 1  # the owner check is timed too
     n = []
     total = len(reads)
 
@@ -810,3 +839,11 @@ def test_clock_is_read_after_every_database_call_and_before_accepting():
         return 10.0 if len(n) == total else 0.0  # only the final read is past the deadline
 
     assert ok(CountingDb(FakeDb()), clock=clock) is False
+
+
+def test_module_docstring_states_the_acl_and_clock_rules():
+    flat = " ".join((filemodes.__doc__ or "").split())
+    for phrase in ("Only ENODATA", "ENOTSUP", "strict rule applies", "after every adapter call",
+                   "just before the first adapter call", "time spent inside it"):
+        assert phrase in flat, phrase
+    assert "or a filesystem without ACL support" not in flat and "provably" not in flat

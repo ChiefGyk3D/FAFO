@@ -14,10 +14,12 @@ accepted only when every one of these holds:
   no other member;
 * no passwd entry other than this user has that gid as primary group;
 * on Linux, the open descriptor carries no extended POSIX access ACL (the xattr
-  `system.posix_acl_access`). A missing attribute or a filesystem without ACL support counts as
-  no ACL; any other error refuses. On a platform where the check cannot be made, the group-write
-  relaxation is not available and the strict rule applies. A default ACL on a directory only
-  affects files created later and is not read.
+  `system.posix_acl_access`). Only ENODATA (the attribute is absent) counts as no ACL. Any other
+  answer, including ENOTSUP and EOPNOTSUPP (a filesystem that cannot report ACLs, which may
+  still enforce another mechanism), means the check could not be made: the group-write
+  relaxation is not available and the strict rule applies. The same holds on a platform without
+  the check (not Linux, or no os.getxattr). A default ACL on a directory only affects files
+  created later and is not read.
 
 A lookup error, a database larger than the cap, or a decision over its deadline refuses. A file
 that the strict rule accepts (no group write) never needs this module's proof.
@@ -30,9 +32,11 @@ Bounds (what each one limits, exactly):
 
 * MAX_DB_RECORDS: the number of records one database answer may hold (checked separately for the
   group and passwd databases); a larger answer refuses.
-* DECISION_BUDGET_S: seconds on a monotonic clock for one whole decision. The clock is read after
-  every database call and once more before an accepting return. The database calls themselves
-  cannot be interrupted, so the bound is on the decision, not on a single call.
+* DECISION_BUDGET_S: seconds on a monotonic clock, counted from just before the first adapter
+  call (the owner check) of one decision. The clock is read after every adapter call and once
+  more before an accepting return; a read past the deadline refuses. It covers the adapter calls
+  (owner, group, passwd and ACL reads) and nothing else: a single call cannot be interrupted, so
+  time spent inside it is seen only when it returns.
 
 `cache` is a plain dict the caller creates for one collect pass. It holds refusals only (by gid).
 No positive decision is kept: the group records, the passwd entries and the ACL are read again on
@@ -88,9 +92,9 @@ class _SystemDb:
         try:
             os.getxattr(fd, ACL_XATTR)
         except OSError as exc:
-            if exc.errno in (errno.ENODATA, errno.ENOTSUP, errno.EOPNOTSUPP):
+            if exc.errno == errno.ENODATA:  # the only answer that proves there is no ACL
                 return False
-            raise
+            raise  # including ENOTSUP: a filesystem that cannot report ACLs is not shown to have none
         return True
 
 
@@ -105,15 +109,7 @@ def _only_me(members, login: str) -> bool:
     return all(m == login for m in members)
 
 
-def _prove(gid: int, fd, db, cache: dict, clock) -> bool:
-    deadline = clock() + DECISION_BUDGET_S
-
-    def call(fn, *args):
-        result = fn(*args)
-        if clock() > deadline:  # read after every database call
-            raise _Refuse
-        return result
-
+def _prove(gid: int, euid: int, fd, db, call) -> bool:
     if fd is None or not call(db.acl_checkable):
         return False
     if gid != call(db.egid) or call(db.primary_gid) != gid:
@@ -131,7 +127,6 @@ def _prove(gid: int, fd, db, cache: dict, clock) -> bool:
     entries = call(db.all_passwd)
     if len(entries) > MAX_DB_RECORDS:
         return False
-    euid = call(db.euid)
     if any(pw_gid == gid and uid != euid for uid, pw_gid in entries):
         return False
     if call(db.has_extended_acl, fd):
@@ -145,15 +140,24 @@ def private_group_ok(st, db=None, cache: dict | None = None, clock=time.monotoni
     if cache is None:
         cache = {}
     try:
+        deadline = clock() + DECISION_BUDGET_S  # set before the first adapter call
+
+        def call(fn, *args):
+            result = fn(*args)
+            if clock() > deadline:  # read after every adapter call
+                raise _Refuse
+            return result
+
         db = SYSTEM_DB if db is None else db
         if stat.S_IMODE(st.st_mode) & stat.S_IWOTH:
             return False
         gid = st.st_gid
-        if type(gid) is not int or type(st.st_uid) is not int or st.st_uid != db.euid():
+        euid = call(db.euid)
+        if type(gid) is not int or type(st.st_uid) is not int or st.st_uid != euid:
             return False
         if cache.get(("deny", gid)):
             return False
-        ok = _prove(gid, fd, db, cache, clock)
+        ok = _prove(gid, euid, fd, db, call)
     except (_Refuse, OSError, KeyError, ValueError, TypeError, AttributeError):  # fail closed
         ok = False
     if not ok:

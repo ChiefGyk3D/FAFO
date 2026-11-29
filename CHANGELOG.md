@@ -30,7 +30,8 @@ release may change behavior, and the notes say so.
   and `codex` (`codex-here` records) sources. Checked: the file is yours and not world writable;
   the group is named like your login and is your primary and effective group; it is the only
   group record with that number and has no other member; no other account has it as primary
-  group; on Linux the file or directory has no extended ACL. Elsewhere the strict rule applies.
+  group; on Linux the file or directory has no extended ACL (only an absent attribute counts; a
+  filesystem that cannot report ACLs keeps the strict rule). Elsewhere the strict rule applies.
   A lookup error, a very large database or a slow lookup refuses. A directory service whose
   enumeration is incomplete is a limit of this check; `strict_file_modes = true` restores the old
   rule and covers it. Secret-bearing files are unchanged.
