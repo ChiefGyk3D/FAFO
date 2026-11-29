@@ -487,24 +487,24 @@ HUGE = "9" * 5000  # past the interpreter's integer-string limit
 
 
 def raw_state(leases: str, counters: str, extra: str = "") -> str:
-    return '{"counters": %s, "leases": %s%s}' % (counters, leases, extra)
+    return '{"counters": ' + counters + ', "leases": ' + leases + extra + "}"
 
 
 def test_huge_integer_in_an_unrelated_lease_key_keeps_the_lease(tmp_path):
-    text = raw_state('[{"pid": 7, "model": "m", "expires": 4102444800, "extra": %s}]' % HUGE, "{}")
+    text = raw_state('[{"pid": 7, "model": "m", "expires": 4102444800, "extra": ' + HUGE + "}]", "{}")
     s = collect(write(tmp_path, text)).leases
     assert s.in_flight == 1 and s.invalid == 0
 
 
 def test_huge_integer_at_the_top_level_and_in_seen_keeps_everything(tmp_path):
     text = raw_state('[{"pid": 7, "model": "m", "expires": 4102444800}]', '{"busy": 3}',
-                     ', "other": %s, "seen": [%s]' % (HUGE, HUGE))
+                     ', "other": ' + HUGE + ', "seen": [' + HUGE + "]")
     s = collect(write(tmp_path, text)).leases
     assert s.in_flight == 1 and s.busy == 3 and s.invalid == 0
 
 
 def test_huge_integer_in_a_counter_reads_zero_and_counts_invalid(tmp_path):
-    text = raw_state("[]", '{"admit": %s, "busy": 4, "-": -%s}' % (HUGE, HUGE))
+    text = raw_state("[]", '{"admit": ' + HUGE + ', "busy": 4, "-": -' + HUGE + "}")
     s = collect(write(tmp_path, text)).leases
     assert s.admit == 0 and s.busy == 4 and s.invalid == 1
 
@@ -515,5 +515,5 @@ def test_huge_integer_in_a_read_lease_key_is_one_invalid_row(tmp_path, field):
     row[field] = HUGE
     body = ", ".join(f'"{k}": {v}' for k, v in row.items())
     good = '{"pid": 8, "model": "ok", "expires": 4102444800}'
-    s = collect(write(tmp_path, raw_state("[{%s}, %s]" % (body, good), "{}"))).leases
+    s = collect(write(tmp_path, raw_state("[{" + body + "}, " + good + "]", "{}"))).leases
     assert s.in_flight == 1 and s.invalid == 1
