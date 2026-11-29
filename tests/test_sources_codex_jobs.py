@@ -146,7 +146,7 @@ def _hostile(jd):
     put(jd, "empty.json", "")
 
 
-def test_hostile_files_never_raise_or_leak(jd):
+def test_hostile_files_never_raise_or_leak(jd, shared_group):
     _hostile(jd)
     s = collect(jd, show_titles=True).jobs
     assert (s.running, s.done, s.failed) == (1, 0, 0)  # only ok.json counts

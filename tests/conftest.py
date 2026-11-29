@@ -187,3 +187,43 @@ def pytest_terminal_summary(terminalreporter):
         terminalreporter.write_line(
             f"readiness attempts: ready={ready} not_ready={len(READINESS_LOG) - ready}"
         )
+
+
+class _SharedGroupDb:
+    """A group database where the user's group has another member: group-writable is refused."""
+
+    def euid(self):
+        return os.geteuid()
+
+    def egid(self):
+        return os.getegid()
+
+    def login_name(self):
+        return "me"
+
+    def primary_gid(self):
+        return os.getegid()
+
+    def group_record(self, gid):
+        return "me", ["someone-else"]
+
+    def all_groups(self):
+        return [(os.getegid(), "me", ["someone-else"])]
+
+    def all_passwd(self):
+        return [(os.geteuid(), os.getegid())]
+
+    def acl_checkable(self):
+        return True
+
+    def has_extended_acl(self, fd):
+        return False
+
+
+@pytest.fixture
+def shared_group(monkeypatch):
+    """Make the user's group look shared. Only for tests of the strict refusal; the group
+    states themselves are tested in tests/test_filemodes.py against their own fakes."""
+    from fafo import filemodes
+
+    monkeypatch.setattr(filemodes, "SYSTEM_DB", _SharedGroupDb())
