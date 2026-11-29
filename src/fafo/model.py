@@ -102,6 +102,10 @@ class Runner:
     load: float
     mem: float
     disk: float
+    # Keep-awake facts (opt-in per host). "" = not checked; "unknown" = checked but not readable.
+    lid: str = ""  # effective HandleLidSwitch value, e.g. ignore or suspend
+    wifi: str = ""  # Wi-Fi power save: on or off
+    egress: str = ""  # ActiveState of the egress filter unit, e.g. active
 
 
 @dataclass

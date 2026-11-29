@@ -357,3 +357,12 @@ def test_session_index_keeps_marker_for_long_names_both_paths():
         doc = views_to_dict(build_views(sn, NOW), snapshot=snapshot, generated=NOW)
         idx = next(e for e in doc["session_index"] if e["session_id"] == "sid-1")
         assert idx["project"].endswith("~") and len(idx["project"]) <= 48, snapshot is None
+
+
+def test_totals_key_is_additive_and_absent_without_collector():
+    # FAFO#106: TOTAL counts ride along in views.json; no snapshot means no key, as for jobs.
+    s = Snapshot(version=SNAPSHOT_VERSION, taken=NOW, host={}, sessions=[sess(10, "s-1")],
+                 procs=[proc(11, 10), proc(12, 10)])
+    with_snap = views_to_dict(build_views(s, NOW), snapshot=s, generated=NOW)
+    assert with_snap["totals"]["claude_procs"] == 2
+    assert "totals" not in views_to_dict(build_views(None, NOW), generated=NOW)

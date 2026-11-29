@@ -402,6 +402,7 @@ _SPEC = {
         "name": _str, "state": _str, "repo": _str, "workflow": _str, "job": _str,
         "step": _str, "step_n": _int, "step_total": _int, "elapsed": _float,
         "load": _float, "mem": _float, "disk": _float,
+        "lid": _str, "wifi": _str, "egress": _str,
     },
     SourceHealth: {"name": _health_name, "status": _status, "last_ok": _float, "error": _str},
     JobRow: {"state": _job_state, "age": _float, "kind": _str, "phase": _str, "title": _str},
@@ -465,9 +466,14 @@ def _check(cls, data, spec, tally):
     return out, identity_bad
 
 
+_RUNNER_OPTIONAL = {"lid": "", "wifi": "", "egress": ""}  # absent in older snapshots
+
+
 def _build(cls, data, tally):
     if cls is Proc and type(data) is dict:
         data = {"activity": "unknown", **data}  # absent in older snapshots
+    if cls is Runner and type(data) is dict:
+        data = {**_RUNNER_OPTIONAL, **data}  # keep-awake fields came in later
     out, identity_bad = _check(cls, data, _SPEC[cls], tally)
     if identity_bad:
         raise _Drop
