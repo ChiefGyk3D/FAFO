@@ -585,3 +585,68 @@ def test_status_alias_without_keepawake_still_reads_jobs():
     r, _, _ = status_row(keepawake=False)
     assert (r.jobs, r.image) == (3, "present")
     assert (r.lid, r.wifi, r.egress) == ("", "", "")
+
+
+# --- the ping call gets only the poll time that is left (fake monotonic clock) -------------
+
+
+class FakeMono:
+    """A monotonic clock that moves only when a fake ssh call says it spent time."""
+
+    def __init__(self):
+        self.t = 100.0
+
+    def __call__(self):
+        return self.t
+
+
+def spending_ssh(clock, seen, cost):
+    """Every op advances the fake clock by cost[op] (default 0) before it returns."""
+
+    def ssh(host, op, timeout_s=6.0):
+        seen.append((op, timeout_s))
+        clock.t += cost.get(op, 0.0)
+        if op == PING_OP:
+            return PING_TEXT
+        return good_ssh(host, op)
+
+    return ssh
+
+
+def poll_with_clock(cost, source_timeout):
+    clock = FakeMono()
+    seen: list = []
+    src = RunnersSource(status_cfg(), FakeGh(), ssh=spending_ssh(clock, seen, cost), monotonic=clock)
+    ctx = Ctx(cfg=SourceCfg(timeout_s=source_timeout), clock=lambda: NOW, log=logging.getLogger("test"))
+    (r,) = src.collect(ctx).runners
+    return r, seen, src
+
+
+def test_ping_gets_only_the_remaining_poll_time():
+    # 5 s poll; host ops spend 3 s; the ping call must not be given the whole 5 s again
+    r, seen, _ = poll_with_clock({"loadavg": 1.5, "meminfo": 1.5}, source_timeout=5.0)
+    pings = [t for op, t in seen if op == PING_OP]
+    assert len(pings) == 1
+    assert pings[0] == pytest.approx(2.0)
+    assert (r.jobs, r.image) == (3, "present")
+
+
+def test_ping_is_skipped_with_a_note_when_under_a_second_is_left():
+    r, seen, src = poll_with_clock({"loadavg": 1.5, "meminfo": 1.5, "df": 1.5}, source_timeout=5.0)
+    assert PING_OP not in [op for op, _ in seen]
+    assert (r.jobs, r.image) == (None, "unknown")
+    assert "runner-a" in src.note and "status alias" in src.note and "no poll time" in src.note
+
+
+def test_ping_budget_is_still_capped_at_six_seconds_on_a_long_poll():
+    _, seen, _ = poll_with_clock({}, source_timeout=30.0)
+    pings = [t for op, t in seen if op == PING_OP]
+    assert pings == [pytest.approx(6.0)]
+
+
+def test_module_docs_do_not_claim_job_dirs_and_image_are_unread():
+    # guard for the docs: the status alias reads the job count and the image when configured
+    import fafo.sources.runners as mod
+
+    assert "are not read" not in (mod.__doc__ or "")
+    assert "status_alias" in (mod.__doc__ or "")

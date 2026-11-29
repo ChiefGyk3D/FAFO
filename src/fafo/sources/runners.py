@@ -15,7 +15,14 @@ live logind HandleLidSwitch value (the login1 property, not a config file), the 
 save state and the ActiveState of the egress filter unit. They come from one fixed read-only
 ssh call with one line per fact, are validated against small shapes, and a fact that cannot
 be read is "unknown" with a note naming it (never guessed). They are read only when the host's other
-ssh checks succeeded in the same poll. Job directory counts and the runner image are not read.
+ssh checks succeeded in the same poll.
+
+Job directory count and runner image (off unless a host sets status_alias, a second read-only
+ssh alias that is a forced-command account running only the runner's status verb): one call
+per poll, never retried in the same poll. It gets only the poll time still left, and is skipped
+with a note when under a second is left. The count is capped, and the image is one of present,
+missing or unknown. A fact that cannot be read is "unknown" and never guessed. The job names are
+not read, only the count.
 """
 
 from __future__ import annotations
@@ -23,6 +30,8 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import dataclass, field
+import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 
 from fafo.ghapi import GhClient
@@ -41,6 +50,7 @@ _KA_LID = re.compile(r's "([a-z-]{1,32})"')
 _KA_WIFI = re.compile(r"Power save:\s*(on|off)", re.IGNORECASE)
 _KA_EGRESS = re.compile(r"[a-z]{1,16}")
 _KA_LINE = re.compile(r"(lid|wifi|egress)=(.*)")
+MIN_PING_BUDGET_S = 1.0  # under this much poll time left, the status call is skipped
 MAX_JOB_DIRS = 100_000  # a count above this is not believed: the fact is unknown
 _PING_JOBS = re.compile(r"jobs=(\d{1,7})")
 _PING_IMAGE = re.compile(r"image=(present|missing)")
@@ -200,10 +210,17 @@ def _scan_procs(text: str) -> tuple[bool, bool]:
 class RunnersSource:
     name = "runners"
 
-    def __init__(self, cfg: RunnersCfg, gh: GhClient | None, ssh=ssh_ro) -> None:
+    def __init__(
+        self,
+        cfg: RunnersCfg,
+        gh: GhClient | None,
+        ssh=ssh_ro,
+        monotonic: Callable[[], float] = time.monotonic,
+    ) -> None:
         self.cfg = cfg
         self.gh = gh
         self._ssh = ssh
+        self._monotonic = monotonic  # poll deadline clock; injected by the tests
         self.note = ""
 
     # -- GitHub side -------------------------------------------------------------------------
@@ -274,16 +291,21 @@ class RunnersSource:
         return lid, wifi, egress
 
     def _status(
-        self, host: RunnerHost, ctx: Ctx, notes: list[str], skip: bool
+        self, host: RunnerHost, notes: list[str], skip: bool, deadline: float
     ) -> tuple[int | None, str]:
         """(jobs, image) from the ping verb on the second alias, one call, never retried.
-        (None, "") when the host did not set status_alias; `skip` as for keep-awake."""
+        (None, "") when the host did not set status_alias; `skip` as for keep-awake. The call
+        gets only the poll time still left before `deadline`, capped at the default ssh deadline,
+        and is skipped with a note when under a second is left."""
         if host.status is None:
             return None, ""
         if skip:
             return None, KA_UNKNOWN
-        # one bounded call: the source deadline caps it, and the default caps the rest
-        budget = min(DEFAULT_TIMEOUT_S, ctx.cfg.timeout_s)
+        remaining = deadline - self._monotonic()
+        if remaining < MIN_PING_BUDGET_S:
+            notes.append(f"{_txt(host.name)}: status alias skipped, no poll time left")
+            return None, KA_UNKNOWN
+        budget = min(DEFAULT_TIMEOUT_S, remaining)
         try:
             text = self._ssh(host.status, "ping", timeout_s=budget)
         except SshError as exc:
@@ -299,6 +321,7 @@ class RunnersSource:
 
     def collect(self, ctx: Ctx) -> SourceResult:
         now = ctx.clock()
+        deadline = self._monotonic() + ctx.cfg.timeout_s  # the poll's hard budget, from its start
         active = self._active_jobs()  # may raise RateLimited or GhError: rows are kept
         notes: list[str] = []
         rows: list[Runner] = []
@@ -317,7 +340,7 @@ class RunnersSource:
             # the host's own ssh failed this poll: the keep-awake and status calls are not retried
             primary_failed = len(notes) > notes_before
             lid, wifi, egress = self._keepawake(host, notes, skip=primary_failed)
-            jobs, image = self._status(host, ctx, notes, skip=primary_failed)
+            jobs, image = self._status(host, notes, skip=primary_failed, deadline=deadline)
             repo = wf = jobname = step = ""
             step_n = step_total = 0
             elapsed = 0.0
