@@ -37,7 +37,7 @@ fafo line       # one short line for a status bar or shell prompt (empty when id
 The design used flags such as `--table`; the commands above are subcommands instead.
 
 The table starts with a header line whose host figures (load, cpu, mem, gpu) are labeled
-`[machine]`, then a `TOTAL` line: Claude processes and their CPU, Codex processes marked active
+`[machine]`, then a `TOTAL` line: Claude processes (each session and its helpers) and their CPU, Codex processes marked active
 and idle by the CPU sample, Ollama loaded models and in-flight calls, and Gemini processes. Each
 segment is dropped whole from the end when the terminal is too narrow, so the line never cuts a
 word. The quota section is labeled `[account]` because the usage it shows belongs to the account,
