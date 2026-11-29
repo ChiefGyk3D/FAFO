@@ -7,6 +7,12 @@ release may change behavior, and the notes say so.
 
 ## [Unreleased]
 
+### Fixed
+
+- `codex_quota` tries the 8 newest rollout files, newest first, until one has a rate-limit record,
+  so a short run that wrote no record no longer hides the quota row. The walk, file checks and
+  read caps are unchanged.
+
 ### Added
 
 - `llm_leases` source (`[sources.llm_leases]`, off by default, `state_path` required): reads the
