@@ -143,7 +143,7 @@ def _quota_jobs_ledger_parts(res: SourceResult) -> list[str]:
         )
         parts.append(f"quota={len(providers)} providers {wins} windows")
     jobs = res.jobs
-    if jobs is not None:
+    if jobs is not None and any((jobs.running, jobs.done, jobs.failed, jobs.invalid, jobs.unread)):
         counts = (
             ("running", jobs.running),
             ("done", jobs.done),
@@ -153,7 +153,7 @@ def _quota_jobs_ledger_parts(res: SourceResult) -> list[str]:
         )
         parts.append("jobs=" + ",".join(f"{k}:{v}" for k, v in counts))
     ledger = res.ledger
-    if ledger is not None:
+    if ledger is not None and (ledger.entries_today or ledger.in_flight):
         parts.append(f"ledger=today:{ledger.entries_today},in_flight:{ledger.in_flight}")
     return parts
 

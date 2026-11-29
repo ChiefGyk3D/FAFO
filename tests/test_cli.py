@@ -547,3 +547,17 @@ def test_doctor_summary_counts_a_ledger_only_result(tmp_path, capsys):
 
 def test_doctor_summary_with_no_rows_stays_fixed_text(tmp_path, capsys):
     assert _doctor_line(tmp_path, capsys, "codex", SourceResult()) == "codex ok no rows"
+
+
+def test_doctor_summary_empty_jobs_and_ledger_summaries_stay_no_rows(tmp_path, capsys):
+    from fafo.model import JobSummary, LedgerSummary
+
+    res = SourceResult(jobs=JobSummary(), ledger=LedgerSummary())
+    assert _doctor_line(tmp_path, capsys, "codex", res) == "codex ok no rows"
+
+
+def test_doctor_summary_ledger_with_only_invalid_lines_stays_no_rows(tmp_path, capsys):
+    from fafo.model import LedgerSummary
+
+    res = SourceResult(ledger=LedgerSummary(invalid=3))
+    assert _doctor_line(tmp_path, capsys, "codex", res) == "codex ok no rows"
