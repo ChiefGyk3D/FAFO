@@ -18,6 +18,8 @@ index_hidden > 0). Schema stays 2: these keys are additions, nothing was removed
 
 Several local LLM servers: `llms` is a list of the same objects `llm` holds, each with `name`, `label`, `age` and its own `stale`; `llms_hidden` counts servers past the cap. `llm` stays and is the first server, so a reader written before `llms` still works.
 
+Quota levels: a `quota` row may carry `windows` (each `name`, `text`, `stale` and `level`) and a row `level`. `level` is "ok" (below 60 percent used), "warn" (60 to under 85) or "crit" (85 and above), computed by view.quota_level. The key is absent when the percent is unknown. Additive: the schema stays 2.
+
 SIZE RULE: the file ALWAYS fits MAX_BYTES (2 MiB), measured on the encoded bytes. The file is
 encoded with ensure_ascii=True, so it is pure ASCII and bytes equal characters, a non-ASCII
 character costs 6 bytes (12 for a character outside the BMP) and the measurement counts that.
@@ -106,6 +108,14 @@ def views_to_dict(
         doc.pop("jobs", None)  # additive key: absent unless a jobs source ran
     if doc.get("totals") is None:
         doc.pop("totals", None)  # additive key: absent without a snapshot
+    for row in doc["quota"]:  # additive keys: absent when the level is unknown
+        for w in row["windows"]:
+            if not w["level"]:
+                w.pop("level")
+        if not row["level"]:
+            row.pop("level")
+        if not row["windows"]:
+            row.pop("windows")
     doc["age_s"] = _finite(views.age_s)
     for node in doc["sessions"]:
         node["is_current"] = False
@@ -198,7 +208,7 @@ def encode_bounded(doc: dict) -> bytes:
         return payload
     minimal = {
         k: doc[k]
-        for k in ("schema", "generated", "status", "age_s", "message", "session_index_count")
+        for k in ("schema", "generated", "status", "age_s", "message", "hint", "session_index_count")
     }
     minimal.update(
         session_index=[], index_hidden=doc["session_index_count"], session_index_truncated=True,

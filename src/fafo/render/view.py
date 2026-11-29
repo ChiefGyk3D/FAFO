@@ -10,12 +10,22 @@ from __future__ import annotations
 
 import math
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..activity import clean_activity
 from ..config import DEFAULT_BORING_PROCS as DEFAULT_BORING
-from ..model import DEFAULT_LLM_NAME, MAX_LLM_SERVERS, LlmServer, Proc, Session, Snapshot
+from ..model import (
+    DEFAULT_LLM_NAME,
+    MAX_LLM_SERVERS,
+    LlmServer,
+    Proc,
+    Runner,
+    Session,
+    Snapshot,
+    SourceHealth,
+)
 from ..redact import sanitize_text
 from ..store import read_snapshot
 
@@ -26,6 +36,15 @@ MAX_RUNNERS = 64
 MAX_JOB_ROWS = 64
 MAX_MODELS = 32
 MAX_QUOTA = 32
+MAX_HINT = 100  # characters of the down hint
+MAX_HINT_SOURCES = 3  # names listed before "+N more"
+
+# Quota levels. The one place the thresholds live: the TUI page, the table and the
+# Claude pane all read the level this module computes. Constants in code, not user input.
+QUOTA_WARN_PCT = 60.0  # at or above: warn
+QUOTA_CRIT_PCT = 85.0  # at or above: crit
+LEVEL_OK, LEVEL_WARN, LEVEL_CRIT = "ok", "warn", "crit"
+_LEVEL_RANK = {LEVEL_OK: 0, LEVEL_WARN: 1, LEVEL_CRIT: 2}
 
 HOT_CPU = 5.0  # percent: a boring process at or above this stays visible
 MAX_HELPER_NAMES = 3
@@ -70,6 +89,43 @@ def age_text(seconds: float | None) -> str:
     if s < 86400:
         return f"{s // 3600}h"
     return f"{s // 86400}d"
+
+
+def down_hint(
+    health: list[SourceHealth],
+    now: float,
+    cap: int = MAX_HINT,
+    llms: Sequence[LlmServer] = (),
+    runners: Sequence[Runner] = (),
+) -> str:
+    """One scrubbed line naming the sources that are down or unreachable, "" when none is.
+
+    The one helper behind the table, the TUI, the pane and `fafo line`. It reads only fields
+    already in the snapshot: a health status of "down", an Ollama server with reachable False
+    (a partial outage leaves its health "stale"), a runner in state "down". The text reads
+    "down: ollama, last ok 3m". Several sources are joined with "; " and the list ends in
+    "+N more" past MAX_HINT_SOURCES. The result is at most `cap` characters.
+    """
+    ok_at = {h.name: h.last_ok for h in health}
+    found: dict[str, float] = {h.name: h.last_ok for h in health if h.status == "down"}
+    for srv in llms:
+        if not srv.reachable:
+            found.setdefault(srv.name, srv.last_ok if srv.last_ok > 0 else ok_at.get(srv.name, 0.0))
+    if any(r.state == "down" for r in runners):
+        found.setdefault("runners", ok_at.get("runners", 0.0))
+    if not found or cap <= 0:
+        return ""
+    items = list(found.items())
+    parts = [
+        f"{_s(name, _CAP_SHORT)}, last ok {age_text(now - ok) if ok > 0 else UNKNOWN}"
+        for name, ok in items[:MAX_HINT_SOURCES]
+    ]
+    text = "down: " + "; ".join(parts)
+    if len(items) > MAX_HINT_SOURCES:
+        text += f"; +{len(items) - MAX_HINT_SOURCES} more"
+    if len(text) <= cap:
+        return text
+    return "..."[:cap] if cap <= 3 else text[: cap - 3] + "..."
 
 
 def elapsed_text(seconds: float | None) -> str:
@@ -261,10 +317,20 @@ class JobsView:
 
 
 @dataclass
+class QuotaWindowView:
+    name: str
+    text: str
+    level: str = ""  # "ok" | "warn" | "crit", or "" when the percent is unknown
+    stale: bool = False
+
+
+@dataclass
 class QuotaLine:
     name: str
     text: str
     stale: bool = False  # any window in the row is stale: the page dims it
+    level: str = ""  # the worst window level in the row, "" when no window has a known percent
+    windows: list[QuotaWindowView] = field(default_factory=list)
 
 
 @dataclass
@@ -291,6 +357,7 @@ class Views:
     status: str  # "ok" | "stale" | "no-collector"
     age_s: float | None
     message: str = ""
+    hint: str = ""  # down_hint of the snapshot; "" when no source is down
     health: list[SourceView] = field(default_factory=list)
     host: HostView = field(default_factory=HostView)
     sessions: list[SessionNode] = field(default_factory=list)
@@ -460,10 +527,62 @@ def _window_text(w: dict, now: float) -> str:
     return text
 
 
+def quota_level(used_pct: object) -> str | None:
+    """Level for a percent used: ok below 60, warn from 60 to under 85, crit from 85.
+
+    Missing, non-numeric and non-finite values have no level (None): never guessed.
+    """
+    n = _num(used_pct)
+    if n is None:
+        return None
+    if n >= QUOTA_CRIT_PCT:
+        return LEVEL_CRIT
+    if n >= QUOTA_WARN_PCT:
+        return LEVEL_WARN
+    return LEVEL_OK
+
+
+_FLAT_META = frozenset({"as_of", "stale"})
+
+
 def _row_stale(val: object) -> bool:
     if not isinstance(val, dict):
         return False
+    if _flat_stale(val):
+        return True
     return any(isinstance(w, dict) and w.get("stale") is True for w in val.values())
+
+
+def _flat_stale(val: dict) -> bool:
+    s = val.get("stale")
+    return s is True or _num(s) == 1.0
+
+
+def _quota_windows(val: object, now: float) -> list[QuotaWindowView]:
+    """Windows of one quota row, both shapes: nested {used_pct, ...} objects (the Claude
+    source) and the flat {"5h": pct, "5h_resets_in_s": s, "as_of": e, "stale": 0|1} dict (the
+    Codex source). Bookkeeping keys of the flat shape are not windows."""
+    if not isinstance(val, dict):
+        return []
+    out: list[QuotaWindowView] = []
+    flat_stale = _flat_stale(val)
+    for k in sorted(val, key=str)[:8]:
+        w = val[k]
+        if isinstance(w, dict) and "used_pct" in w:
+            out.append(
+                QuotaWindowView(
+                    _s(k, 16), _window_text(w, now),
+                    quota_level(w.get("used_pct")) or "", w.get("stale") is True,
+                )
+            )
+        elif (
+            _num(w) is not None
+            and not isinstance(w, bool)
+            and str(k) not in _FLAT_META
+            and not str(k).endswith("_resets_in_s")
+        ):
+            out.append(QuotaWindowView(_s(k, 16), f"{float(w):.0f}%", quota_level(w) or "", flat_stale))
+    return out
 
 
 def _quota_lines(quota: dict, now: float = 0.0) -> list[QuotaLine]:
@@ -483,7 +602,10 @@ def _quota_lines(quota: dict, now: float = 0.0) -> list[QuotaLine]:
             text = "  ".join(parts)
         else:
             text = fmt(val)
-        out.append(QuotaLine(_s(key, 32), text, _row_stale(val)))
+        windows = _quota_windows(val, now)
+        known = [w.level for w in windows if w.level]
+        level = max(known, key=_LEVEL_RANK.__getitem__) if known else ""
+        out.append(QuotaLine(_s(key, 32), text, _row_stale(val), level, windows))
     return out
 
 
@@ -664,6 +786,7 @@ def build_views(
         status=status,
         age_s=age,
         message=message,
+        hint=down_hint(snap.health, now, llms=snap.llms, runners=snap.runners),
         health=health,
         host=host,
         sessions=shown,

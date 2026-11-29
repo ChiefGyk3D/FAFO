@@ -33,6 +33,7 @@ from typing import IO, Any, NamedTuple
 from ..model import Snapshot
 from ..redact import sanitize_text
 from ..store import read_snapshot
+from .view import QUOTA_CRIT_PCT, QUOTA_WARN_PCT
 
 EXIT_OK = 0
 RATE_MAX_LINES = 6  # hard cap: lines printed in any window of RATE_WINDOW_S seconds
@@ -40,7 +41,7 @@ RATE_WINDOW_S = 60.0
 INTERVAL_MIN = 1.0
 INTERVAL_MAX = 300.0
 INTERVAL_DEFAULT = 5.0
-QUOTA_THRESHOLDS = (60.0, 85.0)  # percent: the same levels the Claude pane colors at
+QUOTA_THRESHOLDS = (QUOTA_WARN_PCT, QUOTA_CRIT_PCT)  # percent: the one shared pair, see view.quota_level
 MAX_EVENTS = 64  # events kept from one read; the rest are counted, not stored
 LABEL_MAX = 32
 TEXT_MAX = 120

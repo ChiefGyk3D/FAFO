@@ -252,7 +252,8 @@ def test_table_shows_every_server_labeled_with_models_queue_inflight():
     assert "gpu-box" in out and "laptop" in out
     assert "model-a:12b" in out and "model-b:4b" in out
     lines = out.splitlines()
-    i = next(n for n, line in enumerate(lines) if "laptop" in line)
+    assert "down: laptop, last ok 2m" in lines  # the unreachable server also gets the shared hint
+    i = next(n for n, line in enumerate(lines) if "laptop" in line and not line.startswith("down:"))
     block = "\n".join(lines[i : i + 5])
     assert "queue 4" in block and "in-flight 1" in block
     assert "~2m" in lines[i]  # the dead server is marked with its own age, not the snapshot's
