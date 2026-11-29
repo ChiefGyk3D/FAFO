@@ -1,7 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
-import { buildLines, tidyCmd } from './layout'
+import { buildLines, kindLabel, tidyCmd } from './layout'
 import { parseViews } from './views'
 
 const PLUGIN = 'fafo-pane'
@@ -1080,16 +1080,26 @@ test('buildLines opens only the default project at first render', () => {
   expect(out.some(l => l.text.includes('codex exec run-4'))).toBe(true)
   expect(out.some(l => l.text.includes('codex exec run-1'))).toBe(false)
   expect(out.some(l => l.text.includes('codex exec run-2'))).toBe(false)
-  // the engine scrolls: no row budget cuts the list, even a tiny one keeps every header
+  // a small budget does cut the list in buildLines (the pane never passes one)...
   const tiny = buildLines(
-    { views: parsed.views, ownId: OWN, nowMs: NOW_S * 1000, goodAtMs: NOW_S * 1000, note: null }, 140, 400)
-  expect(tiny.filter(l => l.press !== undefined).length).toBe(3)
+    { views: parsed.views, ownId: OWN, nowMs: NOW_S * 1000, goodAtMs: NOW_S * 1000, note: null }, 140, 4)
+  expect(tiny.length).toBeLessThanOrEqual(4)
+  expect(tiny.filter(l => l.press !== undefined).length).toBeLessThan(3)
 })
 
 test('a key hint row names the keys that move, fold and scroll', async ($, on) => {
   await load($, on, threeProjects('gamma'))
   const ui = await draw($, 140, 6)
-  expect((await lines(ui)).some(t => /Tab.*Enter.*PgUp/.test(t))).toBe(true)
+  expect((await lines(ui)).some(t => /Tab: next project.*Enter: open or fold.*arrows, PgUp\/PgDn: scroll/.test(t))).toBe(true)
+  await ui.unmount()
+})
+
+test('a tiny viewport still draws every project header, the engine scrolls the rest', async ($, on) => {
+  await load($, on, threeProjects('gamma'))
+  const ui = await draw($, 140, 4)
+  expect((await openStates(ui)).length).toBe(3)
+  const heads = await buttons(ui)
+  for (const name of ['alpha', 'beta', 'gamma']) expect(heads.some(t => t.includes(name))).toBe(true)
   await ui.unmount()
 })
 
@@ -1305,4 +1315,10 @@ test('when rows run short the attached blocks go before any session line', () =>
   expect(text.some(t => t.trim() === 'OTHER AI')).toBe(false)
   expect(text.some(t => t.includes('work-1'))).toBe(true)
   expect(text.some(t => /other AI or CI blocks/.test(t))).toBe(true)
+})
+
+test('a child process of the claude agent that no program rule matches is labeled helper, not blank', () => {
+  const kid = (cmd: string) => ({ pid: 9, agent: 'claude', cmd, cpu: '1%', rss: '1M', stale: false, age: '', sessionId: '', reason: '', otherAi: false })
+  expect(kindLabel(kid('mystery --flag'))).toBe('helper')
+  expect(kindLabel(kid('node x.js'))).toBe('node')
 })

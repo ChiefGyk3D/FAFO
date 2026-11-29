@@ -42,7 +42,7 @@ release may change behavior, and the notes say so.
   instead of `other` or `OTHER`, and a session row no longer prints `other` as its agent.
 - Claude pane (#173, #174): the pane no longer cuts its own rows with a `+N more` Button (rows past it were
   unreachable); it draws every row and lets the engine scroll the tree. The `a` hotkey and the show-all Button
-  are gone, and a dim hint row names the keys (Tab, Enter, PgUp/PgDn). Only the current project starts open,
+  are gone, and a dim hint row names the keys (Tab: next project, Enter: open or fold, arrows, PgUp/PgDn: scroll). Only the current project starts open,
   as before, now with a unit test on `buildLines`.
 - Claude pane: process rows no longer say `other`; the kind comes from the program (`node`, `python`, `shell`,
   `helper`), and `codex` and `gemini` stay.
