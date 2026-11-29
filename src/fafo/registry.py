@@ -29,6 +29,7 @@ from .sources.codex_jobs import CodexJobsSource
 from .sources.copilot import CopilotSource
 from .sources.gemini import GeminiSource
 from .sources.host import HostSource
+from .sources.ledger import LedgerSource
 from .sources.ollama import OllamaSource, ServerSpec
 from .sources.quota_claude import ClaudeQuotaSource
 from .sources.quota_codex import DEFAULT_STALE_AFTER_S, CodexQuotaSource
@@ -106,6 +107,11 @@ def _codex_jobs(scfg: SourceCfg, cfg: Config, env: Mapping[str, str]) -> Source:
     )
 
 
+def _ledger(scfg: SourceCfg, cfg: Config, env: Mapping[str, str]) -> Source:
+    p = _need("ledger", "ledger_path", scfg)
+    return LedgerSource(str(_path(p)))
+
+
 def _codex_quota(scfg: SourceCfg, cfg: Config, env: Mapping[str, str]) -> Source:
     home = scfg.options.get("codex_home") or env.get("CODEX_HOME") or "~/.codex"
     stale = scfg.options.get("stale_after_s", DEFAULT_STALE_AFTER_S)
@@ -161,11 +167,17 @@ def _runners(scfg: SourceCfg, cfg: Config, env: Mapping[str, str]) -> Source:
     for h in scfg.options.get("hosts", []):
         if "key_path" in h and "ssh" not in h:
             raise ConfigError("sources.runners.hosts: 'key_path' needs an 'ssh' alias")
+        if h.get("keepawake") and "ssh" not in h:
+            raise ConfigError("sources.runners.hosts: 'keepawake' needs an 'ssh' alias")
         ssh = None
         if "ssh" in h:
             kp = h.get("key_path")
             ssh = SshHost(alias=h["ssh"], key_path=os.path.expanduser(kp) if kp else None)
-        hosts.append(RunnerHost(name=h["name"], ssh=ssh, repos=h.get("repos")))
+        hosts.append(
+            RunnerHost(
+                name=h["name"], ssh=ssh, repos=h.get("repos"), keepawake=bool(h.get("keepawake"))
+            )
+        )
     gh, token_env = _client(scfg, env)
     rcfg = RunnersCfg(repos=repos, runners=hosts, token_env=token_env)
     return RunnersSource(rcfg, gh)
@@ -185,6 +197,7 @@ SOURCE_FACTORIES: dict[str, Factory] = {
     "claude_quota": _claude_quota,
     "codex": _codex,
     "codex_jobs": _codex_jobs,
+    "ledger": _ledger,
     "gemini": _gemini,
     "copilot": _copilot,
     "ollama": _ollama,

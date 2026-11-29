@@ -56,7 +56,9 @@ def add_render_commands(subparsers: Any) -> None:
 def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="fafo", description="Read-only observer of AI agents.")
     p.add_argument("--version", action="version", version=f"fafo {fafo.__version__}")
-    sub = p.add_subparsers(dest="command", required=True, metavar="{run,doctor,table,json,sessions,tui}")
+    sub = p.add_subparsers(
+        dest="command", required=True, metavar="{run,doctor,table,json,sessions,tui,events}"
+    )
     run = sub.add_parser("run", help="run the collector until SIGINT or SIGTERM")
     run.add_argument("--config", type=Path, default=None, help="TOML config file")
     run.add_argument("--snapshot", type=Path, default=None, help="snapshot file to write")

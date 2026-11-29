@@ -25,6 +25,7 @@ SOURCE_NAMES = (
     "runners",
     "codex_quota",
     "codex_jobs",
+    "ledger",
 )
 # Sources that need no options are on by default; the rest need a table in the file.
 DEFAULT_ENABLED = ("host", "claude", "codex", "gemini")
@@ -61,8 +62,9 @@ OPTION_KEYS: dict[str, frozenset[str]] = {
     "runners": frozenset({"repos", "token_env", "token_file", "hosts"}),
     "copilot": frozenset({"repos", "session_paths", "token_env", "token_file"}),
     "codex_jobs": frozenset({"jobs_dir", "window_minutes", "show_titles"}),
+    "ledger": frozenset({"ledger_path"}),
 }
-HOST_KEYS = frozenset({"name", "ssh", "key_path", "repos"})
+HOST_KEYS = frozenset({"name", "ssh", "key_path", "repos", "keepawake"})
 MAX_PATH_LEN = 4096
 MAX_URL_LEN = 2048
 MAX_LIST = 100
@@ -249,6 +251,10 @@ def _parse_hosts(value: object) -> list[dict[str, Any]]:
             item["key_path"] = _opt_path(h["key_path"], f"{name}.key_path")
         if "repos" in h:
             item["repos"] = _opt_repos(h["repos"], f"{name}.repos")
+        if "keepawake" in h:
+            if type(h["keepawake"]) is not bool:
+                raise _bad(name, "keepawake must be true or false")
+            item["keepawake"] = h["keepawake"]
         out.append(item)
     return out
 
@@ -295,7 +301,7 @@ def _parse_options(source: str, body: dict) -> dict[str, Any]:
             if type(v) is not bool:
                 raise _bad(n, "must be true or false")
             out[k] = v
-        elif k in ("sessions_dir", "admission_log", "usage_cache", "jobs_dir", "codex_home"):
+        elif k in ("sessions_dir", "admission_log", "usage_cache", "jobs_dir", "ledger_path", "codex_home"):
             out[k] = _opt_path(v, n)
         elif k == "stale_after_s":
             out[k] = _positive_number(v, n)
