@@ -9,6 +9,8 @@ release may change behavior, and the notes say so.
 
 ### Fixed
 
+- The Codex quota row in the table and the TUI Quota page reads like the Claude row (`weekly 42%
+  resets 5d`) instead of printing the raw reading. The export schema is unchanged.
 - `fafo doctor` counts quota, jobs and ledger rows in its summary (counts only), so a source that
   returns only those rows no longer prints `no rows`.
 - `codex_quota` tries the 8 newest rollout files, newest first, until one has a rate-limit record,
