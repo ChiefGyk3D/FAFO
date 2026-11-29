@@ -245,7 +245,9 @@ health, sessions grouped by project (collapsed: one line per session, commands o
 process is over a limit), the local LLM, runners and quota. Each project header is a button:
 press it (click, or Enter under the focus) to show the commands of that project (folded helpers stay a summary line), press it again
 to collapse it. The open projects are kept in the mod's memory only and everything starts
-collapsed. A `views.json` without the project groups draws the flat list as before. It does not read the
+collapsed. A dimmed `recap:` row on top shows the last prompt of this chat, one short line: it is
+read locally from the chat itself, masked with `$.session.redact`, kept in the mod's memory only
+and never written to disk, sent anywhere or added to `views.json`. A `views.json` without the project groups draws the flat list as before. It does not read the
 snapshot. It reads `views.json`, which the collector writes next to the snapshot, one bounded
 read every 2 seconds, and it starts no process. Load it with
 `claude --plugin-dir mods/claude-fafo`; `/fafo` toggles the pane. A missing or bad file keeps
