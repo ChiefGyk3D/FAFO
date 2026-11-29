@@ -475,3 +475,105 @@ def test_explicit_quota_interval_wins_over_the_default(tmp_path):
     f = tmp_path / "iv.toml"
     f.write_text("[sources.codex_quota]\ninterval_s = 5\n")
     assert load_config(f).sources["codex_quota"].interval_s == 5
+
+
+# -- newest rollouts are tried until one has a record -----------------------------------------
+
+
+def _day(n):
+    return f"sessions/2026/11/{n:02d}/rollout-{n}.jsonl"
+
+
+def test_newest_without_a_record_falls_back_to_the_next_one(tmp_path):
+    make(tmp_path, [text_line("short exec run, no limits")], rel=_day(27), mtime=NOW - 100)
+    make(tmp_path, [rec(iso(NOW), p=(300, 33, NOW + 5), s=None)], rel=_day(26), mtime=NOW - 200)
+    q = run(tmp_path).quota["codex"]
+    assert q["5h"] == 33.0
+
+
+def test_weekly_record_in_an_older_file_is_labeled_wk(tmp_path):
+    make(tmp_path, [text_line("none")], rel=_day(27), mtime=NOW - 100)
+    make(tmp_path, [rec(iso(NOW), p=(10080, 21, NOW + 50), s=None)], rel=_day(26), mtime=NOW - 200)
+    q = run(tmp_path).quota["codex"]
+    assert q["wk"] == 21.0 and "5h" not in q
+
+
+def test_fallback_row_keeps_the_stale_rule(tmp_path):
+    make(tmp_path, [text_line("none")], rel=_day(27), mtime=NOW - 100)
+    make(tmp_path, [rec(iso(NOW - 7200))], rel=_day(26), mtime=NOW - 7200)
+    q = run(tmp_path).quota["codex"]
+    assert q["stale"] == 1 and q["as_of"] == float(int(NOW - 7200))
+
+
+def test_none_of_the_newest_files_has_a_record_is_absent(tmp_path):
+    for n in range(1, 4):
+        make(tmp_path, [text_line("none")], rel=_day(n), mtime=NOW - n)
+    res = run(tmp_path)
+    assert res.status == "absent" and res.quota == {}
+
+
+def test_only_the_newest_N_files_are_tried(tmp_path, monkeypatch):
+    n = quota_codex.MAX_ROLLOUTS
+    for i in range(1, n + 1):
+        make(tmp_path, [text_line("none")], rel=_day(i), mtime=NOW - 100 + i)  # newer = higher day
+    make(tmp_path, [rec(iso(NOW))], rel=_day(n + 1), mtime=NOW - 5000)  # older than all N
+    opened = []
+    real = os.open
+
+    def spy(path, flags, *a, **kw):
+        opened.append(os.fspath(path))
+        return real(path, flags, *a, **kw)
+
+    monkeypatch.setattr(os, "open", spy)
+    res = run(tmp_path)
+    files = [x for x in opened if x.startswith("rollout-")]
+    assert len(files) == n and f"rollout-{n + 1}.jsonl" not in files
+    assert res.status == "absent"
+
+
+def test_walk_returns_at_most_the_bound_newest_first_within_the_entry_budget(tmp_path, monkeypatch):
+    for i in range(1, 21):
+        make(tmp_path, [text_line("x")], rel=_day(i), mtime=NOW - 1000 + i)
+    root = os.open(tmp_path / "sessions", os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        got = quota_codex._walk_newest(root)
+        assert [name for _rel, name in got] == [f"rollout-{i}.jsonl" for i in range(20, 12, -1)]
+        monkeypatch.setattr(quota_codex, "MAX_WALK_ENTRIES", 5)
+        assert len(quota_codex._walk_newest(root)) <= quota_codex.MAX_ROLLOUTS
+        seen = []
+        real = os.scandir
+
+        def count(fd):
+            seen.append(fd)
+            return real(fd)
+
+        monkeypatch.setattr(os, "scandir", count)
+        quota_codex._walk_newest(root)
+        assert len(seen) <= 5 + 1  # entries examined are capped, so directories entered are too
+    finally:
+        os.close(root)
+
+
+def test_hostile_entries_are_skipped_before_the_fallback(tmp_path):
+    make(tmp_path, [rec(iso(NOW), p=(300, 44, NOW + 5), s=None)], rel=_day(20), mtime=NOW - 900)
+    d = tmp_path / "sessions" / "2026" / "11" / "27"
+    d.mkdir(parents=True, exist_ok=True)
+    target = tmp_path / "outside.jsonl"
+    target.write_text(rec(iso(NOW), p=(300, 99, NOW + 5), s=None) + "\n")
+    (d / "rollout-link.jsonl").symlink_to(target)  # symlink: never a candidate
+    make(tmp_path, [rec(iso(NOW), p=(300, 98, NOW + 5), s=None)], rel="sessions/2026/11/27/notrollout.jsonl",
+         mtime=NOW - 1)  # wrong name
+    assert run(tmp_path).quota["codex"]["5h"] == 44.0
+
+
+def test_wrong_owner_newest_file_is_skipped_for_the_next(tmp_path, monkeypatch):
+    new = make(tmp_path, [rec(iso(NOW), p=(300, 99, NOW + 5), s=None)], rel=_day(27), mtime=NOW - 10)
+    make(tmp_path, [rec(iso(NOW), p=(300, 55, NOW + 5), s=None)], rel=_day(26), mtime=NOW - 20)
+    real = os.fstat
+
+    def fake(fd):
+        st = real(fd)
+        return _fake(st, uid=os.geteuid() + 7) if st.st_ino == new.stat().st_ino else st
+
+    monkeypatch.setattr(os, "fstat", fake)
+    assert run(tmp_path).quota["codex"]["5h"] == 55.0
