@@ -241,7 +241,7 @@ def uncommented_example() -> str:
         else:
             out.append(line)
     assert not inside
-    assert blocks == 5  # codex_quota, ollama, runners, copilot, codex_jobs: something was collected
+    assert blocks == 6  # codex_quota, ollama, runners, copilot, codex_jobs, ledger: something was collected
     return "\n".join(out) + "\n"
 
 
@@ -266,6 +266,7 @@ def test_example_file_with_every_example_block_loads_and_builds(tmp_path):
     assert all(s.enabled for s in cfg.sources.values())
     assert cfg.sources["ollama"].options["url"].startswith("http://")
     assert cfg.sources["runners"].options["hosts"][0]["name"] == "runner-a"
+    assert cfg.sources["runners"].options["hosts"][0]["keepawake"] is False  # the example line parses
     assert cfg.sources["copilot"].options["repos"] == ["owner/name"]
     for name in ("runners", "copilot"):
         assert cfg.sources[name].options["token_file"] == "/run/user/1000/fafo-github-token"
@@ -478,3 +479,31 @@ def test_example_servers_block_loads_and_builds(tmp_path):
     assert [s["name"] for s in cfg.sources["ollama"].options["servers"]] == ["gpu-box", "laptop"]
     src = {s.name: s for s in build_sources(cfg, {})}["ollama"]
     assert [s.name for s in src.servers] == ["gpu-box", "laptop"]
+
+
+# --- keepawake: a per-host boolean, off by default, needs an ssh alias -----------------------
+
+
+def test_keepawake_defaults_off_and_true_is_accepted(tmp_path):
+    off = load_config(write(tmp_path, '[[sources.runners.hosts]]\nname = "a"\nssh = "a"\n'))
+    assert "keepawake" not in off.sources["runners"].options["hosts"][0] or (
+        off.sources["runners"].options["hosts"][0]["keepawake"] is False
+    )
+    on = load_config(write(tmp_path, '[[sources.runners.hosts]]\nname = "a"\nssh = "a"\nkeepawake = true\n'))
+    assert on.sources["runners"].options["hosts"][0]["keepawake"] is True
+
+
+@pytest.mark.parametrize("value", ['"yes"', "1", '["x"]'])
+def test_keepawake_must_be_a_boolean(tmp_path, value):
+    assert "sources.runners.hosts" in err(
+        tmp_path, f'[[sources.runners.hosts]]\nname = "a"\nssh = "a"\nkeepawake = {value}\n'
+    )
+
+
+def test_keepawake_without_ssh_alias_is_refused_at_build(tmp_path):
+    from fafo.registry import build
+
+    cfg = load_config(write(tmp_path, '[sources.runners]\nrepos = ["o/r"]\n\n[[sources.runners.hosts]]\nname = "a"\nkeepawake = true\n'))
+    with pytest.raises(ConfigError) as ei:
+        build(cfg, {})
+    assert "keepawake" in str(ei.value) and "ssh" in str(ei.value)

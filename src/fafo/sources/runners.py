@@ -9,6 +9,13 @@ previous rows and reports the source stale or down.
 
 Row state: busy (an in-progress job matched, or a Runner.Worker process is running), down
 (ssh worked but no Runner.Listener process exists) or idle.
+
+Keep-awake facts (off unless a host sets keepawake = true, which needs its ssh alias): the
+live logind HandleLidSwitch value (the login1 property, not a config file), the Wi-Fi power
+save state and the ActiveState of the egress filter unit. They come from one fixed read-only
+ssh call with one line per fact, are validated against small shapes, and a fact that cannot
+be read is "unknown" with a note naming it (never guessed). They are read only when the host's other
+ssh checks succeeded in the same poll. Job directory counts and the runner image are not read.
 """
 
 from __future__ import annotations
@@ -28,7 +35,12 @@ MAX_RUNS_PER_REPO = 20
 MAX_JOBS_TOTAL = 100
 TEXT_MAX = 200
 UNKNOWN = -1.0
+KA_UNKNOWN = "unknown"
 _RUN_STATUSES = ("in_progress", "queued")
+_KA_LID = re.compile(r's "([a-z-]{1,32})"')
+_KA_WIFI = re.compile(r"Power save:\s*(on|off)", re.IGNORECASE)
+_KA_EGRESS = re.compile(r"[a-z]{1,16}")
+_KA_LINE = re.compile(r"(lid|wifi|egress)=(.*)")
 
 
 @dataclass
@@ -36,6 +48,7 @@ class RunnerHost:
     name: str
     ssh: SshHost | None = None
     repos: list[str] | None = None
+    keepawake: bool = False
 
 
 @dataclass
@@ -114,6 +127,32 @@ def _parse_disk(text: str) -> float:
     return _finite(float(cols[4].rstrip("%")))
 
 
+def _parse_lid(value: str) -> str:
+    """The live logind value from `busctl get-property`: s "ignore". Config text is not it."""
+    m = _KA_LID.fullmatch(value.strip())
+    return m[1] if m else KA_UNKNOWN
+
+
+def _parse_wifi(value: str) -> str:
+    m = _KA_WIFI.fullmatch(value.strip())
+    return m[1].lower() if m else KA_UNKNOWN
+
+
+def _parse_egress(value: str) -> str:
+    v = value.strip()
+    return v if _KA_EGRESS.fullmatch(v) else KA_UNKNOWN
+
+
+def _parse_keepawake(text: str) -> dict[str, str]:
+    """Raw value per fact from the labelled lines; a missing line is an empty value."""
+    found: dict[str, str] = {}
+    for line in text.splitlines():
+        m = _KA_LINE.fullmatch(line.strip())
+        if m and m[1] not in found:
+            found[m[1]] = m[2]
+    return found
+
+
 def _scan_procs(text: str) -> tuple[bool, bool]:
     """(listener, worker) from `ps -eo pid,etimes,comm,args` lines, judged by the comm column.
 
@@ -188,6 +227,26 @@ class RunnersSource:
             listener, worker = None, False
         return load, mem, disk, listener, worker
 
+    def _keepawake(self, host: RunnerHost, notes: list[str], skip: bool) -> tuple[str, str, str]:
+        """(lid, wifi, egress) from one ssh call. ("", "", "") when the host did not opt in.
+        `skip` is set when the host's ssh already failed this poll: it is not retried."""
+        if not host.keepawake:
+            return "", "", ""
+        if host.ssh is None or skip:
+            return KA_UNKNOWN, KA_UNKNOWN, KA_UNKNOWN
+        try:
+            raw = _parse_keepawake(self._ssh(host.ssh, "keepawake"))
+        except SshError as exc:
+            notes.append(f"{_txt(host.name)}: keep-awake ssh {_txt(str(exc))}")
+            return KA_UNKNOWN, KA_UNKNOWN, KA_UNKNOWN
+        lid = _parse_lid(raw.get("lid", ""))
+        wifi = _parse_wifi(raw.get("wifi", ""))
+        egress = _parse_egress(raw.get("egress", ""))
+        missing = [n for n, v in (("lid", lid), ("wifi", wifi), ("egress", egress)) if v == KA_UNKNOWN]
+        if missing:  # names of unreadable facts only, never their values
+            notes.append(f"{_txt(host.name)}: keep-awake unreadable: {', '.join(missing)}")
+        return lid, wifi, egress
+
     # -- collect -----------------------------------------------------------------------------
 
     def collect(self, ctx: Ctx) -> SourceResult:
@@ -205,7 +264,9 @@ class RunnersSource:
                 ),
                 None,
             )
+            notes_before = len(notes)
             load, mem, disk, listener, worker = self._host(host, notes)
+            lid, wifi, egress = self._keepawake(host, notes, skip=len(notes) > notes_before)
             repo = wf = jobname = step = ""
             step_n = step_total = 0
             elapsed = 0.0
@@ -236,6 +297,9 @@ class RunnersSource:
                     load=load,
                     mem=mem,
                     disk=disk,
+                    lid=lid,
+                    wifi=wifi,
+                    egress=egress,
                 )
             )
         self.note = sanitize_text("; ".join(notes), 500)

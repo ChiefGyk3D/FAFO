@@ -127,7 +127,7 @@ def test_narrow_width_drops_low_priority_columns_keeps_project_and_state():
 def test_current_session_marked_with_star_and_banner():
     out = format_table(views(current_session_id=SID_B), 100)
     lines = out.splitlines()
-    assert lines[2].startswith("you are here: src-2")
+    assert lines[3].startswith("you are here: src-2")  # line 2 is the TOTAL line
     marked = [line for line in lines if line.startswith("* ")]
     assert len(marked) == 1 and "beta-service" in marked[0]
 
@@ -271,3 +271,73 @@ def test_table_shows_last_known_project_with_tilde():
     snap.sessions[0].project_source = "last"
     out = format_table(views(snap), 144)
     assert "chatty-kathy~" in out
+
+
+# Scope labels and the TOTAL header line (FAFO#106).
+
+def _snap_no_host() -> Snapshot:
+    snap = golden_snapshot()
+    snap.host = {}
+    return snap
+
+
+def test_host_figures_carry_machine_scope_label():
+    lines = format_table(views(), 144).splitlines()
+    assert lines[0].startswith("FAFO  view 2s  [machine]  load 4.1")
+    assert "[machine]" not in format_table(views(_snap_no_host()), 144).splitlines()[0]
+
+
+def test_quota_heading_carries_account_scope_label():
+    out = format_table(views(), 144)
+    assert "\nQUOTA [account]\n" in out
+    assert "\nQUOTA\n" not in out
+
+
+def test_total_line_counts_each_provider_in_golden_snapshot():
+    lines = format_table(views(), 144).splitlines()
+    total = [line for line in lines if line.startswith("TOTAL")]
+    assert total == [
+        "TOTAL  claude 3 procs 3% cpu  codex 0 active 0 idle  ollama 1 loaded 1 in-flight  gemini 1 procs"
+    ]
+
+
+def test_total_line_counts_codex_activity_and_skips_unknown():
+    snap = golden_snapshot()
+    snap.procs += [
+        proc(600, None, agent="codex", cmd="codex exec"),
+        proc(601, None, agent="codex", cmd="codex exec"),
+        proc(602, None, agent="codex", cmd="codex exec"),
+    ]
+    snap.procs[-3].activity = "active"
+    snap.procs[-2].activity = "idle"
+    snap.procs[-1].activity = "bogus"  # not one of the three words: counted as neither
+    snap.llms[0].queue = 4
+    snap.llms[0].models += [LoadedModel("model-b:7b", 4 * 1024**3, 8000, NOW + 60)]
+    snap.llms[0].inflight += [Inflight("model-b:7b", None, NOW - 1)]
+    line = next(x for x in format_table(views(snap), 144).splitlines() if x.startswith("TOTAL"))
+    assert "codex 1 active 1 idle" in line
+    assert "ollama 2 loaded 2 in-flight" in line
+
+
+def test_total_line_drops_trailing_segments_to_fit_width():
+    line = next(x for x in format_table(views(), 80).splitlines() if x.startswith("TOTAL"))
+    assert line == "TOTAL  claude 3 procs 3% cpu  codex 0 active 0 idle  ollama 1 loaded 1 in-flight"
+    assert len(line) <= 80
+
+
+def test_total_line_absent_without_collector():
+    assert "TOTAL" not in format_table(build_views(None, NOW), 144)
+
+
+def test_total_counts_servers_hidden_from_the_display():
+    # FAFO#106 review: TOTAL is summed over the snapshot, so a server past the display cap still counts.
+    from fafo.model import MAX_LLM_SERVERS
+
+    snap = golden_snapshot()
+    snap.llms = [
+        LlmServer(models=[LoadedModel(f"m-{i}", 1024**3, 4000, NOW + 60)], queue=1,
+                  inflight=[Inflight(f"m-{i}", None, NOW - 1)], gpu={}, name=f"s{i}")
+        for i in range(MAX_LLM_SERVERS + 1)
+    ]
+    line = next(x for x in format_table(views(snap), 200).splitlines() if x.startswith("TOTAL"))
+    assert f"ollama {MAX_LLM_SERVERS + 1} loaded {MAX_LLM_SERVERS + 1} in-flight" in line

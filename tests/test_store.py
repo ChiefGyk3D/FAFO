@@ -1329,3 +1329,23 @@ def test_last_resort_row_count_cap_is_the_only_row_loss(tmp_path, monkeypatch):
     assert got is not None
     assert [s.pid for s in got.sessions] == [100 + i for i in range(5)]
     assert len(got.health) == 5
+
+
+def test_runner_keepawake_fields_roundtrip(tmp_path: Path):
+    path = tmp_path / "snap.json"
+    snap = make_snapshot()
+    snap.runners[0].lid, snap.runners[0].wifi, snap.runners[0].egress = "ignore", "off", "active"
+    write_snapshot(path, snap)
+    got = read_snapshot(path)
+    assert got is not None
+    assert (got.runners[0].lid, got.runners[0].wifi, got.runners[0].egress) == ("ignore", "off", "active")
+
+
+def test_older_snapshot_without_runner_keepawake_reads_as_not_checked(tmp_path: Path):
+    path, doc = _doc(tmp_path)
+    for key in ("lid", "wifi", "egress"):
+        doc["runners"][0].pop(key, None)
+    path.write_text(json.dumps(doc))
+    got = read_snapshot(path)
+    assert got is not None
+    assert (got.runners[0].lid, got.runners[0].wifi, got.runners[0].egress) == ("", "", "")
