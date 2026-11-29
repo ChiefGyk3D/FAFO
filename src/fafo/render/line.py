@@ -45,7 +45,7 @@ def _capped(n: int) -> str:
     return str(n) if n <= MAX_COUNT else f"{MAX_COUNT}+"
 
 
-def _segments(snap: Snapshot, now: float, width: int) -> list[tuple[str, str]]:
+def _segments(snap: Snapshot) -> list[tuple[str, str]]:
     """(text, level) per visible segment, level one of ok, stale, down."""
     status = {h.name: h.status for h in snap.health}
 
@@ -85,10 +85,6 @@ def _segments(snap: Snapshot, now: float, width: int) -> list[tuple[str, str]]:
             continue
         text = f"{key} {counts}" if busy > 0 else key
         out.append((sanitize_text(text + ("!" if lvl == "down" else ""), MAX_SEGMENT), lvl))
-    hint = down_hint(  # the one helper the table and TUI use
-        snap.health, now, cap=max(0, width), llms=snap.llms, runners=snap.runners)
-    if hint:
-        out.append((hint, "down"))
     return out
 
 
@@ -127,4 +123,13 @@ def render_line(
     age = now - snap.taken if snap is not None and math.isfinite(snap.taken) else None
     if snap is None or age is None or age > stale_after or age < -MAX_FUTURE_S:
         return "" if quiet else NO_COLLECTOR_MARK[: max(0, width)]
-    return _fit(_segments(snap, now, width), width, color)
+    # the hint is the one helper the table and TUI use; it is placed first and the counts get
+    # what is left, so a narrow line drops counts, never the hint
+    hint = down_hint(snap.health, now, cap=max(0, width), llms=snap.llms, runners=snap.runners)
+    if not hint:
+        return _fit(_segments(snap), width, color)
+    room = width - len(hint) - len(SEP)
+    head = _fit(_segments(snap), room, color) if room > 0 else ""
+    if head in ("", ELLIPSIS):
+        return _paint(hint, "down", color)
+    return head + SEP + _paint(hint, "down", color)

@@ -159,3 +159,40 @@ def test_table_hint_never_exceeds_width_with_a_long_name():
         out = format_table(build_views(snap(h), NOW), width)
         assert "down:" in out
         assert all(len(x) <= width for x in out.splitlines())
+
+
+def test_line_keeps_the_hint_when_a_busy_segment_is_also_visible():
+    from fafo.model import Session, Stamped
+
+    busy = Session(
+        pid=1, agent="claude", session_id="sid-1", project=Stamped("proj", NOW),
+        project_rule="cwd", task="t", state="busy", branch="main", worktree="/w",
+        started=NOW - 60, cpu=1.0, rss=1024, name="n", address="sid-1",
+    )
+    s = Snapshot(version=SNAPSHOT_VERSION, taken=NOW - 2, host={}, sessions=[busy],
+                 health=hl(codex=("down", 1)))
+    for width in (80, 30, 24, 12):
+        out = line(s, width)
+        assert len(out) <= width
+        assert "down: codex" in out or out.endswith("..."), (width, out)
+    assert "down: codex, last ok 1s" in line(s, 30)
+    assert line(s, 80) == "cl 1/1 cx! down: codex, last ok 1s"
+
+
+def test_tui_shows_hint_and_stale_message_together(tmp_path):
+    now = time.time()
+    p = tmp_path / "snapshot.json"
+    write_snapshot(p, snap([SourceHealth("ollama", "down", now - 180, "")], taken=now - 30))
+
+    async def go():
+        app = FafoApp(p, session_id=None, refresh_s=0.25)
+        async with app.run_test(size=(140, 30)) as pilot:
+            for _ in range(100):
+                if app.reads >= 1:
+                    break
+                await pilot.pause(0.05)
+            await pilot.pause(0.05)
+            last = app.dump().splitlines()[-2]
+            assert "down: ollama, last ok 3m" in last and "stale" in last
+
+    asyncio.run(go())
