@@ -20,9 +20,10 @@ concurrency:
 
 jobs:
   ci:
-    uses: ChiefGyk3D/git-your-ship-together/.github/workflows/python-ci.yml@0e0cef39590d96f7c10217b969ab413e88d72024 # v1.39.0
+    uses: ChiefGyk3D/git-your-ship-together/.github/workflows/python-ci.yml@5c1a813d8ad21adf845d221c59d17ce9406d5e53 # v1.41.0
     permissions:
       contents: read
+      pull-requests: read   # python-ci v1.41.0 has an opt-in classify job that asks for it; GitHub checks it even with skip-docs-only off
       id-token: write   # Doppler OIDC, when an identity is configured; python-ci keeps it off the test job
     secrets:
       DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}   # optional Service Token fallback; unset means OIDC only
@@ -38,7 +39,7 @@ jobs:
       egress-policy: block
 
   security:
-    uses: ChiefGyk3D/git-your-ship-together/.github/workflows/security.yml@0e0cef39590d96f7c10217b969ab413e88d72024 # v1.39.0
+    uses: ChiefGyk3D/git-your-ship-together/.github/workflows/security.yml@5c1a813d8ad21adf845d221c59d17ce9406d5e53 # v1.41.0
     permissions:
       contents: read
       security-events: write
@@ -51,37 +52,14 @@ jobs:
       egress-policy: block
 
   pane-typecheck:
-    name: Pane mod type-check
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    # Pane mod type-check: GYST's node-typecheck runs `npm ci --ignore-scripts` and `tsc -p .` from the mod directory
+    # under a fixed egress allow-list (github.com, api.github.com, registry.npmjs.org, the results receiver).
+    uses: ChiefGyk3D/git-your-ship-together/.github/workflows/node-typecheck.yml@5c1a813d8ad21adf845d221c59d17ce9406d5e53 # v1.41.0
     permissions:
       contents: read
-    steps:
-      # Egress block, same pin and allow-list shape as the GYST jobs. The hosts are the checkout (github.com,
-      # api.github.com), npm ci (registry.npmjs.org; the lockfile resolves only there) and the runner's own results
-      # receiver. No wildcards. A new host that a future dependency needs makes this job fail loudly, and must be added here deliberately.
-      - uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
-        with:
-          egress-policy: block
-          allowed-endpoints: >-
-            api.github.com:443
-            github.com:443
-            registry.npmjs.org:443
-            results-receiver.actions.githubusercontent.com:443
-          disable-sudo: true
-          disable-telemetry: true
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # Pinned TypeScript from the lockfile (integrity hashes), no install scripts; the API types are the vendored copy.
-      - name: Install the pinned TypeScript
-        run: |
-          cd mods/claude-fafo
-          npm ci --ignore-scripts --no-audit --no-fund
-      - name: Type-check the hooks module
-        run: |
-          cd mods/claude-fafo
-          npx --no-install tsc -p .
+    with:
+      working-directory: mods/claude-fafo
+
 
   ci-green:
     name: CI green
