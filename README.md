@@ -227,7 +227,7 @@ read every 2 seconds, and it starts no process. Load it with
 the last good view or shows `collector not running`. See `mods/claude-fafo/README.md` for
 setup and the `viewsPath` option, and `docs/claude-pane-types.md` for the type definitions.
 
-CI type-checks the mod's hooks with a pinned TypeScript (the `Pane mod type-check` job). Its
+CI type-checks the mod's hooks with a pinned TypeScript (the `pane-typecheck` job, GYST `node-typecheck`). Its
 behavior tests run locally with `claude plugin test mods/claude-fafo`.
 
 ### Configuration
