@@ -563,7 +563,11 @@ function extraLines(views: Views, w: number): Line[] {
   if (views.runners.length > 0) {
     out.push({ text: fit('RUNNERS', w), bold: true })
     for (const r of views.runners.slice(0, 4)) {
-      const t = [r.name, r.state, r.repo, r.step, r.elapsed].filter(Boolean).join(' ')
+      // A job already under a project's CI block is not repeated here, only pointed at.
+      const t = (r.project !== ''
+        ? [r.name, r.state, `job under ${r.project} CI`, r.elapsed]
+        : [r.name, r.state, r.repo, r.step, r.elapsed]
+      ).filter(Boolean).join(' ')
       out.push({ text: fit('  ' + t, w), dim: r.stale })
     }
   }

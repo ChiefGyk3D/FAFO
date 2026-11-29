@@ -168,3 +168,40 @@ def test_tui_sessions_page_lists_the_blocks_of_an_open_project():
     assert any(ln.startswith("ollama") for ln in lines) and any(ln.startswith("runner") for ln in lines)
     shut = build_sessions_page(v, {i.key[1] for i in items if i.kind == "head"}, "").items
     assert not [i for i in shut if i.kind == "line"]
+
+
+def test_many_owned_codex_procs_do_not_count_as_hidden_session_children():
+    procs = [proc(1000 + i, 100, "codex", f"codex exec {i}") for i in range(257)]
+    v = build_views(snap(procs=procs), NOW)
+    node = next(n for n in v.sessions if n.pid == 100)
+    assert node.children_hidden == 0 and node.helpers_hidden == 0
+    assert shown_children(node, True) == []
+    assert group(v, "alpha").other_ai_hidden == 257 - MAX_ATTACHED
+
+
+def _runner_views():
+    rs = [runner("r1", "owner/alpha"), runner("r2", "owner/zeta")]
+    return build_views(snap(runners=rs), NOW)
+
+
+def test_runner_in_a_ci_block_gets_a_pointer_in_every_renderer_not_the_job_fields():
+    from fafo.render.tui import build_runners_page
+
+    v = _runner_views()
+    assert [r.project for r in v.runners] == ["alpha", ""]
+    table = format_table(v, width=200)
+    r1 = next(ln for ln in table.splitlines() if ln.lstrip().startswith("r1 "))
+    assert "job under alpha CI" in r1 and "owner/alpha" not in r1 and "build" not in r1
+    r2 = next(ln for ln in table.splitlines() if ln.lstrip().startswith("r2 "))
+    assert "owner/zeta" in r2 and "build" in r2 and "under" not in r2
+    page = build_runners_page(v, "")
+    cells = {it.a.name: page.cells(it)[1] for it in page.items if it.kind == "runner"}
+    assert cells["r1"]["JOB"][0] == "job under alpha CI"
+    assert cells["r1"]["REPO"][0] == "" and cells["r1"]["WORKFLOW"][0] == "" and cells["r1"]["STEP"][0] == ""
+    assert cells["r2"]["REPO"][0] == "owner/zeta" and cells["r2"]["JOB"][0] == "build"
+
+
+def test_views_json_keeps_runner_job_fields_and_adds_the_project_name():
+    doc = views_to_dict(_runner_views())
+    r1 = next(r for r in doc["runners"] if r["name"] == "r1")
+    assert r1["repo"] == "owner/alpha" and r1["project"] == "alpha" and r1["project_key"]

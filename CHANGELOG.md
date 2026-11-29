@@ -16,7 +16,7 @@ release may change behavior, and the notes say so.
   stays `UNATTACHED`, listed last. An empty block is never drawn. The project header carries one count per block.
   `fafo table`, the Claude pane and the terminal UI draw it from the same `views.json` keys (additive, schema 2):
   `main`, `other_ai`, `ci` and their `*_summary` and `*_hidden` per project, `other_ai` on a process row and
-  `project_key` on a runner row. The own project comes first and starts open (`fafo table` too).
+  `project_key` and `project` (the project name) on a runner row. The own project comes first and starts open (`fafo table` too).
 
 - Claude pane (#178): the first row is a bold `THIS CHAT: <project>`, and the project header that holds this chat
   carries a `★`, so several open tabs can be told apart. The head order is now identity, recap, context, then the
@@ -44,6 +44,10 @@ release may change behavior, and the notes say so.
 
 ### Changed
 
+- Project blocks (#182): a runner whose job is in a project's CI block keeps its machine row in RUNNERS but shows
+  `job under <project> CI` instead of the repo, workflow, job and step (table, pane, terminal UI); `views.json` still
+  carries every field. Codex and Gemini processes owned by a session no longer count toward the session's process cap
+  or its `+N more processes` line.
 - Project blocks (#182): a Copilot cloud task whose repo is a session's project moves from the `copilot cloud`
   unattached group into that project's OTHER AI block; Codex and Gemini processes owned by a session are listed
   there instead of among the session's process lines (`shown_children` leaves them out; the rows stay in

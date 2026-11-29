@@ -97,8 +97,10 @@ is never printed, and a source that is not enabled has no rows. The project head
 count per block (`| other AI: ollama 1 busy, codex 2 procs | CI: 1 job running`). The own project starts
 open with the labeled blocks (`MAIN` is labeled once another block follows); other projects show the
 header counts and one line per session, and open with `fafo table --project NAME` or `--expand`. The
-machine-wide LOCAL LLM and RUNNERS sections stay as before: they are the servers and runner machines,
-not the project's jobs. Rows past a display cap (200 sessions, 256 rows per unattached
+machine-wide LOCAL LLM and RUNNERS sections stay as before: they are the servers and runner machines.
+A runner whose job is listed in a project's CI block keeps its machine row (state, load, memory, disk) but
+shows `job under <project> CI` in place of the repo, workflow, job and step, so a job is never printed twice
+(`fafo table`, the Claude pane and the terminal UI alike). Rows past a display cap (200 sessions, 256 rows per unattached
 group, 256 processes per session) show as `+N more`, and the table ends with a line naming the flag:
 `fafo table --all` lifts those caps and shows every row (rows a source itself left out of the
 snapshot stay out). A masked command that is only placeholders shows as the program name:

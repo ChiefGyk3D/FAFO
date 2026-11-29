@@ -23,6 +23,7 @@ from .view import (
     project_id,
     project_sessions,
     runner_facts,
+    runner_pointer,
     shown_children,
     snapshot_status,
 )
@@ -387,8 +388,9 @@ def format_table(
             items.append(
                 _Row(
                     [
-                        r.name, _state(r.state, r.stale, stale_age), r.repo, r.workflow,
-                        r.job, r.step, r.elapsed, r.load, r.mem, r.disk,
+                        r.name, _state(r.state, r.stale, stale_age),
+                        *(("", "", runner_pointer(r), "") if r.project else (r.repo, r.workflow, r.job, r.step)),
+                        r.elapsed, r.load, r.mem, r.disk,
                     ]
                 )
             )

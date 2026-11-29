@@ -368,8 +368,16 @@ class RunnerView:
     jobs: int | None = None  # second-alias facts; shown only when known (see runner_facts)
     image: str = ""
     # Key of the project whose CI block lists this runner's job ("" when it cannot be tied to
-    # one); the renderers then leave the runner out of the machine-wide RUNNERS list.
+    # one); the renderers then point to that CI block instead of repeating the job.
     project_key: str = ""
+    # Name of that project; the renderers show `job under <project> CI` instead of repeating
+    # the job fields (repo, workflow, job, step), and keep the machine facts (state, load, mem, disk).
+    project: str = ""
+
+
+def runner_pointer(r: RunnerView) -> str:
+    """The text that stands in for a runner's job fields when its job is in a project's CI block."""
+    return f"job under {r.project} CI"
 
 
 @dataclass
@@ -1029,6 +1037,7 @@ def _attach(
         if key is None:
             continue
         rv.project_key = key
+        rv.project = by_key[key].name if key in by_key else ""
         text = "  ".join(x for x in (rv.name, rv.workflow, rv.job, f"step {rv.step}" if rv.step else "", rv.elapsed) if x)
         ci.setdefault(key, []).append(AttachedRow("runner", text, rv.state, rv.stale))
     for key, rows in ai.items():
@@ -1123,7 +1132,10 @@ def build_views(
         node.issue_children = [
             _owned_node(p, all_stale, snap_age) for p in bad[:MAX_ISSUE_CHILDREN]
         ]
-        hidden = len(mine) - len(node.issue_children)
+        # Other AI's processes are listed in the project's OTHER AI block, never as session helpers.
+        hidden = sum(p.agent not in _OTHER_AI_AGENTS for p in mine) - len(
+            [c for c in node.issue_children if not c.other_ai]
+        )
         if hidden > 0:
             node.helper_text = f"{'+' if node.issue_children else ''}{hidden} helpers"
     _label_names([n for _, n in nodes])
@@ -1132,7 +1144,11 @@ def build_views(
     shown = _cap_sessions(ordered, unlimited if show_all else None)
     projects = _project_groups(nodes, {n.pid for n in shown})
     for node in shown:
-        procs = sorted(owned.get(node.pid, []), key=lambda p: p.pid)
+        # Codex and Gemini processes of a session render in OTHER AI (see shown_children), so they
+        # must not count toward the per-session cap or the "+N more" count.
+        procs = sorted(
+            (p for p in owned.get(node.pid, []) if p.agent not in _OTHER_AI_AGENTS), key=lambda p: p.pid
+        )
         visible, folded = _split_helpers(procs, policy)
         node.children = [_owned_node(p, all_stale, snap_age) for p in visible[:max_children]]
         node.children_hidden = max(0, len(visible) - max_children)

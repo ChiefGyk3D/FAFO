@@ -47,6 +47,7 @@ from .view import (
     project_sessions,
     read_views,
     runner_facts,
+    runner_pointer,
     shown_children,
 )
 
@@ -485,10 +486,13 @@ def build_runners_page(views: Views, needle: str) -> Page:
     def cells(it: Item) -> tuple[str, dict[str, Cell], bool]:
         r = it.a
         col = "stale" if r.stale else "fg"
+        job, repo, workflow, step = (
+            (runner_pointer(r), "", "", "") if r.project else (r.job, r.repo, r.workflow, r.step)
+        )
         return " ", {
             "NAME": (r.name, col), "STATE": (r.state, "stale" if r.stale else state_color(r.state)),
-            "JOB": (r.job, col), "REPO": (r.repo, col), "WORKFLOW": (r.workflow, col),
-            "STEP": (r.step, col), "ELAPSED": (r.elapsed, col), "LOAD": (r.load, col),
+            "JOB": (job, col), "REPO": (repo, col), "WORKFLOW": (workflow, col),
+            "STEP": (step, col), "ELAPSED": (r.elapsed, col), "LOAD": (r.load, col),
             "MEM": (r.mem, col), "DISK": (r.disk, col),
         }, False
 

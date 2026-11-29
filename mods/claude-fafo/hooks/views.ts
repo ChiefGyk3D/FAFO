@@ -163,6 +163,8 @@ export type Runner = {
   step: string
   elapsed: string
   stale: boolean
+  // Name of the project whose CI block lists this runner's job; '' when it is in none.
+  project: string
 }
 
 // Quota level written by the collector (view.quota_level): absent when the percent is unknown.
@@ -364,6 +366,7 @@ export function parseViews(text: string): ParseResult {
       step: clean(r.step, 48),
       elapsed: clean(r.elapsed, 12),
       stale: r.stale === true,
+      project: clean(r.project, 48),
     })),
     quota: rows(top.quota, MAX_LIST)
       .map(q => `${clean(q.name, 24)} ${clean(q.text, 60)}`.trim())

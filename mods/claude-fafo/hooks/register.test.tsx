@@ -1332,3 +1332,22 @@ test('a child with an empty cmd and agent other never renders the word other (#1
   expect(all.some(t => t.includes('4321'))).toBe(true)
   await ui.unmount()
 })
+
+test('a runner whose job is in a project CI block shows a pointer, not the job fields (#182)', async ($, on) => {
+  await load($, on, views({
+    runners: [
+      { name: 'r1', state: 'busy', repo: 'example/alpha', step: '3/7', elapsed: '2m', stale: false, project: 'alpha' },
+      { name: 'r2', state: 'busy', repo: 'example/zeta', step: '1/4', elapsed: '1m', stale: false, project: '' },
+    ],
+  }))
+  const ui = await draw($, 120)
+  const all = await rawLines(ui)
+  const r1 = all.find(t => t.includes('r1')) ?? ''
+  const r2 = all.find(t => t.includes('r2')) ?? ''
+  expect(r1).toContain('job under alpha CI')
+  expect(r1).not.toContain('example/alpha')
+  expect(r1).not.toContain('3/7')
+  expect(r2).toContain('example/zeta')
+  expect(r2).not.toContain('under')
+  await ui.unmount()
+})
