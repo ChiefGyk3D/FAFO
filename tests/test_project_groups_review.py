@@ -155,12 +155,12 @@ def twin_snapshot():
 
 
 def test_project_flag_takes_the_full_value_or_the_stable_key():
-    s, a, b = twin_snapshot()
+    s, a, _b = twin_snapshot()
     v = build_views(s, NOW)
     keys = {g.key for g in v.projects}
     out = format_table(v, 200, project=a)  # the full value, exact
     assert "tool-a" in out and "tool-b" not in out
-    out = format_table(v, 200, project=sorted(keys)[0])  # the stable key
+    out = format_table(v, 200, project=min(keys))  # the stable key
     assert out.count("tool-a") + out.count("tool-b") == 1
 
 
