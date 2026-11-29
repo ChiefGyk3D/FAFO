@@ -217,14 +217,14 @@ def test_non_utf8_document_is_absent(tmp_path):
 
 
 def test_oversize_file_is_refused_without_reading_it_all(tmp_path, monkeypatch):
-    p = write(tmp_path, state([lease()]))
-    monkeypatch.setattr(llm_leases, "MAX_BYTES", 20)
+    p = write(tmp_path, '{"counters": {}, "leases": []}' + " " * 400)  # valid within the cap, longer than it
+    monkeypatch.setattr(llm_leases, "MAX_BYTES", 40)
     reads = []
     real = os.read
     monkeypatch.setattr(llm_leases.os, "read", lambda fd, n: reads.append(n) or real(fd, n))
     res = collect(p)
     assert res.status == "absent" and res.leases is None
-    assert sum(reads) <= 20 + 1
+    assert sum(reads) <= 40 + 1
 
 
 def test_age_and_stale_follow_the_file_mtime(tmp_path):
