@@ -106,6 +106,10 @@ class Runner:
     lid: str = ""  # effective HandleLidSwitch value, e.g. ignore or suspend
     wifi: str = ""  # Wi-Fi power save: on or off
     egress: str = ""  # ActiveState of the egress filter unit, e.g. active
+    # Second-alias facts (opt-in). jobs: job directory count, None = not checked or unreadable.
+    # image: "" = not checked; present, missing, or unknown when unreadable.
+    jobs: int | None = None
+    image: str = ""
 
 
 @dataclass

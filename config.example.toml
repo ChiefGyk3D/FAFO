@@ -173,8 +173,13 @@ enabled = true
 # repos = ["owner/name"]
 ## Optional, needs ssh: read the keep-awake facts (lid switch, Wi-Fi power save, egress filter
 ## unit) over the same read-only ssh alias. Off by default. Values show as "unknown" when they
-## cannot be read. Job directory counts and the runner image are not read.
+## cannot be read.
 # keepawake = false
+## Optional: job directory count and runner image, read through a SECOND, read-only ssh alias
+## (a forced-command account that runs only the runner's status verb). Off until this line
+## exists. Same character rules as ssh; no options (its key and user come from ssh config).
+## One call per poll, never retried in the same poll. Values show as unknown when unreadable.
+# status_alias = "runner-a-status.example.invalid"
 #@ END example
 
 #@ BEGIN example

@@ -442,6 +442,7 @@ _SPEC = {
         "step": _str, "step_n": _int, "step_total": _int, "elapsed": _float,
         "load": _float, "mem": _float, "disk": _float,
         "lid": _str, "wifi": _str, "egress": _str,
+        "jobs": _opt_int, "image": _str,
     },
     SourceHealth: {"name": _health_name, "status": _status, "last_ok": _float, "error": _str},
     JobRow: {"state": _job_state, "age": _float, "kind": _str, "phase": _str, "title": _str},
@@ -505,7 +506,7 @@ def _check(cls, data, spec, tally):
     return out, identity_bad
 
 
-_RUNNER_OPTIONAL = {"lid": "", "wifi": "", "egress": ""}  # absent in older snapshots
+_RUNNER_OPTIONAL = {"lid": "", "wifi": "", "egress": "", "jobs": None, "image": ""}  # absent in older snapshots
 
 
 def _build(cls, data, tally):

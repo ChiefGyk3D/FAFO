@@ -294,6 +294,8 @@ class RunnerView:
     mem: str
     disk: str
     stale: bool = False
+    jobs: int | None = None  # second-alias facts; shown only when known (see runner_facts)
+    image: str = ""
 
 
 @dataclass
@@ -659,6 +661,16 @@ def _llm_view(
     )
 
 
+def runner_facts(r) -> str:
+    """Second-alias facts for one runner row, or "" when none is known. Only shown when present."""
+    parts = []
+    if r.jobs is not None:
+        parts.append(f"{r.jobs} job dir{'' if r.jobs == 1 else 's'}")
+    if r.image in ("present", "missing"):  # "unknown" (unreadable) is never a fact
+        parts.append(f"image {r.image}")
+    return ", ".join(parts)
+
+
 def build_views(
     snap: Snapshot | None,
     now: float,
@@ -774,6 +786,8 @@ def build_views(
             mem=_metric(r.mem, "{:.0f}%"),
             disk=_metric(r.disk, "{:.0f}%"),
             stale=all_stale,
+            jobs=r.jobs,
+            image=_s(r.image, 16),
         )
         for r in snap.runners[:MAX_RUNNERS]
     ]
