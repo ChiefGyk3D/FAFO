@@ -480,6 +480,7 @@ def _decide(texts: list[str], cut_word: int) -> list[bool]:
     flags: list[bool] = []
     mask_next = False
     key_before = False  # the previous word names a secret ("password"); a separator may follow
+    plain_before = False  # the previous word is a plain key ("dbpassword"); a dash-led value may follow
     flag_before = False  # the previous word is a secret flag ("--token"); a dash-led value may follow
     colon_before = False  # the previous word is a secret key with its separator ("password:")
     prev = ""
@@ -491,8 +492,8 @@ def _decide(texts: list[str], cut_word: int) -> list[bool]:
         # After a secret key, a value that starts with a separator or a dash is a value, and so is
         # a value joined to its key by a separator with any spacing ("password =x" as one pair).
         after_key_value = (
-            key_before and word[:1] in ("=", ":", "-") and word not in ("=", ":")
-        )
+            key_before and word[:1] in ("=", ":") and word not in ("=", ":")
+        ) or (plain_before and word[:1] == "-")
         after_flag = flag_before and word.startswith("-") and not word.startswith("--")
         after_colon = colon_before and word.startswith("-")  # "password: -x": the dash is a value
         pair_kv = (
@@ -522,6 +523,7 @@ def _decide(texts: list[str], cut_word: int) -> list[bool]:
             or (is_sep and key_before)
         )
         key_before = not is_flag and not is_sep and key == word and _secret_name(word)
+        plain_before = key_before and _plain_key(word)
         flag_before = is_flag and "=" not in word and _secret_name(word.lstrip("-"))
         colon_before = colon_key
         prev = word
@@ -535,6 +537,52 @@ def _secret_key(key: str) -> bool:
     """A secret key word ("password", "keys", "token2"), except a CamelCase exception or error
     type name that merely contains one ("GhAuthError", "ValueError"): its text is not a secret."""
     return _secret_name(key) and _ERROR_TYPE.fullmatch(key) is None
+
+
+_SUBSTR_KEYS = tuple(_SECRET_SUBSTR.split("|"))
+# One list, two uses: a word is a key when it is one of these (or a short whole-word key), and a
+# compound is a key when it ends in one of these. The short whole-word keys never match as a
+# suffix: nearly every word ends in "p".
+_LONG_KEYS = _SUBSTR_KEYS + (
+    "password", "passwd", "passcode", "passphrase", "passkey", "authorization", "authentication",
+    "credential", "sessionid",
+)
+_KEY_WORDS = frozenset(_LONG_KEYS + tuple(sorted(_SECRET_WORDS)))
+# Ordinary words that end in a short key word. Every other word that ends in one is a compound
+# ("apikey", "dbpass", "oauth") and counts as a key.
+_ORDINARY = frozenset(
+    ["monkey", "donkey", "hockey", "turkey", "jockey", "whiskey", "lackey", "mickey", "hickey",
+     "compass", "bypass", "trespass", "surpass", "overpass", "underpass", "encompass", "impass"]
+)
+_CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+
+
+def _is_key_part(base: str) -> bool:
+    if base in _ORDINARY:
+        return False
+    if base in _KEY_WORDS:
+        return True
+    return any(base.endswith(k) and len(base) > len(k) for k in _LONG_KEYS)
+
+
+def _plain_key(word: str) -> bool:
+    """A word that is a secret key, not an ordinary word that contains one ("monkey").
+
+    The word is split at non-alphanumerics and CamelCase boundaries. A part counts when, without
+    a plural or digit suffix ("keys", "secrets", "token2"), it is a key word or ends in one
+    ("accesstoken", "apikey"), and is not an ordinary word such as "monkey". A CamelCase
+    exception or error type name ("GhAuthError") is never a key."""
+    if _ERROR_TYPE.fullmatch(word):
+        return False
+    for part in _WORD_SPLIT.split(_CAMEL_BOUNDARY.sub("-", word).lower()):
+        base = part.rstrip("0123456789")
+        if _is_key_part(base):
+            return True
+        if base.endswith("es") and _is_key_part(base[:-2]):
+            return True
+        if base.endswith("s") and _is_key_part(base[:-1]):
+            return True
+    return False
 
 
 def _render(word: str) -> str:
