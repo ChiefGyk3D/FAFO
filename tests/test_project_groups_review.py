@@ -138,3 +138,8 @@ def test_export_trim_keeps_projects_in_step_with_the_remaining_sessions(monkeypa
         assert g["hidden"] == g["total"] - len(g["pids"])
     assert sum(len(g["pids"]) for g in out["projects"]) == len(kept)
     assert out["sessions_hidden"] == 60 - len(kept)
+
+
+def test_project_key_is_a_fixed_sha256_prefix_of_source_and_full_name():
+    key = gkey(build_views(snap([sess(10, "s1", "alpha")]), NOW), "alpha")
+    assert key == "8c38d7e35593"

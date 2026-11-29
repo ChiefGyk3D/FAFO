@@ -649,7 +649,7 @@ def _project_groups(
             name=name,
             summary=_project_summary(mnodes),
             total=len(mnodes),
-            key=hashlib.sha1(f"{source}\0{value}".encode("utf-8", "replace")).hexdigest()[:12],
+            key=hashlib.sha256(f"{source}\0{value}".encode("utf-8", "replace")).hexdigest()[:12],
             issue=issue,
             busy=busy,
             pids=pids,
