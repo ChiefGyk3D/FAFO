@@ -6,10 +6,11 @@ conversations. This module therefore reads as little as it can and keeps only nu
 * The configured `codex_home` path itself may be a symlink: it is the user's own configuration
   and is resolved once. Everything below it is opened without following links: `sessions` and
   every directory and file under it are opened with no-follow descriptors.
-* The newest rollout file is chosen from directory entry names and `lstat` data alone (no file
-  is opened to compare). A symlink, a directory named like a rollout and any non-regular file
-  is never a candidate.
-* Exactly ONE file is opened (descriptor, no-follow, non-blocking so a FIFO cannot hang it),
+* The newest rollout files (at most MAX_ROLLOUTS) are chosen from directory entry names and
+  `lstat` data alone (no file is opened to compare). A symlink, a directory named like a rollout
+  and any non-regular file is never a candidate.
+* Files are opened one at a time, newest first, until one has a rate-limit record (descriptor,
+  no-follow, non-blocking so a FIFO cannot hang it),
   checked with `fstat` (regular file, owned by the user) and read from its last 64 KB only,
   plus one byte before that window: the lookbehind that tells whether the window starts a line.
 * Lines are parsed from the end backwards. A line is parsed only when it contains the literal
@@ -45,6 +46,7 @@ MAX_LINE_BYTES = 256 * 1024
 MAX_JSON_DEPTH = 12  # a real record nests about five levels
 MAX_WALK_ENTRIES = 20000  # directory entries looked at per pass
 MAX_WALK_DEPTH = 5  # sessions/YYYY/MM/DD/file is 4
+MAX_ROLLOUTS = 8  # newest rollout files tried, newest first, until one has a rate-limit record
 MAX_WINDOW_MINUTES = 60 * 24 * 366
 MAX_RESETS_AHEAD_S = 400 * 86400
 MAX_FUTURE_SKEW_S = 300.0  # a record stamped further ahead than this is not trusted
@@ -173,14 +175,14 @@ def _extract(doc: object, now: float) -> tuple[float | None, dict] | None:
     return _stamp(doc.get("timestamp")), wins
 
 
-def _walk_newest(root_fd: int) -> tuple[tuple[str, ...], str] | None:
-    """(directory names below root, file name) of the newest regular rollout file, by lstat only.
+def _walk_newest(root_fd: int, limit: int = MAX_ROLLOUTS) -> list[tuple[tuple[str, ...], str]]:
+    """Up to `limit` (directory names below root, file name) of the newest regular rollout files,
+    newest first, by lstat only, in one walk bounded by MAX_WALK_ENTRIES.
 
     Directories are entered through descriptors with no-follow and every descriptor opened here
     is closed before returning. No rollout file is opened.
     """
-    best: tuple[tuple[str, ...], str] | None = None
-    best_mt = -1
+    best: list[tuple[int, tuple[str, ...], str]] = []  # (mtime_ns, rel, name), newest first
     budget = MAX_WALK_ENTRIES
     # (fd, names below root, owned): the root descriptor belongs to the caller.
     stack: list[tuple[int, tuple[str, ...], bool]] = [(root_fd, (), False)]
@@ -209,10 +211,11 @@ def _walk_newest(root_fd: int) -> tuple[tuple[str, ...], str] | None:
                         elif (
                             stat.S_ISREG(st.st_mode)
                             and _ROLLOUT.fullmatch(name) is not None
-                            and st.st_mtime_ns > best_mt
+                            and (len(best) < limit or st.st_mtime_ns > best[-1][0])
                         ):
-                            best_mt = st.st_mtime_ns
-                            best = (rel, name)
+                            best.append((st.st_mtime_ns, rel, name))
+                            best.sort(key=lambda c: c[0], reverse=True)
+                            del best[limit:]
             except OSError:
                 pass
             finally:
@@ -224,7 +227,7 @@ def _walk_newest(root_fd: int) -> tuple[tuple[str, ...], str] | None:
         for fd, _rel, owned in stack:
             if owned:
                 _close(fd)
-    return best
+    return [(rel, name) for _mt, rel, name in best]
 
 
 def _close(fd: int) -> None:
@@ -294,6 +297,25 @@ class CodexQuotaSource:
             return SourceResult(status="absent")
         return reason
 
+    @staticmethod
+    def _try_one(root: int, rel: tuple[str, ...], name: str, now: float):
+        """(parsed, mtime, reason) for one candidate rollout; parsed is None when it has no record."""
+        dir_fd = _open_dir_chain(root, rel)
+        if dir_fd is None:
+            return None, 0.0, "unreadable"
+        try:
+            got = _read_tail(dir_fd, name)
+        finally:
+            _close(dir_fd)
+        if got is None:
+            return None, 0.0, "unreadable"
+        data, partial, mtime = got
+        parsed = parse_tail(data, now, partial_first=partial)
+        del data
+        if parsed is None:
+            return None, mtime, "no-rate-limits"
+        return parsed, mtime, ""
+
     def _read(self, ctx: Ctx) -> SourceResult | str:
         now = ctx.clock()
         # codex_home itself is opened WITHOUT O_NOFOLLOW on purpose: it may be a symlink the owner set.
@@ -311,25 +333,17 @@ class CodexQuotaSource:
             _close(home_fd)
         try:
             newest = _walk_newest(root)
-            if newest is None:
+            if not newest:
                 return "no-rollout"
-            rel, name = newest
-            dir_fd = _open_dir_chain(root, rel)
+            reason = "unreadable"
+            for rel, name in newest:  # newest first; the first with a usable record wins
+                parsed, mtime, reason = self._try_one(root, rel, name, now)
+                if parsed is not None:
+                    break
+            else:
+                return reason
         finally:
             _close(root)
-        if dir_fd is None:
-            return "unreadable"
-        try:
-            got = _read_tail(dir_fd, name)
-        finally:
-            _close(dir_fd)
-        if got is None:
-            return "unreadable"
-        data, partial, mtime = got
-        parsed = parse_tail(data, now, partial_first=partial)
-        del data
-        if parsed is None:
-            return "no-rate-limits"
         stamp, wins = parsed
         as_of = stamp if stamp is not None and stamp <= now + MAX_FUTURE_SKEW_S else mtime
         as_of = min(as_of, now)
