@@ -9,6 +9,13 @@ release may change behavior, and the notes say so.
 
 ### Added
 
+- Quota levels: percent used maps to `ok` (below 60), `warn` (60 to under 85) or `crit` (85 and
+  above) in one helper, `quota_level` in `render/view.py`; the thresholds are constants in code.
+  The TUI Quota page colors a row by its worst window (theme palette, no fills); a stale row stays
+  dimmed. The Claude pane draws one QUOTA line per row in the matching theme color and reads the
+  level from `views.json`, which gains additive `level` keys per quota window and row (and a
+  `windows` list per row), absent when the percent is unknown. The schema version is unchanged.
+  The event feed uses the same two thresholds. `fafo line` is unchanged: it carries no quota.
 - `ledger` source (`[sources.ledger]`, off by default, `ledger_path` required): reads a JSONL call
   ledger and reports the entries dated today, the age of the newest entry, and calls in flight.
   The file is opened without following links and must be a regular file you own, not group or

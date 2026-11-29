@@ -27,6 +27,13 @@ MAX_JOB_ROWS = 64
 MAX_MODELS = 32
 MAX_QUOTA = 32
 
+# Quota levels. The one place the thresholds live: the TUI page, the table and the
+# Claude pane all read the level this module computes. Constants in code, not user input.
+QUOTA_WARN_PCT = 60.0  # at or above: warn
+QUOTA_CRIT_PCT = 85.0  # at or above: crit
+LEVEL_OK, LEVEL_WARN, LEVEL_CRIT = "ok", "warn", "crit"
+_LEVEL_RANK = {LEVEL_OK: 0, LEVEL_WARN: 1, LEVEL_CRIT: 2}
+
 HOT_CPU = 5.0  # percent: a boring process at or above this stays visible
 MAX_HELPER_NAMES = 3
 
@@ -261,10 +268,20 @@ class JobsView:
 
 
 @dataclass
+class QuotaWindowView:
+    name: str
+    text: str
+    level: str = ""  # "ok" | "warn" | "crit", or "" when the percent is unknown
+    stale: bool = False
+
+
+@dataclass
 class QuotaLine:
     name: str
     text: str
     stale: bool = False  # any window in the row is stale: the page dims it
+    level: str = ""  # the worst window level in the row, "" when no window has a known percent
+    windows: list[QuotaWindowView] = field(default_factory=list)
 
 
 @dataclass
@@ -459,6 +476,21 @@ def _window_text(w: dict, now: float) -> str:
     return text
 
 
+def quota_level(used_pct: object) -> str | None:
+    """Level for a percent used: ok below 60, warn from 60 to under 85, crit from 85.
+
+    Missing, non-numeric and non-finite values have no level (None): never guessed.
+    """
+    n = _num(used_pct)
+    if n is None:
+        return None
+    if n >= QUOTA_CRIT_PCT:
+        return LEVEL_CRIT
+    if n >= QUOTA_WARN_PCT:
+        return LEVEL_WARN
+    return LEVEL_OK
+
+
 def _row_stale(val: object) -> bool:
     if not isinstance(val, dict):
         return False
@@ -482,7 +514,20 @@ def _quota_lines(quota: dict, now: float = 0.0) -> list[QuotaLine]:
             text = "  ".join(parts)
         else:
             text = fmt(val)
-        out.append(QuotaLine(_s(key, 32), text, _row_stale(val)))
+        windows: list[QuotaWindowView] = []
+        if isinstance(val, dict):
+            for k in sorted(val, key=str)[:8]:
+                w = val[k]
+                if isinstance(w, dict) and "used_pct" in w:
+                    windows.append(
+                        QuotaWindowView(
+                            _s(k, 16), _window_text(w, now),
+                            quota_level(w.get("used_pct")) or "", w.get("stale") is True,
+                        )
+                    )
+        known = [w.level for w in windows if w.level]
+        level = max(known, key=_LEVEL_RANK.__getitem__) if known else ""
+        out.append(QuotaLine(_s(key, 32), text, _row_stale(val), level, windows))
     return out
 
 
