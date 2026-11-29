@@ -232,12 +232,12 @@ behavior tests run locally with `claude plugin test mods/claude-fafo`.
 
 ### Configuration
 
-FAFO needs no config file. Without one, four local sources are enabled: `host`, `claude`,
-`codex` and `gemini`. `ollama`, `runners`, `copilot`, `codex_jobs` and `ledger` are off until configured. To change
+FAFO needs no config file. Without one, five local sources are enabled: `host`, `claude`,
+`codex`, `gemini` and `codex_quota`. `ollama`, `runners`, `copilot`, `codex_jobs` and `ledger` are off until configured. To change
 anything, copy `config.example.toml` somewhere and pass it with `--config PATH` to `run`,
 `doctor` or any render command; FAFO does not search for a config file on its own.
 
-Codex quota (`codex_quota`, off until you enable it): the 5-hour and weekly rate-limit windows
+Codex quota (`codex_quota`, on by default; set `enabled = false` in `[sources.codex_quota]` to turn it off): the 5-hour and weekly rate-limit windows
 Codex writes into its newest session rollout file, shown as the `codex` quota row (`5h` and `wk`
 percent used, `5h_resets_in_s`, `wk_resets_in_s`, `as_of`, `stale`). Options: `codex_home`
 (default `$CODEX_HOME`, else `~/.codex`) and `stale_after_s` (default 1800; an older reading keeps

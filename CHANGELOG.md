@@ -43,6 +43,9 @@ release may change behavior, and the notes say so.
 - `fafo line` counts Codex workers by their activity field (`active` or `idle`, from
   CPU time over recent samples). A worker with no activity reading yet still uses the
   1% CPU rule, so `cx` counts are unchanged until a reading exists.
+- The existing `codex_quota` source is on by default (owner decision 2026-11-28), with an opt-out:
+  set `enabled = false` in `[sources.codex_quota]`. It reads only rate-limit numbers, never
+  transcript text, and an absent Codex home is reported as `absent`, not as an error.
 
 ## [0.1.0]
 
