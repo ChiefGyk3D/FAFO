@@ -472,3 +472,12 @@ def test_llm_page_carries_the_line():
     assert any("local model leases: 3 in flight" in t for t in texts)
     v2 = build_views(snap_with(summary(), status="down"), NOW)
     assert not any("local model leases" in str(i.a) for i in build_llm_page(v2, "").items)
+
+
+def test_new_result_field_goes_after_status_to_keep_positional_callers():
+    import dataclasses
+
+    from fafo.source import SourceResult
+    names = [f.name for f in dataclasses.fields(SourceResult)]
+    assert names.index("status") < names.index("leases")
+    assert names[names.index("ledger") + 1] == "status"

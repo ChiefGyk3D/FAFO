@@ -33,8 +33,8 @@ class SourceResult:
     quota: dict = field(default_factory=dict)
     jobs: JobSummary | None = None
     ledger: LedgerSummary | None = None
-    leases: LeaseSummary | None = None
     status: Status | None = None
+    leases: LeaseSummary | None = None  # after status: keeps older positional callers working
 
 
 class Source(Protocol):
