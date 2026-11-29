@@ -37,7 +37,7 @@ async function boot(
   $: Engine,
   on: On,
   opts: {
-    messages?: () => unknown
+    messages?: (args: { last?: number }) => unknown
     redact?: (text: string) => unknown
     closeFails?: boolean
   } = {},
@@ -50,6 +50,8 @@ async function boot(
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('ui.panes', () => ({ value: ctl.isOpen ? [{ id: 'fafo' }] : [] }) as never)
   on('turn.complete', (_, e) => ({ text: e.answer }))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('session.end', (_, e) => ({ sessionId: e.sessionId }))
   on('ui.close', () => {
     if (opts.closeFails) throw new Error('close failed')
     ctl.isOpen = false
@@ -68,8 +70,8 @@ async function boot(
     return { deny: 'no network' } as never
   })
   if (opts.messages) {
-    on('session.messages', () => {
-      const v = opts.messages?.()
+    on('session.messages', (_, e) => {
+      const v = opts.messages?.(e as { last?: number })
       if (v instanceof Error) throw v
       return { value: v } as never
     })
@@ -231,4 +233,78 @@ test('a failing ui.close below still stops the refresh timer', async ($, on) => 
   const frozen = ctl.reads
   await clock.advance(20_000)
   expect(ctl.reads).toBe(frozen)
+})
+
+const send = ($: Engine, text: string, extra: Record<string, unknown> = {}) =>
+  $.prompt.submit({ text, ...extra } as never)
+
+test('the typed prompt is the primary source: no transcript read is needed', async ($, on) => {
+  await boot($, on, { messages: () => new Error('no transcript') })
+  await send($, `fix ${SECRET} please`)
+  const ui = await draw($)
+  const t = await texts(ui)
+  expect(t[0]).toBe('recap: fix [redacted] please')
+  expect(t.join('\n').includes(SECRET)).toBe(false)
+  await ui.unmount()
+})
+
+test('meta and command prompts do not change the recap', async ($, on) => {
+  await boot($, on, {})
+  await send($, 'real prompt')
+  await send($, 'engine nudge', { isMeta: true })
+  await send($, '/fafo', { command: { name: 'fafo', args: '' } })
+  const ui = await draw($)
+  expect((await texts(ui))[0]).toBe('recap: real prompt')
+  await ui.unmount()
+})
+
+test('a long tool turn cannot push the prompt out of the transcript read', async ($, on) => {
+  const rows: Row[] = [user('the original ask')]
+  for (let i = 0; i < 300; i++) rows.push(i % 2 ? assistant('step') : toolResult())
+  await boot($, on, { messages: a => rows.slice(-(a.last ?? rows.length)) })
+  const ui = await draw($)
+  expect((await texts(ui))[0]).toBe('recap: the original ask')
+  await ui.unmount()
+})
+
+test('a resumed chat shows its last prompt at session start', async ($, on) => {
+  await boot($, on, { messages: () => [user('earlier work'), assistant('ok')] })
+  const ui = await draw($)
+  expect((await texts(ui))[0]).toBe('recap: earlier work')
+  await ui.unmount()
+})
+
+test('a /clear (session.end clear) drops the old recap', async ($, on) => {
+  await boot($, on, { messages: () => [assistant('hello')] })
+  await send($, 'old chat prompt')
+  await $.session.end({ reason: 'clear', sessionId: 'old' } as never)
+  const ui = await draw($)
+  const t = await texts(ui)
+  expect(t.some(x => x.startsWith('recap'))).toBe(false)
+  await ui.unmount()
+})
+
+test('a transcript with no prompt clears an older recap', async ($, on) => {
+  let rows: Row[] = [user('first')]
+  await boot($, on, { messages: () => rows })
+  rows = [assistant('summary after compaction')]
+  await $.session.end({ reason: 'clear', sessionId: 'old' } as never)
+  await turn($)
+  const ui = await draw($)
+  expect((await texts(ui)).some(x => x.startsWith('recap'))).toBe(false)
+  await ui.unmount()
+})
+
+test('a failed redaction never leaves the older prompt on screen', async ($, on) => {
+  let fail = false
+  await boot($, on, { messages: () => [assistant('x')], redact: t => (fail ? new Error('down') : t) })
+  await send($, 'older prompt')
+  fail = true
+  await send($, `newer ${SECRET}`)
+  const ui = await draw($)
+  const t = await texts(ui)
+  expect(t.join('\n').includes('older prompt')).toBe(false)
+  expect(t.join('\n').includes(SECRET)).toBe(false)
+  expect(t[0]).toBe('recap: collector task')
+  await ui.unmount()
 })

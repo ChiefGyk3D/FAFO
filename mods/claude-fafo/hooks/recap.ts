@@ -4,9 +4,9 @@
 import { clean } from './views'
 
 export const RECAP_MAX = 100
-// How many of the newest rows one read looks at: a turn with tool calls puts many rows
-// between the prompt and its end.
-export const RECAP_ROWS = 30
+// The most rows one transcript read looks at (the API's own limit). The typed prompt from
+// prompt.submit is the primary source; this read is the backup for a resumed chat.
+export const RECAP_ROWS = 4096
 const REDACT_INPUT_CAP = 20000
 const ELLIPSIS = '…'
 // Rows the engine files as user messages but the person did not type.

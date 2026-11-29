@@ -133,8 +133,25 @@ async function refresh($: EngineInterface): Promise<void> {
   }
 }
 
-// Reads this chat's own transcript locally. Never throws: a failure leaves the pane as it was.
-async function updateRecap($: EngineInterface): Promise<void> {
+// Shows `prompt` (typed text, not yet masked) as the recap; null clears it. Redaction comes
+// first and a failure clears the recap, so older text never stays and raw text never shows.
+async function setRecap($: EngineInterface, prompt: string | null): Promise<void> {
+  if (prompt === null) {
+    state.recap = null
+    return
+  }
+  try {
+    const masked = await $.session.redact(boundedForRedact(prompt))
+    state.recap = typeof masked === 'string' && masked !== '' ? oneLine(masked) : null
+    state.recapFailed = state.recap === null
+  } catch {
+    state.recap = null
+    state.recapFailed = true
+  }
+}
+
+// Backup source: this chat's own transcript, read locally. Never throws.
+async function recapFromTranscript($: EngineInterface): Promise<void> {
   try {
     const rows = await $.session.messages({ last: RECAP_ROWS })
     if (!Array.isArray(rows)) {
@@ -142,11 +159,7 @@ async function updateRecap($: EngineInterface): Promise<void> {
       return
     }
     state.recapFailed = false
-    const prompt = lastPrompt(rows)
-    if (prompt === null) return
-    // redact first, then strip escapes and shorten; a failed redact shows nothing, not the raw text
-    const masked = await $.session.redact(boundedForRedact(prompt))
-    state.recap = typeof masked === 'string' ? oneLine(masked) : null
+    await setRecap($, lastPrompt(rows))
   } catch {
     state.recapFailed = true
   }
@@ -181,6 +194,12 @@ export const register: Register = (on, options) => {
     } catch {
       state.ownId = null
     }
+    state.recap = null
+    state.recapFailed = false
+    // a resumed chat already has a transcript
+    await recapFromTranscript($)
+    // the task fallback is for a turn's read; at start the banner already shows the task
+    state.recapFailed = false
     await $.command.register({ name: 'fafo', description: 'Show or hide the FAFO pane' })
     await $.ui.open({ id: PANE, title: 'FAFO' })
     start($)
@@ -199,10 +218,34 @@ export const register: Register = (on, options) => {
     return { text: 'FAFO pane opened.' }
   })
 
+  // The typed prompt is the primary source. Observe only: the event passes down unchanged.
+  on('prompt.submit', async ($, e, next) => {
+    try {
+      if (e.isMeta !== true && e.command === undefined && e.text.trim() !== '') {
+        state.ownId = await $.session.id().catch(() => state.ownId)
+        await setRecap($, e.text)
+        $.ui.invalidate('ui.render')
+      }
+    } catch {
+      state.recap = null
+    }
+    return next(e)
+  })
+
+  // /clear ends the session with reason clear and fires no session.start: drop the old recap.
+  on('session.end', async ($, e, next) => {
+    if (e.reason === 'clear') {
+      state.recap = null
+      state.recapFailed = false
+      $.ui.invalidate('ui.render')
+    }
+    return next(e)
+  })
+
+  // Backup: a turn that ended with no recap yet (nothing typed here, a chat that was resumed).
   on('turn.complete', async ($, e, next) => {
-    // a subagent's turn is not this chat's prompt
-    if (e.agentId === undefined) {
-      await updateRecap($)
+    if (e.agentId === undefined && state.recap === null) {
+      await recapFromTranscript($)
       $.ui.invalidate('ui.render')
     }
     return next(e)
