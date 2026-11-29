@@ -23,6 +23,15 @@ release may change behavior, and the notes say so.
   characters, and kept in memory only (never written, sent or added to `views.json`). A `/clear`
   or a failed redaction drops it; it falls back to the collector's task when the chat cannot be read.
 
+### Changed
+
+- Claude pane (#173, #174): the pane no longer cuts its own rows with a `+N more` Button (rows past it were
+  unreachable); it draws every row and lets the engine scroll the tree. The `a` hotkey and the show-all Button
+  are gone, and a dim hint row names the keys (Tab: next project, Enter: open or fold, arrows, PgUp/PgDn: scroll). Only the current project starts open,
+  as before, now with a unit test on `buildLines`.
+- Claude pane: process rows no longer say `other`; the kind comes from the program (`node`, `python`, `shell`,
+  `helper`), and `codex` and `gemini` stay.
+
 ### Fixed
 
 - Claude pane: the `ui.close` hook has a catch that still stops the refresh timer (#164).
