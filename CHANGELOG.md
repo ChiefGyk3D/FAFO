@@ -36,6 +36,19 @@ release may change behavior, and the notes say so.
 
 ### Changed
 
+- The Claude pane opens only the project of the current session (found by the session id and the
+  session's pid in a project's list; without a match, the project with the most busy sessions).
+  Every other project starts collapsed. A project the person opens or closes stays so for the
+  session, whichever way the default would go.
+- `+N more` lines in the pane are Buttons: pressing one (or the key `a`) draws every row and the
+  pane scrolls; a `show fewer rows` Button folds it back. Sessions the collector left out of
+  `views.json` stay a plain note. `/fafo` now opens the pane with the keyboard focus, and the
+  header of the current project asks for the focus ring first (Tab walks the buttons, Enter
+  presses).
+- A masked command that is only `<arg>` placeholders shows as the program name in the table, the
+  pane and the terminal UI (`codex <arg> <arg>` reads `codex`); `exec` and `resume` stay where the
+  masker shows them. The masker is unchanged and no argument value is shown.
+
 - The Sessions block is grouped by project and collapsed by default in the table, the terminal UI
   and the Claude pane: one header line per project (session count and counts by state), one line
   per session (state, task, age, CPU and memory totals of its processes, helper count), and child
@@ -47,6 +60,8 @@ release may change behavior, and the notes say so.
 
 ### Added
 
+- `fafo table --all` lifts the display caps (sessions, unattached rows, processes per session); the
+  table ends with a line naming the flag whenever a cap left rows out.
 - Group-writable files in a private single-member group are accepted by the `codex_jobs`, `ledger`
   and `codex` (`codex-here` records) sources. Checked: the file is yours and not world writable;
   the group is named like your login and is your primary and effective group; it is the only

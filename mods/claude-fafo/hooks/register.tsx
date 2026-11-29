@@ -1,6 +1,6 @@
 import type { EngineInterface, Register } from 'claude-code'
 
-import { buildLines } from './layout'
+import { ALL_HOTKEY, buildLines } from './layout'
 import { FILE_NAME, isAllowedPath, underHome } from './path'
 import type { Shown } from './layout'
 import { RECAP_ROWS, boundedForRedact, lastPrompt, oneLine } from './recap'
@@ -25,12 +25,16 @@ const state: {
   nowMs: number
   note: string | null
   configured: string
-  // Projects the person opened with the header Button; empty means every project is collapsed.
+  // Projects the person opened or closed with the header Button. They win over the default (only
+  // the project of the own session starts open) and last until the session ends.
   expanded: Set<string>
   // The last prompt of this chat, redacted and shortened. Memory only: never written or sent.
   recap: string | null
   // True when the transcript could not be read; the recap then falls back to the collector task.
   recapFailed: boolean
+  collapsed: Set<string>
+  // The person pressed the all Button: draw every row and let the pane scroll.
+  showAll: boolean
 } = {
   ownId: null,
   timer: null,
@@ -43,13 +47,24 @@ const state: {
   expanded: new Set<string>(),
   recap: null,
   recapFailed: false,
+  collapsed: new Set<string>(),
+  showAll: false,
 }
 
 const MAX_EXPANDED = 200
 
-function toggleProject(name: string): void {
-  if (state.expanded.has(name)) state.expanded.delete(name)
-  else if (state.expanded.size < MAX_EXPANDED) state.expanded.add(name)
+// `wasOpen` is what the person saw: the press flips it and the choice sticks either way.
+function toggleProject(name: string, wasOpen: boolean): void {
+  // The limit stops new keys only; a key already recorded can always be toggled back.
+  const known = state.expanded.has(name) || state.collapsed.has(name)
+  if (!known && state.expanded.size + state.collapsed.size >= MAX_EXPANDED) return
+  if (wasOpen) {
+    state.expanded.delete(name)
+    state.collapsed.add(name)
+  } else {
+    state.collapsed.delete(name)
+    state.expanded.add(name)
+  }
 }
 
 type Resolved = { path: string } | { refused: true } | { unset: true }
@@ -213,7 +228,8 @@ export const register: Register = (on, options) => {
       stop()
       return { text: 'FAFO pane closed.' }
     }
-    await $.ui.open({ id: PANE, title: 'FAFO' })
+    // The person typed /fafo, so the pane may take the keys: Tab walks the buttons, Enter presses.
+    await $.ui.open({ id: PANE, title: 'FAFO', focus: true })
     start($)
     return { text: 'FAFO pane opened.' }
   })
@@ -278,17 +294,32 @@ export const register: Register = (on, options) => {
         note: state.note,
         expanded: state.expanded,
         recap: recapText(),
+        collapsed: state.collapsed,
+        showAll: state.showAll,
       }, w, rows)
 
     return (
       <Box flexDirection="column">
         {lines.map((line, i) =>
-          line.press !== undefined ? (
+          line.all === true ? (
+            <Button
+              key={`show-all-${lines.slice(0, i).filter(l => l.all === true).length}`}
+              plain
+              hotkey={lines.slice(0, i).some(l => l.all === true) ? undefined : ALL_HOTKEY}
+              onPress={() => {
+                state.showAll = !state.showAll
+                $.ui.invalidate('ui.render')
+              }}
+            >
+              {line.text}
+            </Button>
+          ) : line.press !== undefined ? (
             <Button
               key={`project-${lines.slice(0, i).filter(l => l.press !== undefined).length}`}
               plain
+              autoFocus={line.focus}
               onPress={() => {
-                toggleProject(line.press ?? '')
+                toggleProject(line.press ?? '', line.open === true)
                 $.ui.invalidate('ui.render')
               }}
             >

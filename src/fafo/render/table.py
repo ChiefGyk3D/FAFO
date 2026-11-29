@@ -266,6 +266,18 @@ def _total_line(t: TotalsView, width: int) -> str:
     return line
 
 
+ALL_HINT = "rows hidden by display caps: fafo table --all shows them"
+
+
+def _capped(views: Views) -> bool:
+    """True when a display cap left rows out that `fafo table --all` would show."""
+    return bool(
+        views.sessions_hidden
+        or any(g.hidden for g in views.unattached)
+        or any(n.children_hidden or n.helpers_hidden for n in views.sessions)
+    )
+
+
 def format_table(
     views: Views, width: int = 100, *, expand: bool = False, project: str | None = None
 ) -> str:
@@ -388,6 +400,10 @@ def format_table(
         lines.append(f"QUOTA {ACCOUNT_LABEL}")
         for q in views.quota:
             lines.append(f"  {q.name}  {q.text}")
+
+    if _capped(views):
+        lines.append("")
+        lines.append(ALL_HINT)
 
     return "\n".join(clip(line, width) for line in lines) + "\n"
 

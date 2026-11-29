@@ -466,6 +466,19 @@ def _host_view(host: dict) -> HostView:
     return v
 
 
+PLACEHOLDER = "<arg>"
+
+
+def tidy_cmd(cmd: str) -> str:
+    """A masked command line without its `<arg>` placeholders: `codex <arg> <arg>` shows as
+    `codex`, `codex exec <arg>` as `codex exec`. Display only: it removes text, never adds any,
+    so a word the masker hid stays hidden. The first word (the program) is always kept."""
+    words = cmd.split(" ")
+    if len(words) < 2:
+        return cmd
+    return " ".join([words[0], *(w for w in words[1:] if w != PLACEHOLDER)])
+
+
 def _proc_node(p: Proc, all_stale: bool, snap_age: str, now: float | None = None) -> ProcNode:
     elapsed = ""
     if now is not None and p.started > 0:
@@ -474,7 +487,7 @@ def _proc_node(p: Proc, all_stale: bool, snap_age: str, now: float | None = None
     return ProcNode(
         pid=p.pid,
         agent=_s(p.agent, _CAP_SHORT),
-        cmd=_s(p.cmd, _CAP_CMD),
+        cmd=tidy_cmd(_s(p.cmd, _CAP_CMD)),
         cpu=pct_text(p.cpu),
         rss=size_text(p.rss),
         stale=all_stale,
@@ -678,12 +691,13 @@ def shown_children(node: SessionNode, expand: bool) -> list[ProcNode]:
     return [*node.children, *node.helpers] if expand else node.issue_children
 
 
-def _cap_sessions(ordered: list[SessionNode]) -> list[SessionNode]:
-    """At most MAX_SESSIONS rows; the current session and flagged sessions are kept first."""
-    if len(ordered) <= MAX_SESSIONS:
+def _cap_sessions(ordered: list[SessionNode], limit: int | None = None) -> list[SessionNode]:
+    """At most `limit` (default MAX_SESSIONS) rows; the current and flagged sessions are kept first."""
+    limit = MAX_SESSIONS if limit is None else limit
+    if len(ordered) <= limit:
         return ordered
     ranked = sorted(range(len(ordered)), key=lambda i: (not ordered[i].is_current, not ordered[i].issue, i))
-    keep = set(ranked[:MAX_SESSIONS])
+    keep = set(ranked[:limit])
     return [n for i, n in enumerate(ordered) if i in keep]
 
 
@@ -894,7 +908,13 @@ def build_views(
     stale_after_s: float = 15.0,
     dead_after_s: float = 60.0,
     helpers: HelperPolicy | None = None,
+    show_all: bool = False,
 ) -> Views:
+    """`show_all` lifts the display caps on sessions, processes and unattached rows (the snapshot
+    is already in memory); the counts of rows the snapshot itself left out are unchanged."""
+    unlimited = 1 << 30
+    max_children = unlimited if show_all else MAX_CHILDREN
+    max_group_rows = unlimited if show_all else MAX_GROUP_ROWS
     policy = helpers if helpers is not None else HelperPolicy()
     status, age = _snapshot_status(snap, now, stale_after_s, dead_after_s)
     if snap is None:
@@ -963,33 +983,33 @@ def build_views(
     _label_names([n for _, n in nodes])
 
     ordered = sorted((n for _, n in nodes), key=_sort_key)
-    shown = _cap_sessions(ordered)
+    shown = _cap_sessions(ordered, unlimited if show_all else None)
     projects = _project_groups(nodes, {n.pid for n in shown})
     for node in shown:
         procs = sorted(owned.get(node.pid, []), key=lambda p: p.pid)
         visible, folded = _split_helpers(procs, policy)
-        node.children = [_proc_node(p, all_stale, snap_age) for p in visible[:MAX_CHILDREN]]
-        node.children_hidden = max(0, len(visible) - MAX_CHILDREN)
+        node.children = [_proc_node(p, all_stale, snap_age) for p in visible[:max_children]]
+        node.children_hidden = max(0, len(visible) - max_children)
         if folded:
             top = sorted(Counter(_exe(p.cmd) for p in folded).items(), key=lambda kv: (-kv[1], kv[0]))
             node.collapsed = len(folded)
             node.collapsed_names = [f"{n} x{c}" for n, c in top[:MAX_HELPER_NAMES]]
-            node.helpers = [_proc_node(p, all_stale, snap_age) for p in folded[:MAX_CHILDREN]]
-            node.helpers_hidden = max(0, len(folded) - MAX_CHILDREN)
+            node.helpers = [_proc_node(p, all_stale, snap_age) for p in folded[:max_children]]
+            node.helpers_hidden = max(0, len(folded) - max_children)
 
     groups: dict[str, Group] = {}
     for p in sorted(orphans, key=lambda p: p.pid):
         gname = p.agent if p.agent in ("codex", "gemini") else "other"
         g = groups.setdefault(gname, Group(gname))
-        if len(g.procs) < MAX_GROUP_ROWS:
+        if len(g.procs) < max_group_rows:
             g.procs.append(_proc_node(p, all_stale, snap_age, now))
         else:
             g.hidden += 1
     unattached = [groups[n] for n in _GROUP_ORDER if n in groups]
     if cloud:
         cloud.sort(key=lambda n: (n.project.lower(), n.name.lower()))
-        hidden = max(0, len(cloud) - MAX_GROUP_ROWS)
-        unattached.append(Group(CLOUD_GROUP, sessions=cloud[:MAX_GROUP_ROWS], hidden=hidden))
+        hidden = max(0, len(cloud) - max_group_rows)
+        unattached.append(Group(CLOUD_GROUP, sessions=cloud[:max_group_rows], hidden=hidden))
 
     names = {s.pid: n.name or n.project or f"pid {s.pid}" for s, n in nodes}
     shown_llms = snap.llms[:MAX_LLM_SERVERS]
