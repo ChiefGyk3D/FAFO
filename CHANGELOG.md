@@ -24,6 +24,11 @@ release may change behavior, and the notes say so.
 
 ### Changed
 
+- README: the Codex SessionStart hook registration format is now cited to the official Codex hooks
+  page (`https://developers.openai.com/codex/hooks`, read 2026-11-28) instead of inferred. The example
+  uses one matcher group per value (`startup`, `resume`). The caveats that remain unverified are
+  stated: whether `command` runs as a shell string, the hook's environment and parent process, and
+  an open upstream report that a trusted SessionStart hook may not run in the desktop app.
 - `--session auto` falls back to the newest Claude session in the snapshot when no process
   ancestor matches. Display only: it marks that session as yours and triggers nothing.
 - `fafo line` counts Codex workers by their activity field (`active` or `idle`, from
