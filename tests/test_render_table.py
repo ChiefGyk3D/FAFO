@@ -352,3 +352,14 @@ def test_runner_job_dirs_and_image_shown_only_when_present():
     plain = format_table(views(golden_snapshot()), 80)
     assert "job dir" not in plain and "image" not in plain
     assert not [ln for ln in plain.splitlines() if ln.startswith(("  r1:", "  r2:"))]
+
+
+def test_unreadable_image_is_never_shown_as_a_fact():
+    # "unknown" is the sentinel for an unreadable image: it must not render as a fact
+    snap = golden_snapshot()
+    snap.runners[0].jobs, snap.runners[0].image = None, "unknown"
+    snap.runners[1].jobs, snap.runners[1].image = 2, "unknown"
+    out = format_table(views(snap), 80)
+    assert "image unknown" not in out and "image" not in out
+    lines = [ln for ln in out.splitlines() if ln.startswith(("  r1:", "  r2:"))]
+    assert lines == ["  r2: 2 job dirs"]

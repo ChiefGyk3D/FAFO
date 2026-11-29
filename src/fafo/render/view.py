@@ -665,7 +665,7 @@ def runner_facts(r) -> str:
     parts = []
     if r.jobs is not None:
         parts.append(f"{r.jobs} job dir{'' if r.jobs == 1 else 's'}")
-    if r.image:
+    if r.image in ("present", "missing"):  # "unknown" (unreadable) is never a fact
         parts.append(f"image {r.image}")
     return ", ".join(parts)
 
