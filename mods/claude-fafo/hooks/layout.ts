@@ -3,8 +3,21 @@
 import { findOwn } from './views'
 import type { Child, Group, Project, QuotaRow, QuotaLevel, Sess, Views } from './views'
 
-// `press` marks a project header: the pane draws it as a Button that toggles that project.
-export type Line = { text: string; color?: string; dim?: boolean; bold?: boolean; press?: string }
+// `press` marks a project header: the pane draws it as a Button that toggles that project (`open`
+// is its state, `focus` asks for the keyboard ring to start there). `all` marks the Button that
+// reveals the rows the pane left out, or folds them back (hotkey a).
+export type Line = {
+  text: string
+  color?: string
+  dim?: boolean
+  bold?: boolean
+  press?: string
+  open?: boolean
+  focus?: true
+  all?: true
+}
+
+export const ALL_HOTKEY = 'a'
 
 export type Shown = {
   views: Views | null
@@ -13,8 +26,12 @@ export type Shown = {
   goodAtMs: number | null
   // One short sanitized sentence about the last refresh, or null when it went well.
   note: string | null
-  // Project names the person expanded (pane state); collapsed by default.
+  // Project keys the person opened or closed (pane state). They win over the default, which is
+  // that only the project of the current session is open (see defaultProject).
   expanded?: ReadonlySet<string>
+  collapsed?: ReadonlySet<string>
+  // The person asked for every row: no row budget, the pane scrolls.
+  showAll?: boolean
 }
 
 const ELLIPSIS = '…'
@@ -170,9 +187,17 @@ function sessCell(s: Sess, mark: string): Record<string, string> {
   }
 }
 
+// A masked command line without its `<arg>` placeholders: `codex <arg> <arg>` reads `codex`. Only
+// removes text (a word the collector hid stays hidden); the program word is always kept.
+export function tidyCmd(cmd: string): string {
+  const words = cmd.split(' ')
+  const first = words[0] ?? ''
+  return [first, ...words.slice(1).filter(w => w !== '<arg>')].join(' ')
+}
+
 function procCell(c: Child): Record<string, string> {
   return {
-    cmd: c.cmd || c.agent,
+    cmd: tidyCmd(c.cmd) || c.agent,
     pid: c.pid === null ? '' : String(c.pid),
     cpu: c.cpu,
     rss: c.rss,
@@ -217,6 +242,23 @@ function issueLine(c: Child, w: number): Line {
   return { text: fit(text, w), color: 'error', dim: c.stale }
 }
 
+// The key of the project that starts open: the one holding the own session (found by the session
+// id, then its pid in a project's list). Without a match (the id is not in `sessions`, or the file
+// has no project lists) the project with the most busy sessions, the first one on a tie.
+export function defaultProject(views: Views, ownId: string | null): string | null {
+  const projects = views.projects
+  if (projects === null || projects.length === 0) return null
+  const keyOf = (p: Project) => p.key || p.name
+  const own = ownId ? views.sessions.find(s => s.sessionId === ownId) : undefined
+  if (own && own.pid !== null) {
+    const home = projects.find(p => p.pids.includes(own.pid as number))
+    if (home) return keyOf(home)
+  }
+  let best = projects[0]
+  for (const p of projects) if (best && p.busy > best.busy) best = p
+  return best ? keyOf(best) : null
+}
+
 type Entry = { lines: Line[]; keep: boolean; isSession: boolean; own: boolean; project: number }
 
 // Sessions grouped by project: a header (a Button), one line per session, and child lines only
@@ -224,7 +266,7 @@ type Entry = { lines: Line[]; keep: boolean; isSession: boolean; own: boolean; p
 // do not fit `room`, plain session lines are dropped from the end first; project headers, the
 // own session and flagged sessions are kept, and a `+N more sessions` line says how many.
 function projectBody(views: Views, projects: Project[], ownId: string | null, w: number,
-  expanded: ReadonlySet<string>, room: number, tail: number): Line[] {
+  isOpen: (key: string) => boolean, focusKey: string | null, room: number, tail: number): Line[] {
   const byPid = new Map<number, Sess>()
   for (const s of views.sessions) if (s.pid !== null) byPid.set(s.pid, s)
   const listed = projects.flatMap(p => p.pids.map(pid => byPid.get(pid)).filter((s): s is Sess => !!s))
@@ -237,11 +279,18 @@ function projectBody(views: Views, projects: Project[], ownId: string | null, w:
   const entries: Entry[] = []
   for (const [pi, p] of projects.entries()) {
     const members = p.pids.map(pid => byPid.get(pid)).filter((s): s is Sess => !!s)
-    const open = expanded.has(p.key || p.name)
+    const open = isOpen(p.key || p.name)
     const glyph = open ? '▾' : '▸'
     const head = `${glyph} ${p.name}  ${p.summary}${p.issue ? '  !' : ''}`
     entries.push({
-      lines: [{ text: fit(head, w), bold: true, color: p.issue ? 'error' : undefined, press: p.key || p.name }],
+      lines: [{
+        text: fit(head, w),
+        bold: true,
+        color: p.issue ? 'error' : undefined,
+        press: p.key || p.name,
+        open,
+        ...((p.key || p.name) === focusKey ? { focus: true as const } : {}),
+      }],
       keep: true,
       isSession: false,
       own: false,
@@ -307,8 +356,12 @@ function projectBody(views: Views, projects: Project[], ownId: string | null, w:
     return true
   })
   const out = entries.flatMap(e => e.lines)
-  const more = dropped + views.sessionsHidden
-  if (more > 0) out.push({ text: fit(`  +${more} more sessions`, w), dim: true })
+  // Rows the pane dropped can be revealed (the all Button); sessions the collector left out of the
+  // file cannot, so they stay a plain dim line.
+  if (dropped > 0) out.push({ text: fit(`  +${dropped} more sessions`, w), all: true })
+  if (views.sessionsHidden > 0) {
+    out.push({ text: fit(`  +${views.sessionsHidden} more sessions not in the file`, w), dim: true })
+  }
   return out
 }
 
@@ -334,12 +387,13 @@ function groupLines(groups: Group[], w: number): Line[] {
 }
 
 function bodyLines(views: Views, ownId: string | null, w: number,
-  expanded: ReadonlySet<string> = new Set(), room = Number.MAX_SAFE_INTEGER): Line[] {
+  isOpen: (key: string) => boolean = () => false, focusKey: string | null = null,
+  room = Number.MAX_SAFE_INTEGER): Line[] {
   const groups: Group[] = views.unattached.filter(g => g.procs.length + g.sessions.length > 0)
   if (views.projects !== null && views.projects.length > 0) {
     const tail = groups.reduce((n, g) => n + 1 + g.sessions.length + g.procs.length + (g.hidden > 0 ? 1 : 0), 0)
     const head: Line[] = [{ text: fit('SESSIONS', w), bold: true }]
-    return [...head, ...projectBody(views, views.projects, ownId, w, expanded, room - 1, tail),
+    return [...head, ...projectBody(views, views.projects, ownId, w, isOpen, focusKey, room - 1, tail),
       ...groupLines(groups, w)]
   }
   const all: Sess[] = [...views.sessions]
@@ -424,8 +478,9 @@ function ageText(s: number): string {
   return `${Math.max(0, Math.round(s))}s`
 }
 
-export function buildLines(shown: Shown, w: number, rowsMax: number): Line[] {
+export function buildLines(shown: Shown, w: number, budget: number): Line[] {
   const { views, ownId } = shown
+  const rowsMax = shown.showAll === true ? Number.MAX_SAFE_INTEGER : budget
   const head: Line[] = []
 
   const found = views ? findOwn(views, ownId) : null
@@ -472,7 +527,10 @@ export function buildLines(shown: Shown, w: number, rowsMax: number): Line[] {
 
   const stale = collectorDown
   const room = rowsMax - head.length
-  const body = bodyLines(views, ownId, w, shown.expanded ?? new Set<string>(), room).map(l =>
+  const home = views.projects === null ? null : defaultProject(views, ownId)
+  const isOpen = (key: string) =>
+    shown.collapsed?.has(key) === true ? false : shown.expanded?.has(key) === true || key === home
+  const body = bodyLines(views, ownId, w, isOpen, home, room).map(l =>
     stale ? { ...l, dim: true } : l,
   )
   let lines: Line[]
@@ -487,7 +545,9 @@ export function buildLines(shown: Shown, w: number, rowsMax: number): Line[] {
   } else {
     const keep = Math.max(0, room - 1)
     const hidden = body.length - keep
-    lines = [...head, ...body.slice(0, keep), { text: fit(`+${hidden} more`, w), dim: true }]
+    lines = [...head, ...body.slice(0, keep), { text: fit(`+${hidden} more`, w), all: true }]
   }
-  return lines.slice(0, Math.max(1, rowsMax))
+  lines = lines.slice(0, Math.max(1, rowsMax))
+  if (shown.showAll === true) lines.push({ text: fit('show fewer rows', w), all: true })
+  return lines
 }
