@@ -145,7 +145,7 @@ def test_table_prints_summary_row():
     out = format_table(build_views(mixed_21(), NOW), 120, expand=True)
     assert "+16 helpers (sleep x6, bash x4, cat x3)" in out
     collapsed = format_table(build_views(mixed_21(), NOW), 120)
-    assert "+16 helpers (" not in collapsed and "16 helpers" in collapsed  # a count on the line
+    assert "+16 helpers (" not in collapsed and "  21 helpers" in collapsed  # 16 folded plus 5 listed, all hidden
     assert "sleep 1" not in out
     assert "pytest -q" in out
 
