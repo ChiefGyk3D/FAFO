@@ -7,6 +7,12 @@ release may change behavior, and the notes say so.
 
 ## [Unreleased]
 
+### Fixed
+
+- `codex_quota` tries the 8 newest rollout files, newest first, until one has a rate-limit record,
+  so a short run that wrote no record no longer hides the quota row. The walk, file checks and
+  read caps are unchanged.
+
 ### Added
 
 - A short hint line when a source is down, for example `down: ollama, last ok 3m`, in `fafo table`,
