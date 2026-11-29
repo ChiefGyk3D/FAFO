@@ -123,3 +123,87 @@ def test_sanitize_truncates():
 def test_sanitize_huge_hostile_input():
     s = (ESC + "]") * 200_000 + (ESC + "[") * 200_000
     assert sanitize_text(s) == ""
+
+
+def test_sanitize_text_scans_only_a_bounded_multiple_of_max_len(monkeypatch):
+    import fafo.redact as r
+
+    seen = []
+    real = r._strip
+    monkeypatch.setattr(r, "_strip", lambda s: (seen.append(len(s)), real(s))[1])
+    out = sanitize_text("a" * 5_000_000, 20)
+    assert out == "a" * 20
+    assert seen and max(seen) <= r.SANITIZE_SCAN_FACTOR * 20 + r.SANITIZE_SCAN_SLACK
+
+
+def test_sanitize_text_scan_constants_are_the_documented_contract():
+    import fafo.redact as r
+
+    assert (r.SANITIZE_SCAN_FACTOR, r.SANITIZE_SCAN_SLACK) == (8, 256)
+
+
+def test_sanitize_text_fills_max_len_only_while_the_scanned_prefix_has_visible_text():
+    import fafo.redact as r
+
+    max_len = 200
+    bound = r.SANITIZE_SCAN_FACTOR * max_len + r.SANITIZE_SCAN_SLACK
+    # documented: the output may be shorter than max_len when the scanned prefix is mostly
+    # controls. Visible text that starts inside the bound is kept up to the bound.
+    assert sanitize_text("\0" * (bound - 10) + "A" * 200, max_len) == "A" * 10
+    assert sanitize_text("\0" * bound + "A" * 200, max_len) == ""
+    assert sanitize_text("\0" * (bound - 300) + "A" * 400, max_len) == "A" * 200
+
+
+def _bound_cases(max_len):
+    import fafo.redact as r
+
+    esc = chr(27)
+    seqs = (
+        esc + "]0;title" + chr(7),
+        esc + "]0;title" + esc + "\\",
+        esc + "[31;1m",
+        esc + "Pdata" + esc + "\\",
+        esc + "X" + "note" + chr(7),
+        esc + "c",
+    )
+    bound = r.SANITIZE_SCAN_FACTOR * max_len + r.SANITIZE_SCAN_SLACK
+    for seq in seqs:
+        # shift 0: the last character of the sequence is the last scanned one. A larger shift
+        # moves the sequence right, so it is cut; shift len(seq): it starts at the bound.
+        for shift in range(-3, len(seq) + 2):
+            start = bound - len(seq) + shift  # index where the sequence starts
+            text = "AB" + chr(0) * (start - 2) + seq + "Z" * 50
+            visible_after = max(0, bound - (start + len(seq))) if shift <= 0 else 0
+            yield seq, shift, text, "AB" + "Z" * min(visible_after, 50)
+
+
+def test_sanitize_text_bound_cuts_an_escape_sequence_whole_at_the_real_bound():
+    esc = chr(27)
+    seen = 0
+    for seq, shift, text, expected in _bound_cases(20):
+        out = sanitize_text(text, 20)
+        assert out == expected, (seq, shift, out)
+        assert esc not in out
+        seen += 1
+    assert seen > 30
+
+
+def test_sanitize_text_bound_case_with_the_opener_as_the_last_scanned_character():
+    import fafo.redact as r
+
+    max_len = 20
+    bound = r.SANITIZE_SCAN_FACTOR * max_len + r.SANITIZE_SCAN_SLACK
+    esc = chr(27)
+    text = "AB" + chr(0) * (bound - 3) + esc + "]0;title" + chr(7) + "ZZZZ"
+    assert text[bound - 1] == esc
+    assert sanitize_text(text, max_len) == "AB"
+
+
+def test_sanitize_text_large_hostile_input_is_cheap():
+    import time
+
+    esc = chr(27)
+    t = time.perf_counter()
+    assert sanitize_text(esc * 3_000_000, 50) == ""
+    assert sanitize_text(esc + "]0;" + "t" * 3_000_000, 50) == ""
+    assert time.perf_counter() - t < 2.0
