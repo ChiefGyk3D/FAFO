@@ -364,5 +364,5 @@ def test_totals_key_is_additive_and_absent_without_collector():
     s = Snapshot(version=SNAPSHOT_VERSION, taken=NOW, host={}, sessions=[sess(10, "s-1")],
                  procs=[proc(11, 10), proc(12, 10)])
     with_snap = views_to_dict(build_views(s, NOW), snapshot=s, generated=NOW)
-    assert with_snap["totals"]["claude_procs"] == 2
+    assert with_snap["totals"]["claude_procs"] == 3  # the session's own process plus its 2 helpers (FAFO#147)
     assert "totals" not in views_to_dict(build_views(None, NOW), generated=NOW)

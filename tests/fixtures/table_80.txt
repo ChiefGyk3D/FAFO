@@ -1,5 +1,5 @@
 FAFO  view 2s  [machine]  load 4.1  cpu 20%  mem 61%  gpu 78%
-TOTAL  claude 3 procs 3% cpu  codex 0 active 0 idle  ollama 1 loaded 1 in-flight
+TOTAL  claude 6 procs 12% cpu  codex 0 active 0 idle
 sources: claude ok 2s  runners stale 6s
 you are here: src-2 | beta-service | input needed | pid 200 | waiting
 
