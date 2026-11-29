@@ -24,6 +24,7 @@ release may change behavior, and the notes say so.
 
 ### Changed
 
+- Masker: wider invisible-character set, bounded sanitize_text input, narrower dash rule, exact cap handling.
 - README: the Codex SessionStart hook registration format is now cited to the official Codex hooks
   page (`https://developers.openai.com/codex/hooks`, read 2026-11-28) instead of inferred. The example
   uses one matcher group per value (`startup`, `resume`). The caveats that remain unverified are
