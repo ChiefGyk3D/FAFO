@@ -38,7 +38,8 @@ Bounds (what each one limits, exactly):
   (owner, group, passwd and ACL reads) and nothing else: a single call cannot be interrupted, so
   time spent inside it is seen only when it returns.
 
-`cache` is a plain dict the caller creates for one collect pass. It holds refusals only (by gid).
+`cache` is a plain dict the caller creates for one collect pass. It holds only refusals that come from the group itself (by gid), never a fact about one
+file.
 No positive decision is kept: the group records, the passwd entries and the ACL are read again on
 every open, because membership and ACLs can change.
 """
@@ -109,9 +110,8 @@ def _only_me(members, login: str) -> bool:
     return all(m == login for m in members)
 
 
-def _prove(gid: int, euid: int, fd, db, call) -> bool:
-    if fd is None or not call(db.acl_checkable):
-        return False
+def _gid_clear(gid: int, euid: int, db, call) -> bool:
+    """The facts about the group itself (not about one file): safe to remember for the pass."""
     if gid != call(db.egid) or call(db.primary_gid) != gid:
         return False
     login = call(db.login_name)
@@ -127,16 +127,15 @@ def _prove(gid: int, euid: int, fd, db, call) -> bool:
     entries = call(db.all_passwd)
     if len(entries) > MAX_DB_RECORDS:
         return False
-    if any(pw_gid == gid and uid != euid for uid, pw_gid in entries):
-        return False
-    if call(db.has_extended_acl, fd):
-        return False
-    call(lambda: None)  # the clock, once more before accepting
-    return True
+    return not any(pw_gid == gid and uid != euid for uid, pw_gid in entries)
 
 
 def private_group_ok(st, db=None, cache: dict | None = None, clock=time.monotonic, fd=None) -> bool:
-    """True when the descriptor's group passes every check listed in the module docstring."""
+    """True when the descriptor's group passes every check listed in the module docstring.
+
+    Only a refusal that comes from the group itself is remembered for the pass. Facts about this
+    one file (its owner and mode, its ACL, a missing descriptor, a clock overrun while reading
+    them) are judged again for every file."""
     if cache is None:
         cache = {}
     try:
@@ -155,17 +154,23 @@ def private_group_ok(st, db=None, cache: dict | None = None, clock=time.monotoni
         euid = call(db.euid)
         if type(gid) is not int or type(st.st_uid) is not int or st.st_uid != euid:
             return False
+        if fd is None or not call(db.acl_checkable):
+            return False
         if cache.get(("deny", gid)):
             return False
-        ok = _prove(gid, euid, fd, db, call)
-    except (_Refuse, OSError, KeyError, ValueError, TypeError, AttributeError):  # fail closed
-        ok = False
-    if not ok:
         try:
-            cache[("deny", st.st_gid)] = True
-        except TypeError:
-            pass
-    return ok
+            clear = _gid_clear(gid, euid, db, call)
+        except (_Refuse, OSError, KeyError, ValueError, TypeError, AttributeError):
+            clear = False  # a failed group lookup or an overrun over the group databases
+        if not clear:
+            cache[("deny", gid)] = True
+            return False
+        if call(db.has_extended_acl, fd):
+            return False
+        call(lambda: None)  # the clock, once more before accepting
+        return True
+    except (_Refuse, OSError, KeyError, ValueError, TypeError, AttributeError):  # fail closed
+        return False
 
 
 def write_mode_reason(st, strict=False, db=None, cache=None, clock=time.monotonic, fd=None) -> str | None:

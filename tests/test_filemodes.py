@@ -412,6 +412,38 @@ def test_real_adapter_off_linux_or_without_getxattr_is_not_checkable(monkeypatch
     assert private_group_ok(st(0o664), db, fd=3) is False
 
 
+def test_file_specific_refusals_are_not_remembered_for_the_pass():
+    """The first file has an extended ACL; a later file of the same group has none."""
+    db, cache = FakeDb(), {}
+    db.acl = True
+    assert ok(db, cache) is False
+    db.acl = False
+    assert ok(db, cache) is True
+    # a clock overrun while probing one file does not refuse the next file either
+    t = [0.0]
+    slow = FakeDb()
+    slow.has_extended_acl = lambda fd: t.__setitem__(0, 10.0) or False
+    assert ok(slow, cache, clock=lambda: t[0]) is False
+    t[0] = 0.0
+    assert ok(FakeDb(), cache, clock=lambda: t[0]) is True
+    # the owner and the mode of one file are not remembered
+    assert private_group_ok(st(0o664, uid=EUID + 1), FakeDb(), cache, fd=3) is False
+    assert private_group_ok(st(0o666), FakeDb(), cache, fd=3) is False
+    assert ok(FakeDb(), cache) is True
+    assert private_group_ok(st(0o664), FakeDb(), cache) is False  # no descriptor
+    assert ok(FakeDb(), cache) is True
+
+
+def test_group_level_refusal_applies_to_every_later_file_in_the_pass():
+    db, cache = FakeDb(), {}
+    db.direct = (ME, ["other"])
+    assert ok(db, cache) is False
+    db.direct = (ME, [])
+    assert ok(db, cache) is False  # same gid, same pass: not looked at again
+    assert db.group_calls == 1
+    assert ok(db, {}) is True  # a new pass looks again
+
+
 def test_a_refusal_is_remembered_for_the_pass():
     db, cache = FakeDb(), {}
     db.direct = (ME, ["other"])
