@@ -595,6 +595,39 @@ def _quota_windows(val: object, now: float) -> list[QuotaWindowView]:
     return out
 
 
+_FLAT_LABELS = {"wk": "weekly"}
+
+
+def _is_flat_quota(val: object) -> bool:
+    """The flat Codex shape carries bookkeeping keys; a plain {"5h": 41} dict does not."""
+    return isinstance(val, dict) and any(
+        str(k) in _FLAT_META or str(k).endswith("_resets_in_s") for k in val
+    )
+
+
+def _flat_text(val: dict, now: float) -> str:
+    """The flat shape in the nested rows' words: "5h 7% resets 2h10m  weekly 42% resets 5d"."""
+    flat_stale = _flat_stale(val)
+    parts: list[str] = []
+    for k in sorted(val, key=str)[:8]:
+        w = val[k]
+        if (
+            _num(w) is None
+            or isinstance(w, bool)
+            or str(k) in _FLAT_META
+            or str(k).endswith("_resets_in_s")
+        ):
+            continue
+        win = {
+            "used_pct": w,
+            "resets_in_s": val.get(f"{k}_resets_in_s"),
+            "as_of": val.get("as_of"),
+            "stale": flat_stale,
+        }
+        parts.append(f"{_FLAT_LABELS.get(str(k), _s(k, 16))} {_window_text(win, now)}")
+    return "  ".join(parts)
+
+
 def _quota_lines(quota: dict, now: float = 0.0) -> list[QuotaLine]:
     def fmt(v: object) -> str:
         n = _num(v)
@@ -607,7 +640,9 @@ def _quota_lines(quota: dict, now: float = 0.0) -> list[QuotaLine]:
     out: list[QuotaLine] = []
     for key in sorted(quota, key=str)[:MAX_QUOTA]:
         val = quota[key]
-        if isinstance(val, dict):
+        if _is_flat_quota(val):
+            text = _flat_text(val, now) or "no data"  # never the raw bookkeeping keys
+        elif isinstance(val, dict):
             parts = [f"{_s(k, 16)} {fmt(val[k])}" for k in sorted(val, key=str)[:8]]
             text = "  ".join(parts)
         else:
