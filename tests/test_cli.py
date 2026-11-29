@@ -561,3 +561,8 @@ def test_doctor_summary_ledger_with_only_invalid_lines_stays_no_rows(tmp_path, c
 
     res = SourceResult(ledger=LedgerSummary(invalid=3))
     assert _doctor_line(tmp_path, capsys, "codex", res) == "codex ok no rows"
+
+
+def test_doctor_summary_counts_a_scalar_quota_entry(tmp_path, capsys):
+    res = SourceResult(quota={"codex": 42.0})
+    assert _doctor_line(tmp_path, capsys, "codex", res) == "codex ok quota=1 providers 0 windows"

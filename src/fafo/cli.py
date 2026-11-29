@@ -133,15 +133,15 @@ def _quota_jobs_ledger_parts(res: SourceResult) -> list[str]:
     """Counts only (never titles or values) for the quota, jobs and ledger rows of a result."""
     parts: list[str] = []
     quota = res.quota if isinstance(res.quota, dict) else {}
-    providers = [w for w in quota.values() if isinstance(w, dict)]
-    if providers:
+    if quota:
         wins = sum(
             1
-            for w in providers
+            for w in quota.values()
+            if isinstance(w, dict)
             for k in w
             if isinstance(k, str) and k not in _QUOTA_META_KEYS and not k.endswith("_resets_in_s")
         )
-        parts.append(f"quota={len(providers)} providers {wins} windows")
+        parts.append(f"quota={len(quota)} providers {wins} windows")
     jobs = res.jobs
     if jobs is not None and any((jobs.running, jobs.done, jobs.failed, jobs.invalid, jobs.unread)):
         counts = (
