@@ -103,6 +103,20 @@ length capped. Rows are shape checked, malformed rows are skipped, rows are capp
 sessions, 256 children each). Strings are drawn as plain text only. Dark theme only: no
 fills, only theme text colors and dimming.
 
+## Refresh the installed copy
+
+The pipx install updates the collector only. To refresh the pane copy under `~/.claude/skills/fafo-pane`
+after an upgrade, run from a checkout of this repository:
+
+```
+bash scripts/install_pane.sh
+```
+
+It copies the mod (no symlinks, no `*.test.ts` or `*.test.tsx`), stages it, runs `claude plugin validate`
+on the staged copy, then moves the old copy to `~/.local/state/fafo/pane-backups/` and puts the new one in
+place. A failed validation keeps the old copy. It never touches `settings.json`. Options: `--skills-dir DIR`
+and `--backup-dir DIR`; `CLAUDE_BIN` names the `claude` command.
+
 ## Tests
 
 ```
