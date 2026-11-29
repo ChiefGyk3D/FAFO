@@ -207,7 +207,7 @@ enabled = true
 ## Codex plugin jobs: running jobs and jobs finished recently. Off until this table exists.
 ## jobs_dir is required: the folder that holds the plugin's <id>/jobs/*.json folders, or the
 ## job files themselves. It must be a real directory (a symlink is refused). Files must be
-## regular, owned by you, not group or world writable, at most 64 KB; anything else is counted
+## regular, owned by you, not world writable, at most 64 KB; anything else is counted
 ## as unreadable and never shown.
 # [sources.codex_jobs]
 # enabled = true
@@ -218,18 +218,24 @@ enabled = true
 ## Job titles can hold prompt text, so they are hidden by default (counts and state only).
 ## true shows them, credential-masked and cut to 60 characters. Titles are never logged.
 # show_titles = false
+## true refuses any group-writable job file. Default false accepts group write only on a private
+## group (no other member, no other account with it as primary group) and no extended ACL (Linux).
+# strict_file_modes = false
 #@ END example
 
 #@ BEGIN example
 ## A JSONL call ledger: entries today, the age of the newest entry, and calls in flight. Off until
 ## this table exists. ledger_path is required and has no default. It must be a regular file you
-## own, not group or world writable, and it is never created. A symlink is refused. A missing file
+## own, not world writable, and it is never created. A symlink is refused. A missing file
 ## reads as nothing recorded. Only the keys type, call_id, ts and job are read from each row.
 ## Counts and ages are shown; job labels are cut to 40 characters and credential-masked.
 # [sources.ledger]
 # enabled = true
 # interval_s = 5
 # ledger_path = "~/calls/ledger.jsonl"
+## true refuses a group-writable ledger. Default false accepts group write only on a private group
+## (no other member, no other account with it as primary group) and no extended ACL (Linux).
+# strict_file_modes = false
 #@ END example
 
 #@ BEGIN example

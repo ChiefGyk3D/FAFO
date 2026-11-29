@@ -161,7 +161,7 @@ def test_symlink_is_refused(tmp_path):
     ("extra_bit", "accepted"),
     [(0, True), (stat.S_IWGRP, False), (stat.S_IWOTH, False)],
 )
-def test_group_or_other_write_bits_refused(tmp_path, monkeypatch, extra_bit, accepted):
+def test_group_or_other_write_bits_refused(tmp_path, monkeypatch, extra_bit, accepted, shared_group):
     p = write(tmp_path / "l.jsonl", [row("call_start", "c1", TODAY_A)])
     fake_stat(monkeypatch, mode=stat.S_IFREG | stat.S_IRUSR | stat.S_IWUSR | extra_bit)
     res = collect(p)
