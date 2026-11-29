@@ -19,6 +19,9 @@ export type Line = {
 
 export const ALL_HOTKEY = 'a'
 
+// The pane scrolls with the engine's keys; the project headers are Buttons on the focus ring.
+export const KEY_HINT = 'Tab: next project | Enter: open or fold | arrows, PgUp/PgDn: scroll'
+
 export type Shown = {
   views: Views | null
   ownId: string | null
@@ -199,13 +202,25 @@ export function tidyCmd(cmd: string): string {
   return [first, ...words.slice(1).filter(w => w !== '<arg>')].join(' ')
 }
 
+// What kind of process a row is, in a word. The collector labels only claude, codex and gemini;
+// everything else arrives as `other`, which says nothing, so the label comes from the program.
+const SHELLS = new Set(['sh', 'bash', 'zsh', 'fish', 'dash', 'ash', 'ksh'])
+export function kindLabel(c: Child): string {
+  if (c.agent === 'codex' || c.agent === 'gemini') return c.agent
+  const exe = exeName(c.cmd).toLowerCase()
+  if (exe === 'node' || exe === 'nodejs' || exe === 'bun' || exe === 'deno') return 'node'
+  if (/^python[0-9.]*$/.test(exe)) return 'python'
+  if (SHELLS.has(exe)) return 'shell'
+  return 'helper'
+}
+
 function procCell(c: Child): Record<string, string> {
   return {
     cmd: tidyCmd(c.cmd) || c.agent,
     pid: c.pid === null ? '' : String(c.pid),
     cpu: c.cpu,
     rss: c.rss,
-    agent: c.agent,
+    agent: kindLabel(c),
     age: c.stale ? `[${c.age || 'stale'}]` : '',
   }
 }
@@ -400,8 +415,11 @@ function bodyLines(views: Views, ownId: string | null, w: number,
   const groups: Group[] = views.unattached.filter(g => g.procs.length + g.sessions.length > 0)
   if (views.projects !== null && views.projects.length > 0) {
     const tail = groups.reduce((n, g) => n + 1 + g.sessions.length + g.procs.length + (g.hidden > 0 ? 1 : 0), 0)
-    const head: Line[] = [{ text: fit('SESSIONS', w), bold: true }]
-    return [...head, ...projectBody(views, views.projects, ownId, w, isOpen, focusKey, room - 1, tail),
+    const head: Line[] = [
+      { text: fit('SESSIONS', w), bold: true },
+      { text: fit(KEY_HINT, w), dim: true },
+    ]
+    return [...head, ...projectBody(views, views.projects, ownId, w, isOpen, focusKey, room - head.length, tail),
       ...groupLines(groups, w)]
   }
   const all: Sess[] = [...views.sessions]
