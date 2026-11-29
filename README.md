@@ -31,8 +31,7 @@ Session). The same snapshot, with a cursor, folding and a filter.
 
 ![fafo line: cl 2/6 cx 1/1 ol 1/1 rn 1/2](docs/images/line.png)
 
-Claude pane: screenshots of the pane will be added after the pane changes listed under "Coming
-next" (#184) are merged.
+Claude pane: screenshots of the pane will be added later.
 
 ## Quickstart
 
@@ -320,6 +319,7 @@ the read fails.
 The first row is a bold `THIS CHAT: <project>` and the project header that holds this chat carries a `★`, so several
 open tabs can be told apart. The head order is identity, recap, context, then the AI quota rows (moved up from the
 bottom; none dropped or repeated), then the rest. Groups of processes that no chat owns are headed `UNATTACHED`.
+Each project that is open in the pane shows its labeled `MAIN`, `OTHER AI` and `CI` blocks, as the table does.
 
 ### Configuration
 
@@ -504,13 +504,6 @@ The text views are drawn as SVG, the TUI uses Textual's own SVG export, and `--p
 SVG with headless Chromium when it is installed (otherwise only the SVG files are written).
 `tests/test_screenshots_denylist.py` checks the images and the fixture for home paths, private
 addresses, host suffixes, e-mail addresses and token shapes.
-
-### Coming next
-
-One pane change is still in an open pull request and is not part of the current release: `MAIN`, `OTHER AI` and
-`CI` blocks (#184). The pane refresh script (`scripts/install_pane.sh`), scrolling with a key hint, readable
-process kind labels, the model-written recap and the identity row, star marker, quota rows under the context row and
-`UNATTACHED` heading are described under "Claude pane" and "Refresh the installed copy".
 
 Status: early development. See `docs/superpowers/specs/` for the design and
 `docs/superpowers/plans/` for the implementation plan.
