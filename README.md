@@ -10,31 +10,67 @@ blanks the rest, and writes a single timestamped snapshot. Renderers (a table or
 Textual TUI and a Claude Code pane) only read that snapshot. It never kills, dispatches or merges
 anything.
 
+## What it looks like
+
+All screenshots use synthetic data (invented projects, hosts and runners), dark theme only.
+`scripts/make_screenshots.py` regenerates them; see "Regenerate the screenshots" below. Each
+image is a PNG made from the SVG of the same name in `docs/images/`.
+
+`fafo table`: the plain-text view, printed once. Sessions are grouped by project, and a flagged
+process (here a runaway helper) is listed under its session.
+
+![fafo table: header, sources, sessions grouped by project, unattached processes, local LLM, runners and quota](docs/images/table.png)
+
+`fafo tui`: the full-screen view with six pages (Sessions, Processes, Local LLM, Runners, Quota,
+Session). The same snapshot, with a cursor, folding and a filter.
+
+![fafo tui: the Sessions page with three projects and one flagged session](docs/images/tui.png)
+
+`fafo line`: one short line for a status bar or shell prompt (`cl` Claude sessions busy of total,
+`cx` Codex, `ol` Ollama, `rn` runners).
+
+![fafo line: cl 2/6 cx 1/1 ol 1/1 rn 1/2](docs/images/line.png)
+
+Claude pane: screenshots of the pane will be added after the pane changes listed under "Coming
+next" (#184) are merged.
+
 ## Quickstart
 
-Install from a clone of the repository (Python 3.11 or newer). The preferred way is pipx,
-which puts the `fafo` command in `~/.local/bin` (run `pipx ensurepath` once if that directory
-is not on your PATH):
+This works on a clean machine with Python 3.11 or newer, `git` and `pipx`. The preferred install
+is pipx, which puts the `fafo` command in `~/.local/bin` (run `pipx ensurepath` once if that
+directory is not on your PATH):
 
 ```
-git clone <this repository> && cd FAFO
+git clone https://github.com/ChiefGyk3D/FAFO.git
+cd FAFO
 pipx install .
 fafo doctor     # run every enabled source once and report ok, absent, down or stale
 ```
 
-The commands below are written for the pipx install. To use a virtual environment instead,
-see "Alternative: virtual environment" further down.
+`fafo doctor` needs no config file and no collector. A source that has nothing to read on your
+machine (for example Codex when it is not installed) shows `absent`, which is not an error.
+
+Then start the collector in one terminal and look at it from another:
 
 ```
 fafo run        # the collector: polls the sources and writes the snapshot until Ctrl-C
 fafo table      # print the table once (plain text, no color, fits the terminal)
-fafo sessions   # one line per Claude session: name, session id, project
-fafo tui        # full-screen view (needs Textual, which is a dependency)
-fafo json       # the snapshot as JSON, for scripts
-fafo line       # one short line for a status bar or shell prompt (empty when idle)
 ```
 
-The design used flags such as `--table`; the commands above are subcommands instead.
+The other render commands read the same snapshot. Without a collector they print
+"collector not running":
+
+```
+fafo tui        # full-screen view (Textual is a dependency)
+fafo sessions   # one line per Claude session: name, session id, project
+fafo json       # the snapshot as JSON, for scripts
+fafo line       # one short line for a status bar or shell prompt (empty when idle)
+fafo events     # one line per meaningful change, until Ctrl-C
+```
+
+The commands are subcommands, not flags: `fafo table`, not `fafo --table`. `fafo --version` prints
+the version. The commands below are written for the pipx install. To use a virtual environment
+instead, see "Alternative: virtual environment" further down.
 
 Sessions block: sessions are grouped by project. Each project has one header line (its name, the
 session count and the counts by state, such as `7 sessions: 2 busy, 4 idle, 1 unknown`) and each
@@ -48,7 +84,7 @@ first, then the most recently started. When there are more sessions than the dis
 current and flagged sessions are kept and a `+N more sessions` line gives the hidden count. The
 limits are constants in `src/fafo/render/view.py` (`CHILD_CPU_ISSUE_PCT`, `CHILD_MEM_ISSUE_MB`),
 not settings. To see every process, folded helpers included: `fafo table --expand` (all projects) or
-`fafo table --project NAME` (one project: NAME is its full name or its stable key from `views.json`; a shown name that fits two projects expands neither and lists their keys). A source that is down shows in the down line at the
+`fafo table --project NAME` (one project: NAME is its full name, its stable key from `views.json`, or its shown name; a shown name that fits two projects expands neither and lists their keys). A source that is down shows in the down line at the
 top, never as a flag on a session. Rows past a display cap (200 sessions, 256 rows per unattached
 group, 256 processes per session) show as `+N more`, and the table ends with a line naming the flag:
 `fafo table --all` lifts those caps and shows every row (rows a source itself left out of the
@@ -65,7 +101,7 @@ and idle by the CPU sample, Ollama loaded models and in-flight calls, and Gemini
 segment is dropped whole from the end when the terminal is too narrow, so the line never cuts a
 word. The quota section is labeled `[account]` because the usage it shows belongs to the account,
 not to this machine. Without a snapshot there is no `TOTAL` line. Text only, no color codes.
-Every render command takes `--snapshot PATH` and `--config PATH`. The snapshot path is
+`fafo table` also takes `--width N` (20 to 300; the default is the terminal width). Every render command takes `--snapshot PATH` and `--config PATH`. The snapshot path is
 `--snapshot`, else `snapshot_path` from the config, else `$XDG_RUNTIME_DIR/fafo/snapshot.json`
 (or `~/.local/state/fafo/snapshot.json` when `XDG_RUNTIME_DIR` is unset). With no collector
 running they show "collector not running" and exit 0; `fafo json` prints
@@ -255,8 +291,8 @@ collapsed. A dimmed `recap:` row on top shows a one or two sentence summary of t
 read locally from the chat itself, masked with `$.session.redact`, kept in the mod's memory only
 and never written to disk, sent anywhere or added to `views.json`. A `views.json` without the project groups draws the flat list as before. It does not read the
 snapshot. It reads `views.json`, which the collector writes next to the snapshot, one bounded
-read every 2 seconds, and it starts no process. Load it with
-`claude --plugin-dir mods/claude-fafo`; `/fafo` toggles the pane. A missing or bad file keeps
+read every 2 seconds, and it starts no process. The pipx install gives you the collector and the render commands only; the mod is loaded from a clone of this repository
+with `claude --plugin-dir mods/claude-fafo` (run from the clone), and `/fafo` toggles the pane. A missing or bad file keeps
 the last good view or shows `collector not running`. See `mods/claude-fafo/README.md` for
 setup and the `viewsPath` option, and `docs/claude-pane-types.md` for the type definitions.
 
@@ -266,6 +302,10 @@ behavior tests run locally with `claude plugin test mods/claude-fafo`.
 The pane also shows one row for its own chat's context window under the recap row (`context 62% (124k of 200k)`,
 colored at 60 and 85 percent, with `compact soon` from 85). It is read locally from the session and is left out when
 the read fails.
+
+The first row is a bold `THIS CHAT: <project>` and the project header that holds this chat carries a `★`, so several
+open tabs can be told apart. The head order is identity, recap, context, then the AI quota rows (moved up from the
+bottom; none dropped or repeated), then the rest. Groups of processes that no chat owns are headed `UNATTACHED`.
 
 ### Configuration
 
@@ -435,6 +475,28 @@ one is refused by readers that predate the key, because the schema is strict.
   variable (`token_env`); the file is rejected if it contains a secret-looking key.
 - Everything printed passes through control-character stripping, so a hostile process name
   cannot send escape sequences to your terminal.
+
+### Regenerate the screenshots
+
+The images in `docs/images/` and `examples/synthetic/snapshot.json` come from one invented
+snapshot in `scripts/make_screenshots.py`. Nothing is read from your machine. From a clone, with
+FAFO installed in a virtual environment (`pip install -e .`):
+
+```
+python scripts/make_screenshots.py --png
+```
+
+The text views are drawn as SVG, the TUI uses Textual's own SVG export, and `--png` converts each
+SVG with headless Chromium when it is installed (otherwise only the SVG files are written).
+`tests/test_screenshots_denylist.py` checks the images and the fixture for home paths, private
+addresses, host suffixes, e-mail addresses and token shapes.
+
+### Coming next
+
+One pane change is still in an open pull request and is not part of the current release: `MAIN`, `OTHER AI` and
+`CI` blocks (#184). The pane refresh script (`scripts/install_pane.sh`), scrolling with a key hint, readable
+process kind labels, the model-written recap and the identity row, star marker, quota rows under the context row and
+`UNATTACHED` heading are described under "Claude pane" and "Refresh the installed copy".
 
 Status: early development. See `docs/superpowers/specs/` for the design and
 `docs/superpowers/plans/` for the implementation plan.

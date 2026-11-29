@@ -12,6 +12,9 @@ release may change behavior, and the notes say so.
 - Claude pane (#178): the first row is a bold `THIS CHAT: <project>`, and the project header that holds this chat
   carries a `★`, so several open tabs can be told apart. The head order is now identity, recap, context, then the
   AI quota rows, then the rest (the quota rows moved up from the bottom; none dropped or repeated).
+- `scripts/make_screenshots.py` renders the README screenshots (`docs/images/`) from one invented snapshot
+  (`examples/synthetic/snapshot.json`); a test scans the images and the fixture for real names and secrets.
+  The README gains a "What it looks like" section and a clean-machine quickstart.
 - Claude pane: the recap row now shows a one or two sentence summary of what the chat is doing and what comes
   next, like the built-in idle recap, which mods cannot read. After each main-chat turn (not subagent turns;
   debounced, single flight, a newer turn cancels an older call, `/clear` drops it) the mod asks the session's own
@@ -156,7 +159,7 @@ release may change behavior, and the notes say so.
 - `fafo line` counts Codex workers by their activity field (`active` or `idle`, from
   CPU time over recent samples). A worker with no activity reading yet still uses the
   1% CPU rule, so `cx` counts are unchanged until a reading exists.
-- The existing `codex_quota` source is on by default (owner decision 2026-11-28), with an opt-out:
+- The existing `codex_quota` source is on by default (decided 2026-11-28), with an opt-out:
   set `enabled = false` in `[sources.codex_quota]`. It reads only rate-limit numbers, never
   transcript text, and an absent Codex home is reported as `absent`, not as an error.
 - Dependencies: setuptools pin updated.

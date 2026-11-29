@@ -1,0 +1,20 @@
+{
+  "line": {
+    "height": 71,
+    "png_sha256": "7d1a471f6ebb810fe9f3f03f6991c7630626d80ab99c6c8ffa55e1f1543b6f8d",
+    "svg_sha256": "4ff385632f32d3899d3947e6b7eb15861bab47ab24addb9d290d51f52e84003c",
+    "width": 259
+  },
+  "table": {
+    "height": 755,
+    "png_sha256": "e37b52afabca67bf996b0f2b21117f66a8cc8b45948df13c211a40737ec8673e",
+    "svg_sha256": "b3a41b74aae9169970eed4cd59f6d4121a44bf0a8a4edadc2cceac549ee709df",
+    "width": 948
+  },
+  "tui": {
+    "height": 929,
+    "png_sha256": "d6b7674dadc6584e1d30debfd813b47cb5b1f60121b6d057dbbab1c7600ed0df",
+    "svg_sha256": "78b0a9f4506bf72b6878c6dc5af3ecf7ef6be0fa6c5ca5f8d3b44f767ad5d59e",
+    "width": 1483
+  }
+}
