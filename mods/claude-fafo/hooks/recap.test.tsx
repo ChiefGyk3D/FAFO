@@ -258,6 +258,25 @@ test('the typed prompt is the primary source: no transcript read is needed', asy
   await ui.unmount()
 })
 
+test('harness wrappers are stripped from a typed prompt and the whitespace collapses (#186)', async ($, on) => {
+  await boot($, on, {})
+  await send($, '<pasted_content id="abc-123">fix the\n\n  parser</pasted_content><system-reminder>noise</system-reminder>')
+  const ui = await draw($)
+  const t = await texts(ui)
+  expect(t[0]).toBe('recap: fix the parser')
+  expect(t.join('\n').includes('pasted_content')).toBe(false)
+  await ui.unmount()
+})
+
+test('a transcript prompt is stripped of wrappers too, and a wrapper-only row is skipped (#186)', async ($, on) => {
+  const rows = [user('earlier ask'), user('<pasted_content id="n1">later ask</pasted_content>'), user('<system-reminder>x</system-reminder>')]
+  await boot($, on, { messages: () => rows })
+  await turn($)
+  const ui = await draw($)
+  expect((await texts(ui))[0]).toBe('recap: later ask')
+  await ui.unmount()
+})
+
 test('meta and command prompts do not change the recap', async ($, on) => {
   await boot($, on, {})
   await send($, 'real prompt')
