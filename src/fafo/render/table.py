@@ -9,6 +9,7 @@ from dataclasses import asdict, dataclass
 from ..jsonsafe import finite_copy
 from ..model import Snapshot
 from .view import (
+    UNKNOWN,
     Group,
     ProcNode,
     SessionNode,
@@ -101,6 +102,22 @@ def _grid(
     return out
 
 
+def _grid_without_blank(
+    headers: list[str], items: list[_Item], priority: list[str], elastic: set[str], width: int, name: str
+) -> list[str]:
+    """_grid, minus the named column when no row has a value for it (blank or unknown only)."""
+    idx = headers.index(name)
+    rows = [i for i in items if isinstance(i, _Row)]
+    if any(r.cells[idx] not in ("", UNKNOWN) for r in rows):
+        return _grid(headers, items, priority, elastic, width)
+    kept = [i for i in range(len(headers)) if i != idx]
+    slim: list[_Item] = [
+        _Row([i.cells[k] for k in kept], i.prefix, i.indent) if isinstance(i, _Row) else i
+        for i in items
+    ]
+    return _grid([headers[k] for k in kept], slim, [h for h in priority if h != name], elastic, width)
+
+
 _S_HEAD = ["PID", "NAME", "PROJECT", "TASK", "STATE", "ELAPSED", "CPU", "AGENT", "BRANCH", "RSS"]
 _S_PRIO = ["PROJECT", "STATE", "NAME", "PID", "TASK", "ELAPSED", "CPU", "AGENT", "BRANCH", "RSS"]
 _R_HEAD = ["RUNNER", "STATE", "REPO", "WORKFLOW", "JOB", "STEP", "ELAPSED", "LOAD", "MEM", "DISK"]
@@ -142,9 +159,10 @@ def _session_row(n: SessionNode, indent: int = 0) -> _Row:
     )
 
 
-def _proc_row(p: ProcNode, indent: int) -> _Row:
+def _proc_row(p: ProcNode, indent: int, unattached: bool = False) -> _Row:
+    elapsed = (p.elapsed or UNKNOWN) if unattached else ""
     return _Row(
-        [str(p.pid), "", "", p.cmd, _state(_activity_word(p.activity), p.stale, p.age).strip(), "", p.cpu, p.agent, "", p.rss],
+        [str(p.pid), "", "", p.cmd, _state(_activity_word(p.activity), p.stale, p.age).strip(), elapsed, p.cpu, p.agent, "", p.rss],
         indent=indent,
     )
 
@@ -152,7 +170,7 @@ def _proc_row(p: ProcNode, indent: int) -> _Row:
 def _group_items(g: Group) -> list[_Item]:
     count = len(g.procs) + len(g.sessions) + g.hidden
     items: list[_Item] = [f"  {g.name} ({count})"]
-    items += [_proc_row(p, 1) for p in g.procs]
+    items += [_proc_row(p, 1, True) for p in g.procs]
     items += [_session_row(n, 1) for n in g.sessions]
     if g.hidden:
         items.append(f"  +{g.hidden} more")
@@ -227,7 +245,7 @@ def format_table(views: Views, width: int = 100) -> str:
         items = []
         for g in views.unattached:
             items += _group_items(g)
-        lines += _grid(_S_HEAD, items, _S_PRIO, {"TASK"}, width)
+        lines += _grid_without_blank(_S_HEAD, items, _S_PRIO, {"TASK"}, width, "ELAPSED")
 
     stale_age = age_text(views.age_s)
     if views.llms:
