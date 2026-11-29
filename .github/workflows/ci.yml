@@ -23,6 +23,7 @@ jobs:
     uses: ChiefGyk3D/git-your-ship-together/.github/workflows/python-ci.yml@5c1a813d8ad21adf845d221c59d17ce9406d5e53 # v1.41.0
     permissions:
       contents: read
+      pull-requests: read   # python-ci v1.41.0 has an opt-in classify job that asks for it; GitHub checks it even with skip-docs-only off
       id-token: write   # Doppler OIDC, when an identity is configured; python-ci keeps it off the test job
     secrets:
       DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}   # optional Service Token fallback; unset means OIDC only
