@@ -84,12 +84,14 @@ def test_tui_project_expand_shows_folded_rows_and_x_hides_them_per_session():
 
 
 def test_a_session_id_that_looks_like_a_project_key_does_not_collide():
-    s = snap([sess(10, "s1", "alpha", sid="p:alpha")])
-    views = build_views(s, NOW)
-    folded_project = build_sessions_page(views, {project_key(gkey(views, "alpha"))}, "")
-    assert not any(i.kind == "sess" for i in folded_project.items)
-    folded_session = build_sessions_page(views, {"p:alpha"}, "")
-    assert any(i.kind == "sess" for i in folded_session.items)  # the project stays open
+    key = gkey(build_views(snap([sess(10, "s1", "alpha")]), NOW), "alpha")
+    for sid in (f"p:{key}", key, "p:alpha"):  # ids shaped like any form a key could take
+        views = build_views(snap([sess(10, "s1", "alpha", sid=sid)]), NOW)
+        folded_project = build_sessions_page(views, {project_key(key)}, "")
+        assert not any(i.kind == "sess" for i in folded_project.items)
+        folded_session = build_sessions_page(views, {sid}, "")
+        rows = [i for i in folded_session.items if i.kind == "sess"]
+        assert len(rows) == 1 and rows[0].b is False  # the project stays open, the session folds
 
 
 def test_tui_expand_key_distinguishes_same_named_capped_projects(tmp_path):
