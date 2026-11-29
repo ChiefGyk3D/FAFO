@@ -19,8 +19,9 @@ rest are counted. At most MAX_LEASES rows are examined; the rest are counted as 
 Counters. A missing counter reads as 0. A negative, non-int, bool or over-wide value reads as 0
 and counts in `invalid`.
 
-Bounds. At most MAX_BYTES are read; a larger file is refused. Nesting is checked with the
-iterative helpers in fafo.jsonsafe, per row. Nothing read is logged.
+Bounds. At most MAX_BYTES are read; a larger file is refused. An integer wider than 63 bits never aborts the parse: it becomes a marker that is invalid where a
+value is read and ignored elsewhere. Scalars read are checked with the iterative helpers in
+fafo.jsonsafe. Nothing read is logged.
 
 File handling. A missing file is absent. A file that is a symlink, not a regular file, not owned
 by this user, or has any group or other permission bit is refused (absent). The file is opened
@@ -55,6 +56,18 @@ _INT_BITS = 63
 
 def _refuse_nan(_name: str):
     raise ValueError("non-finite number")
+
+
+_HUGE = object()  # stands for an integer too wide to be a plain value; never an int
+
+
+def _parse_int(text: str):
+    """Integer parse hook: a value past the 63-bit range (more than 19 digits) becomes the _HUGE
+    sentinel, so a huge integer anywhere never aborts the parse (the interpreter limit on integer
+    strings would). Where a value is read, the sentinel is an invalid type; elsewhere it is ignored."""
+    if len(text) > 20:
+        return _HUGE
+    return int(text)
 
 
 def _open_state(path: str) -> int | None:
@@ -146,7 +159,7 @@ class LlmLeasesSource:
         finally:
             os.close(fd)
         try:
-            doc = json.loads(raw.decode("utf-8"), parse_constant=_refuse_nan)
+            doc = json.loads(raw.decode("utf-8"), parse_constant=_refuse_nan, parse_int=_parse_int)
         except (ValueError, RecursionError):
             ctx.log.warning("llm_leases: not a JSON document")
             return SourceResult(status="absent")
