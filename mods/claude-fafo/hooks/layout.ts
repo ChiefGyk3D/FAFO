@@ -289,6 +289,7 @@ export function buildLines(shown: Shown, w: number, rowsMax: number): Line[] {
     })
   }
 
+  if (views.hint !== '' && !collectorDown) head.push({ text: fit(views.hint, w), color: 'warning' })
   const h = views.health.map(s => `${s.name} ${s.status}${s.age ? ' ' + s.age : ''}`)
   if (h.length > 0) head.push({ text: fit(h.join(' | '), w), dim: collectorDown })
   if (views.host.length > 0) head.push({ text: fit(views.host.join(' '), w), dim: collectorDown })

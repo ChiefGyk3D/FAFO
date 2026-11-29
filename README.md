@@ -176,8 +176,11 @@ loaded models; queued plus in-flight requests, shown as `99+` above 99), `gm 1` 
 total), `cp 1` (Copilot cloud runs running). A source that is down (its health status is
 `down`, an Ollama server is unreachable, or a runner is down) gets a trailing `!` (`ol!`), even
 when idle. A stale source (for example a collector timeout) gets no `!`: with `--color` it is
-dimmed while busy, and it is omitted while idle. When everything is idle the line is empty
-(just a newline).
+dimmed while busy, and it is omitted while idle. When a source's health status is `down`, one more
+segment names it and its last good age (`down: ollama, last ok 3m`). The table, the TUI status line
+and the Claude pane show the same text, built by one shared helper from the snapshot's status and
+age fields; the pane gets it as an additive `hint` key in `views.json`. Nothing is printed for it
+while every source is ok. When everything is idle and ok the line is empty (just a newline).
 
 Options: `--width N`, `--color`, `--quiet`, `--stale-after SECONDS` (and `--snapshot`, `--config`).
 

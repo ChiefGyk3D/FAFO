@@ -15,7 +15,15 @@ from pathlib import Path
 
 from ..activity import clean_activity
 from ..config import DEFAULT_BORING_PROCS as DEFAULT_BORING
-from ..model import DEFAULT_LLM_NAME, MAX_LLM_SERVERS, LlmServer, Proc, Session, Snapshot
+from ..model import (
+    DEFAULT_LLM_NAME,
+    MAX_LLM_SERVERS,
+    LlmServer,
+    Proc,
+    Session,
+    Snapshot,
+    SourceHealth,
+)
 from ..redact import sanitize_text
 from ..store import read_snapshot
 
@@ -26,6 +34,8 @@ MAX_RUNNERS = 64
 MAX_JOB_ROWS = 64
 MAX_MODELS = 32
 MAX_QUOTA = 32
+MAX_HINT = 100  # characters of the down hint
+MAX_HINT_SOURCES = 3  # names listed before "+N more"
 
 HOT_CPU = 5.0  # percent: a boring process at or above this stays visible
 MAX_HELPER_NAMES = 3
@@ -70,6 +80,28 @@ def age_text(seconds: float | None) -> str:
     if s < 86400:
         return f"{s // 3600}h"
     return f"{s // 86400}d"
+
+
+def down_hint(health: list[SourceHealth], now: float, cap: int = MAX_HINT) -> str:
+    """One scrubbed line naming the sources whose status is down, "" when none is.
+
+    The one helper behind the table, the TUI, the pane and `fafo line`. It reads only the
+    status and last_ok fields already in the snapshot: "down: ollama, last ok 3m". Several
+    sources are joined with "; " and the list ends in "+N more" past MAX_HINT_SOURCES. The
+    result is at most `cap` characters.
+    """
+    down = [h for h in health if h.status == "down"]
+    if not down:
+        return ""
+    parts = [
+        f"{_s(h.name, _CAP_SHORT)}, last ok "
+        f"{age_text(now - h.last_ok) if h.last_ok > 0 else UNKNOWN}"
+        for h in down[:MAX_HINT_SOURCES]
+    ]
+    text = "down: " + "; ".join(parts)
+    if len(down) > MAX_HINT_SOURCES:
+        text += f"; +{len(down) - MAX_HINT_SOURCES} more"
+    return text if len(text) <= cap else text[: max(0, cap - 3)] + "..."
 
 
 def elapsed_text(seconds: float | None) -> str:
@@ -290,6 +322,7 @@ class Views:
     status: str  # "ok" | "stale" | "no-collector"
     age_s: float | None
     message: str = ""
+    hint: str = ""  # down_hint of the snapshot; "" when no source is down
     health: list[SourceView] = field(default_factory=list)
     host: HostView = field(default_factory=HostView)
     sessions: list[SessionNode] = field(default_factory=list)
@@ -631,6 +664,7 @@ def build_views(
         status=status,
         age_s=age,
         message=message,
+        hint=down_hint(snap.health, now),
         health=health,
         host=host,
         sessions=shown,

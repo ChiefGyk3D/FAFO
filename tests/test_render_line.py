@@ -215,12 +215,13 @@ def stale_down_snap():
 def test_color_off_by_default_even_when_stale_or_down():
     out = line(stale_down_snap())
     assert ESC not in out
-    assert out == "cl 1/1 cx 1/1! ol 1/1"
+    assert out == "cl 1/1 cx 1/1! ol 1/1 down: codex, last ok 1s"
 
 
 def test_color_dim_stale_red_down():
     out = line(stale_down_snap(), color=True)
-    assert out == f"{DIM}cl 1/1{RESET} {RED}cx 1/1!{RESET} ol 1/1"
+    assert out == (f"{DIM}cl 1/1{RESET} {RED}cx 1/1!{RESET} ol 1/1 "
+                   f"{RED}down: codex, last ok 1s{RESET}")
 
 
 def test_color_width_counts_visible_chars_only():
@@ -231,7 +232,7 @@ def test_color_width_counts_visible_chars_only():
 
 def test_down_idle_source_still_shows_marker():
     s = snap(hl=health(ollama="down", claude="ok"), llms=[llm(reachable=False)])
-    assert line(s) == "ol!"
+    assert line(s) == "ol! down: ollama, last ok 1s"
 
 
 def test_stale_idle_source_shows_nothing():

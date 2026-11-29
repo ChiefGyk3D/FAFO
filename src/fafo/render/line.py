@@ -1,14 +1,17 @@
 """`fafo line`: a one-line summary for a status bar, built from one snapshot.
 
-Pure: no I/O, no clock, no subprocess. Segments carry only fixed labels and counts (never
-snapshot text), so nothing a hostile process or session name holds can reach the line. Each
+Pure: no I/O, no clock, no subprocess. Segments carry only fixed labels and counts, plus the
+down hint's source names (which pass through sanitize_text), so nothing a hostile process or
+session name holds can reach the line. Each
 segment still goes through sanitize_text, the same function the table uses, before the
 command's own color codes are added.
 
 Order: cl (Claude sessions busy/total), cx (Codex processes active/total), ol (Ollama busy
 requests/loaded models), gm (Gemini processes active), rn (runners busy/total), cp (Copilot
 cloud runs running). A segment shows only while something is busy, or while its source is down
-(then it ends in `!`). Everything idle prints an empty line.
+(then it ends in `!`). When a source is down, one more segment carries the shared hint from
+render/view.py (`down: ollama, last ok 3m`); its source names are scrubbed and it is cut to the
+width. Everything idle and ok prints an empty line.
 """
 
 from __future__ import annotations
@@ -18,6 +21,7 @@ import math
 from ..activity import counts as activity_counts
 from ..model import Snapshot
 from ..redact import sanitize_text
+from .view import down_hint
 
 ACTIVE_CPU = 1.0  # percent: a Codex or Gemini process at or above this counts as active (Codex: only
 # when its activity word is unknown; Gemini: always)
@@ -41,7 +45,7 @@ def _capped(n: int) -> str:
     return str(n) if n <= MAX_COUNT else f"{MAX_COUNT}+"
 
 
-def _segments(snap: Snapshot) -> list[tuple[str, str]]:
+def _segments(snap: Snapshot, now: float, width: int) -> list[tuple[str, str]]:
     """(text, level) per visible segment, level one of ok, stale, down."""
     status = {h.name: h.status for h in snap.health}
 
@@ -81,6 +85,9 @@ def _segments(snap: Snapshot) -> list[tuple[str, str]]:
             continue
         text = f"{key} {counts}" if busy > 0 else key
         out.append((sanitize_text(text + ("!" if lvl == "down" else ""), MAX_SEGMENT), lvl))
+    hint = down_hint(snap.health, now, cap=max(0, width))  # the one helper the table and TUI use
+    if hint:
+        out.append((hint, "down"))
     return out
 
 
@@ -119,4 +126,4 @@ def render_line(
     age = now - snap.taken if snap is not None and math.isfinite(snap.taken) else None
     if snap is None or age is None or age > stale_after or age < -MAX_FUTURE_S:
         return "" if quiet else NO_COLLECTOR_MARK[: max(0, width)]
-    return _fit(_segments(snap), width, color)
+    return _fit(_segments(snap, now, width), width, color)

@@ -352,6 +352,33 @@ test('never a good read: collector not running', async ($, on) => {
   await ui.unmount()
 })
 
+test('the down hint from the file shows as one line', async ($, on) => {
+  await load($, on, views({ hint: 'down: ollama, last ok 3m', sessions: [node(1, OWN_NODE)] }))
+  const ui = await draw($, 120)
+  const all = await lines(ui)
+  expect(all.filter(t => t === 'down: ollama, last ok 3m')).toHaveLength(1)
+  await ui.unmount()
+})
+
+test('an empty down hint shows nothing', async ($, on) => {
+  await load($, on, views({ hint: '', sessions: [node(1, OWN_NODE)] }))
+  const ui = await draw($, 120)
+  const all = await lines(ui)
+  expect(all.some(t => t.startsWith('down:'))).toBe(false)
+  await ui.unmount()
+})
+
+test('the down hint is scrubbed and cut to the pane width', async ($, on) => {
+  await load($, on, views({ hint: `down: a${ESC}[31m${BEL}b, ` + 'x'.repeat(300), sessions: [node(1, OWN_NODE)] }))
+  const ui = await draw($, 60)
+  const all = await lines(ui)
+  const row = all.find(t => t.startsWith('down: a'))
+  expect(row).toBeDefined()
+  expect(row!.length).toBeLessThanOrEqual(60)
+  expect(row!.includes(ESC) || row!.includes(BEL)).toBe(false)
+  await ui.unmount()
+})
+
 test('a file older than 60 s says the collector is not running and dims the rows', async ($, on) => {
   await load($, on, views({ generated: NOW_S - 100, sessions: [node(1, OWN_NODE)] }))
   const ui = await draw($, 120)

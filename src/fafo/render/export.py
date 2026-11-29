@@ -198,7 +198,7 @@ def encode_bounded(doc: dict) -> bytes:
         return payload
     minimal = {
         k: doc[k]
-        for k in ("schema", "generated", "status", "age_s", "message", "session_index_count")
+        for k in ("schema", "generated", "status", "age_s", "message", "hint", "session_index_count")
     }
     minimal.update(
         session_index=[], index_hidden=doc["session_index_count"], session_index_truncated=True,
