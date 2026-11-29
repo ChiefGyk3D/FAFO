@@ -9,6 +9,8 @@ release may change behavior, and the notes say so.
 
 ### Fixed
 
+- Unattached process rows in the table fill the ELAPSED column from the process start time (a row
+  with no usable start shows `?`); the column is left out when no row in the block has a value.
 - The Codex quota row in the table and the TUI Quota page reads like the Claude row (`weekly 42%
   resets 5d`) instead of printing the raw reading. The export schema is unchanged.
 - `fafo doctor` counts quota, jobs and ledger rows in its summary (counts only), so a source that
