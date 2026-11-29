@@ -63,16 +63,13 @@ jobs:
 
   ci-green:
     name: CI green
-    if: always()
+    if: ${{ always() }}
     needs: [ci, security, pane-typecheck]
     runs-on: ubuntu-24.04
     permissions: {}
     steps:
-      - name: Require every leg to pass
-        env:
-          CI_RESULT: ${{ needs.ci.result }}
-          SECURITY_RESULT: ${{ needs.security.result }}
-          PANE_RESULT: ${{ needs.pane-typecheck.result }}
-        run: |
-          echo "ci=$CI_RESULT security=$SECURITY_RESULT pane-typecheck=$PANE_RESULT"
-          [ "$CI_RESULT" = success ] && [ "$SECURITY_RESULT" = success ] && [ "$PANE_RESULT" = success ]
+      # GYST's composite gate: every needed job must be `success`; no inline shell here.
+      - uses: ChiefGyk3D/git-your-ship-together/.github/actions/ci-gate@5c1a813d8ad21adf845d221c59d17ce9406d5e53 # v1.41.0
+        with:
+          needs: ${{ toJSON(needs) }}
+          required-jobs: ci security pane-typecheck
