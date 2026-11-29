@@ -139,15 +139,22 @@ def _flat(snap):
         n for g in snap.unattached for n in g.sessions] + list(snap.sessions)
 
 
+def _row_text(table: str) -> str:
+    """The table without its TOTAL line: that line names the active and idle Codex counts by
+    design (FAFO#106), so the per-row activity checks read every other line."""
+    return "\n".join(line for line in table.splitlines() if not line.startswith("TOTAL"))
+
+
 def test_view_table_and_export():
     views = build_views(_snap("active"), now=NOW)
     assert "active" in {getattr(n, "activity", None) for n in _flat(views)}
     text = format_table(views, 140)
-    assert "active" in text
+    assert "active" in _row_text(text)
+    assert any(line.startswith("TOTAL") for line in text.splitlines())
     idle = format_table(build_views(_snap("idle"), now=NOW), 140)
-    assert "idle" in idle and "active" not in idle
+    assert "idle" in _row_text(idle) and "active" not in _row_text(idle)
     unk = format_table(build_views(_snap("unknown"), now=NOW), 140)
-    assert "idle" not in unk and "active" not in unk
+    assert "idle" not in _row_text(unk) and "active" not in _row_text(unk)
     doc = views_to_dict(views)
     assert json.dumps(doc)
     assert '"activity":"active"' in json.dumps(doc, separators=(",", ":"))

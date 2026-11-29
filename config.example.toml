@@ -4,7 +4,7 @@
 # The only exceptions are token_env (the NAME of an environment variable) and key_path
 # (a file path; the file is never read by the config).
 #
-# Sources that need no options (host, claude, codex, gemini) are on by default.
+# Sources that need no options (host, claude, codex, gemini, codex_quota) are on by default.
 # ollama, runners and copilot are off until you add their table below.
 #
 # The blocks between the BEGIN and END marker lines are examples. A test removes the
@@ -77,7 +77,8 @@ enabled = true
 
 #@ BEGIN example
 ## Codex quota: the 5-hour and weekly rate-limit windows (percent used, resets in) that Codex
-## records in its newest session rollout file. Off until this table exists with enabled = true.
+## records in its newest session rollout file. On by default (owner decision 2026-11-28); to turn
+## it off, change enabled below to false. An absent Codex home is reported as absent, not as an error.
 ## Rollout files are your private conversations, so this source reads only the last 64 KB of
 ## the ONE newest file, keeps only the three numbers per window (window length, percent used,
 ## reset time) and logs and stores nothing else. The codex_home path itself may be a symlink
@@ -156,6 +157,10 @@ enabled = true
 # key_path = "~/.ssh/id_example"
 ## Optional: only match jobs from these repositories.
 # repos = ["owner/name"]
+## Optional, needs ssh: read the keep-awake facts (lid switch, Wi-Fi power save, egress filter
+## unit) over the same read-only ssh alias. Off by default. Values show as "unknown" when they
+## cannot be read. Job directory counts and the runner image are not read.
+# keepawake = false
 #@ END example
 
 #@ BEGIN example
@@ -194,6 +199,18 @@ enabled = true
 ## Job titles can hold prompt text, so they are hidden by default (counts and state only).
 ## true shows them, credential-masked and cut to 60 characters. Titles are never logged.
 # show_titles = false
+#@ END example
+
+#@ BEGIN example
+## A JSONL call ledger: entries today, the age of the newest entry, and calls in flight. Off until
+## this table exists. ledger_path is required and has no default. It must be a regular file you
+## own, not group or world writable, and it is never created. A symlink is refused. A missing file
+## reads as nothing recorded. Only the keys type, call_id, ts and job are read from each row.
+## Counts and ages are shown; job labels are cut to 40 characters and credential-masked.
+# [sources.ledger]
+# enabled = true
+# interval_s = 5
+# ledger_path = "~/calls/ledger.jsonl"
 #@ END example
 
 # Hostnames and IPs are replaced by these aliases before anything is written.

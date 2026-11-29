@@ -43,7 +43,7 @@ def cfg_from(tmp_path: Path, text: str) -> Config:
 
 def only(tmp_path: Path, enabled: str, body: str = "") -> Config:
     """A config with every source disabled except `enabled`, which gets `body`."""
-    names = ("host", "claude", "codex", "gemini", "ollama", "runners", "copilot")
+    names = ("host", "claude", "codex", "gemini", "ollama", "runners", "copilot", "codex_quota")
     text = "".join(f"[sources.{n}]\nenabled = false\n" for n in names if n != enabled)
     return cfg_from(tmp_path, text + f"[sources.{enabled}]\n{body}")
 
@@ -73,7 +73,7 @@ def test_sample_builds_every_source_with_stub_factories(tmp_path):
     cfg = cfg_from(tmp_path, SAMPLE.replace("SESSIONS", str(tmp_path)))
     got = build_sources(cfg, {"FAFO_TEST_GH": SENTINEL}, factories=stub_factories(calls))
     assert [s.name for s in got] == [
-        "host", "claude", "codex", "gemini", "copilot", "ollama", "runners",
+        "host", "claude", "codex", "gemini", "copilot", "ollama", "runners", "codex_quota",
     ]  # fmt: skip
     assert {n for n, _ in calls} == {s.name for s in got}
 
@@ -90,7 +90,7 @@ def test_real_factories_build_all_without_io(tmp_path):
     cfg = cfg_from(tmp_path, SAMPLE.replace("SESSIONS", str(tmp_path)))
     got = build_sources(cfg, {"FAFO_TEST_GH": SENTINEL})
     assert sorted(s.name for s in got) == sorted(
-        ["host", "claude", "codex", "gemini", "copilot", "ollama", "runners"]
+        ["host", "claude", "codex", "gemini", "copilot", "ollama", "runners", "codex_quota"]
     )
 
 
@@ -239,9 +239,9 @@ def test_token_value_not_in_config_error_messages(tmp_path):
     assert SENTINEL not in str(ei.value)
 
 
-def test_no_config_builds_exactly_the_four_local_sources():
+def test_no_config_builds_exactly_the_five_default_sources():
     res = build(load_config(None), {})
-    assert sorted(s.name for s in res.sources) == ["claude", "codex", "gemini", "host"]
+    assert sorted(s.name for s in res.sources) == ["claude", "codex", "codex_quota", "gemini", "host"]
     assert res.skipped == {}
 
 

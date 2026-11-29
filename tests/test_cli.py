@@ -22,7 +22,7 @@ from fafo.sources.runners import RunnersCfg, RunnersSource
 from fafo.sshro import SshError
 
 SENTINEL = "SENTINEL-TOKEN-VALUE-0123456789"
-NAMES = ("host", "claude", "codex", "gemini", "ollama", "runners", "copilot")
+NAMES = ("host", "claude", "codex", "gemini", "ollama", "runners", "copilot", "codex_quota")
 OWNER_RW = stat.S_IRUSR | stat.S_IWUSR
 
 
@@ -88,7 +88,7 @@ def test_extension_hook_registers_render_commands():
     sub = argparse.ArgumentParser().add_subparsers()
     assert not (sub.choices or {})
     cli.add_render_commands(sub)
-    assert set(sub.choices) == {"table", "json", "sessions", "line", "tui"}
+    assert set(sub.choices) == {"table", "json", "sessions", "line", "events", "tui"}
 
 
 def test_no_subcommand_is_usage_error():
@@ -398,15 +398,55 @@ def test_module_entry_missing_config_exit_2(tmp_path):
 
 def test_doctor_with_no_config_file_never_raises_config_error(capsys, monkeypatch):
     monkeypatch.setattr(cli, "DOCTOR_TIMEOUT_S", 5.0)
-    f = {n: (lambda s, c, e, n=n: Stub(n)) for n in ("host", "claude", "codex", "gemini")}
+    names = ("host", "claude", "codex", "gemini", "codex_quota")
+    f = {n: (lambda s, c, e, n=n: Stub(n)) for n in names}
     code, out, err = run_main(["doctor"], f, capsys)
     assert code == 0
-    assert [ln.split()[0] for ln in out.splitlines()] == ["host", "claude", "codex", "gemini"]
+    assert [ln.split()[0] for ln in out.splitlines()] == list(names)
     assert "config error" not in err
+
+
+DEFAULT_NAMES = ["host", "claude", "codex", "gemini", "codex_quota"]
+
+
+def _fresh_install_factories(quota_factory=None):
+    """Stubs for the four local sources. codex_quota stays real unless a factory is given."""
+    f = {n: (lambda s, c, e, n=n: Stub(n)) for n in ("host", "claude", "codex", "gemini")}
+    if quota_factory is not None:
+        f["codex_quota"] = quota_factory
+    return f
+
+
+def test_fresh_install_doctor_with_absent_codex_home_is_healthy(capsys, monkeypatch, tmp_path):
+    # codex_quota is on by default. A machine with no Codex home must report it absent, not fail.
+    monkeypatch.setattr(cli, "DOCTOR_TIMEOUT_S", 5.0)
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-codex-here"))
+    f = _fresh_install_factories()
+    code, out, err = run_main(["doctor"], f, capsys)
+    lines = [ln.split() for ln in out.splitlines()]
+    assert [ln[0] for ln in lines] == DEFAULT_NAMES  # guard: the default source set was collected
+    by = {ln[0]: ln[1] for ln in lines}
+    assert by["codex_quota"] == "absent"
+    assert code == 0
+    assert "Traceback" not in err
+
+
+def test_fresh_install_doctor_fails_when_the_default_quota_source_fails(capsys, monkeypatch):
+    # Negative case: a failing default-on source makes doctor fail, so the test above can bite.
+    monkeypatch.setattr(cli, "DOCTOR_TIMEOUT_S", 5.0)
+    def boom(scfg, cfg, env):
+        return Stub("codex_quota", exc=RuntimeError("boom"))
+
+    f = _fresh_install_factories(boom)
+    code, out, _ = run_main(["doctor"], f, capsys)
+    by = {ln.split()[0]: ln.split()[1] for ln in out.splitlines()}
+    assert by["codex_quota"] == "down"
+    assert code != 0
 
 
 def test_module_doctor_with_no_config_real_sources_exit_matches_health(tmp_path, child_env):
     env = dict(child_env, HOME=str(tmp_path), XDG_RUNTIME_DIR=str(tmp_path))
+    env["CODEX_HOME"] = str(tmp_path / "no-codex-here")
     r = subprocess.run(
         [sys.executable, "-m", "fafo.cli", "doctor"],
         capture_output=True,
@@ -415,7 +455,7 @@ def test_module_doctor_with_no_config_real_sources_exit_matches_health(tmp_path,
         env=env,
     )
     lines = r.stdout.decode().splitlines()
-    assert [ln.split()[0] for ln in lines] == ["host", "claude", "codex", "gemini"]
+    assert [ln.split()[0] for ln in lines] == DEFAULT_NAMES
     health = {ln.split()[1] for ln in lines}
     assert health <= {"ok", "absent", "down", "stale"}
     assert r.returncode == (0 if health <= {"ok", "absent"} else 1)

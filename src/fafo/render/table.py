@@ -12,6 +12,7 @@ from .view import (
     Group,
     ProcNode,
     SessionNode,
+    TotalsView,
     Views,
     age_text,
     helper_summary,
@@ -157,16 +158,41 @@ def _group_items(g: Group) -> list[_Item]:
     return items
 
 
+MACHINE_LABEL = "[machine]"
+ACCOUNT_LABEL = "[account]"
+
+
+def _total_line(t: TotalsView, width: int) -> str:
+    """`TOTAL  claude ...  codex ...  ollama ...  gemini ...`. Segments that do not fit the width
+    are dropped from the end whole, so no segment is ever cut mid-word."""
+    segments = [
+        f"claude {t.claude_procs} procs {t.claude_cpu} cpu",
+        f"codex {t.codex_active} active {t.codex_idle} idle",
+        f"ollama {t.ollama_loaded} loaded {t.ollama_inflight} in-flight",
+        f"gemini {t.gemini_procs} procs",
+    ]
+    line = "TOTAL"
+    for seg in segments:
+        candidate = f"{line}  {seg}"
+        if len(candidate) > width:
+            break
+        line = candidate
+    return line
+
+
 def format_table(views: Views, width: int = 100) -> str:
     width = max(width, MIN_WIDTH)
     lines: list[str] = []
 
     h = views.host
     head = ["FAFO", f"view {age_text(views.age_s)}"]
-    for label, val in (("load", h.load), ("cpu", h.cpu), ("mem", h.mem), ("gpu", h.gpu)):
-        if val:
-            head.append(f"{label} {val}")
+    host_figs = [f"{label} {val}" for label, val in (("load", h.load), ("cpu", h.cpu), ("mem", h.mem), ("gpu", h.gpu)) if val]
+    if host_figs:
+        head.append(MACHINE_LABEL)
+        head += host_figs
     lines.append("  ".join(head))
+    if views.totals is not None:
+        lines.append(_total_line(views.totals, width))
     if views.health:
         strip = "  ".join(f"{s.name} {s.status} {s.age}" for s in views.health)
         lines.append(f"sources: {strip}")
@@ -256,7 +282,7 @@ def format_table(views: Views, width: int = 100) -> str:
 
     if views.quota:
         lines.append("")
-        lines.append("QUOTA")
+        lines.append(f"QUOTA {ACCOUNT_LABEL}")
         for q in views.quota:
             lines.append(f"  {q.name}  {q.text}")
 

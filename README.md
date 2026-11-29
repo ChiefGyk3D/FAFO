@@ -35,6 +35,13 @@ fafo line       # one short line for a status bar or shell prompt (empty when id
 ```
 
 The design used flags such as `--table`; the commands above are subcommands instead.
+
+The table starts with a header line whose host figures (load, cpu, mem, gpu) are labeled
+`[machine]`, then a `TOTAL` line: Claude processes and their CPU, Codex processes marked active
+and idle by the CPU sample, Ollama loaded models and in-flight calls, and Gemini processes. Each
+segment is dropped whole from the end when the terminal is too narrow, so the line never cuts a
+word. The quota section is labeled `[account]` because the usage it shows belongs to the account,
+not to this machine. Without a snapshot there is no `TOTAL` line. Text only, no color codes.
 Every render command takes `--snapshot PATH` and `--config PATH`. The snapshot path is
 `--snapshot`, else `snapshot_path` from the config, else `$XDG_RUNTIME_DIR/fafo/snapshot.json`
 (or `~/.local/state/fafo/snapshot.json` when `XDG_RUNTIME_DIR` is unset). With no collector
@@ -75,14 +82,27 @@ session id as the address, and `you are here`, install a SessionStart hook:
 
 1. Copy `examples/codex/fafo-session-hook.sh` somewhere you own and make it executable.
 2. Register it as a Codex `SessionStart` command hook in `$CODEX_HOME/hooks.json` (usually
-   `~/.codex/hooks.json`; the exact path below must be absolute and quoted for a shell string):
+   `~/.codex/hooks.json`; the exact path below must be absolute and quoted for a shell string).
+   Codex also reads `.codex/hooks.json` in a trusted project and `/etc/codex/hooks.json`, and an
+   inline `[hooks]` table in `config.toml` (`[[hooks.SessionStart]]` and
+   `[[hooks.SessionStart.hooks]]`) is supported too; this example uses the user file:
 
    ```json
    {
      "hooks": {
        "SessionStart": [
          {
-           "matcher": "startup|resume",
+           "matcher": "startup",
+           "hooks": [
+             {
+               "type": "command",
+               "command": "'/home/you/.codex/hooks/fafo-session-hook.sh'",
+               "statusMessage": "Recording session for FAFO"
+             }
+           ]
+         },
+         {
+           "matcher": "resume",
            "hooks": [
              {
                "type": "command",
@@ -96,24 +116,32 @@ session id as the address, and `you are here`, install a SessionStart hook:
    }
    ```
 
-   The `matcher` makes resumed sessions record too. The `timeout` default is irrelevant: the
-   hook finishes at once.
-3. Trust the hook once. Codex requires you to review and trust a user hook definition before it
-   runs: open `/hooks` inside Codex and trust it. An untrusted hook does not run, and FAFO then
+   The two matcher groups make resumed sessions record too; a matcher of `clear`, `compact` or
+   `fork` is a separate group if you want those. An empty matcher or `*` matches all. `timeout`
+   is in seconds and defaults to 600; the hook finishes at once, so the default does not matter.
+3. Trust the hook once. Codex requires you to review and trust a non-managed hook before it
+   runs: open `/hooks` inside Codex and trust it. Trust is tied to the hook's hash, so an edited
+   hook is skipped until you trust it again. An untrusted hook does not run, and FAFO then
    shows the session as a plain process row.
 4. Verify by hand: (a) start Codex; (b) check that `<codex pid>.json` exists in the
    `codex-here` folder (see below) with mode 0600 and contains only `session_id`, `ppid` and
    `started_at`; (c) run `fafo tui --session auto` in a pane whose shell descends from the Codex
    process, or `fafo tui --session CODEX_SESSION_ID` from anywhere, and look for the marker.
 
-What is documented and what is not: per the Codex hooks page as read 2026-11-27 (confirm with
-`/hooks`), user hooks live in `$CODEX_HOME/hooks.json`, the format is JSON, SessionStart entries
-have a `matcher` and a `hooks` list of `type`/`command`/`statusMessage` handlers, the hook gets
-one JSON object on stdin with `session_id`, and exit 0 with no output is success. The exact
-top-level `{"hooks": {...}}` wrapper was inferred from the statement that SessionStart sits in
-the top-level hooks object, not copied verbatim. The page does not say whether `command` is a
-shell string or an argument list (the quoted path above works for a shell string), what the
-hook's environment is, or which process is the hook's parent.
+What is documented: the Codex hooks page, `https://developers.openai.com/codex/hooks` (it
+redirects to `https://learn.chatgpt.com/docs/hooks`), read 2026-11-28. It documents user hooks in
+`$CODEX_HOME/hooks.json`, a top-level `hooks` object keyed by event name, each event an array of
+matcher groups with a `hooks` array of handlers, SessionStart matchers `startup`, `resume`,
+`clear`, `compact` and `fork`, handler fields `type` (`command`), `command`, optional
+`statusMessage` and `timeout` in seconds, and that non-managed hooks must be reviewed and trusted
+with `/hooks`. The hook gets one JSON object on stdin with `session_id`, and exit 0 with no output
+is success. Re-check `/hooks` after any edit, since an edited hook is skipped until trusted again.
+
+What remains UNVERIFIED: whether `command` is run as a shell string or as an argument list (the
+quoted path above assumes a shell string), what the hook's environment is, and whether the hook's
+parent process is the Codex process. An open upstream report says a trusted SessionStart hook may
+not run in the Codex desktop app; FAFO has not tested that, so on the desktop app the session may
+show as a plain process row.
 
 What the hook writes: `<state dir>/codex-here/<codex pid>.json` with exactly `session_id`,
 `ppid` and `started_at`, atomically, mode 0600 in a 0700 directory. The state dir is the
@@ -168,6 +196,26 @@ Options: `--width N`, `--color`, `--quiet`, `--stale-after SECONDS` (and `--snap
 PS1='$(fafo line --quiet) \$ '
 ```
 
+### Change monitor
+
+`fafo events` reads the snapshot every `--interval` seconds (default 5, from 1 to 300) and prints
+one line for each meaningful change since the previous read. It runs until SIGINT or a closed
+pipe, then exits 0. It is display only: it never starts a process, sends a message or changes a
+file.
+
+- A session appears (a new session key), or a session goes idle (its activity moves from active
+  to idle). An idle session that stays idle prints nothing.
+- A source goes down, or recovers from down. A stale source prints nothing.
+- A quota value crosses 60 or 85 percent upward; one line shows the highest level crossed. Only
+  numeric quota values count. No source fills quota yet, so this line stays silent until one does.
+
+The first read is a baseline and prints nothing, and an unchanged snapshot prints nothing. Each
+line starts with a clock stamp and holds only fixed labels, counts and sanitized names. At most
+6 lines print in any 60 seconds; changes beyond that are counted and reported in one later line
+("N more changes not shown (rate cap)"). The snapshot is read only through the same owner, mode
+and size checks as the other readers, so a file that fails them prints nothing. Start it with
+`fafo events --interval 5` (`--snapshot` and `--config` work as in the other commands).
+
 ### Claude pane
 
 The Claude Code pane ships in this repository as the mod in `mods/claude-fafo` (plugin name
@@ -184,12 +232,12 @@ behavior tests run locally with `claude plugin test mods/claude-fafo`.
 
 ### Configuration
 
-FAFO needs no config file. Without one, four local sources are enabled: `host`, `claude`,
-`codex` and `gemini`. `ollama`, `runners`, `copilot` and `codex_jobs` are off until configured. To change
+FAFO needs no config file. Without one, five local sources are enabled: `host`, `claude`,
+`codex`, `gemini` and `codex_quota`. `ollama`, `runners`, `copilot`, `codex_jobs` and `ledger` are off until configured. To change
 anything, copy `config.example.toml` somewhere and pass it with `--config PATH` to `run`,
 `doctor` or any render command; FAFO does not search for a config file on its own.
 
-Codex quota (`codex_quota`, off until you enable it): the 5-hour and weekly rate-limit windows
+Codex quota (`codex_quota`, on by default; set `enabled = false` in `[sources.codex_quota]` to turn it off): the 5-hour and weekly rate-limit windows
 Codex writes into its newest session rollout file, shown as the `codex` quota row (`5h` and `wk`
 percent used, `5h_resets_in_s`, `wk_resets_in_s`, `as_of`, `stale`). Options: `codex_home`
 (default `$CODEX_HOME`, else `~/.codex`) and `stale_after_s` (default 1800; an older reading keeps
@@ -208,6 +256,8 @@ not dimmed yet; read `stale` in the snapshot.
 
 Ollama: one `url`, or up to 8 `[[sources.ollama.servers]]` tables (`name`, `url`), polled on their own so one
 dead server never hides the others; its last rows stay and show their age. Each server's poll (two requests) has one deadline, min(6, `timeout_s` minus 0.5) seconds, always less than `timeout_s` (the Ollama `timeout_s` must be at least 1 second, a lower value is refused; 2.5 s for the `timeout_s = 3` in the example, 4.5 s for the default 5), with the servers polled in parallel; a hung server costs one abandoned daemon thread, never more. See `config.example.toml`.
+
+Runner keep-awake: `keepawake = true` on a runner host (it needs `ssh`) reads three facts in one call over the same read-only ssh alias: the live logind `HandleLidSwitch` value, the Wi-Fi power save state and the `ActiveState` of the `ra-runner-egress.service` unit. The commands are fixed in `src/fafo/sshro.py`. It is off by default, and a value that cannot be read is `unknown`. The snapshot carries them on each runner row as `lid`, `wifi` and `egress`; the terminal UI and the line do not show them yet, and job directory counts and the runner image are not read. An older reader refuses a snapshot that has these fields, so upgrade the readers with the collector.
 
 Helper processes: a session that runs many short helpers (`sleep`, `tail`, shells) would fill
 the screen, so the table, the terminal UI and the Claude pane show one summary row per session,
@@ -231,6 +281,18 @@ is counted as unreadable, and each folder the budget does not reach counts as no
 Job titles can contain your prompt text, so they are hidden unless `show_titles = true`; titles
 are never logged. The snapshot gains an optional `jobs` key, present only when this source ran,
 so snapshots without it are unchanged.
+
+A JSONL call ledger (`[sources.ledger]`): a file with one JSON object per line, reporting the
+entries dated today (local date), the age of the newest entry, and calls in flight. `ledger_path`
+is required and has no default. Only four keys are ever read from a row: `type`, `call_id`, `ts`
+and `job`. `ts` is an ISO-style timestamp (naive means local time); a row whose timestamp does not
+parse, or lies more than 60 seconds in the future, is counted as invalid. A call is in flight when
+a `call_start` row dated today has no `call_end` row with the same `call_id`. The last 2000 lines
+are read, from at most 1 MiB at the end of the file; a line over 4096 bytes is invalid and never
+parsed. `job` labels are cut to 40 characters and credential-masked; prompt text is never read.
+A missing file means nothing recorded. The file is opened without following links and must be a
+regular file you own, not group or world writable; anything else is refused and the source reports
+absent. The snapshot gains an optional `ledger` key, present only when this source ran.
 
 Shown titles are free text and masking is best effort. It covers token shapes, `key=value` and
 flag-value forms (`--token value`, including values split by tabs, newlines or other control
