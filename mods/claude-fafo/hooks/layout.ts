@@ -31,6 +31,8 @@ export type Shown = {
   expanded?: ReadonlySet<string>
   // The last prompt of this chat, already redacted and shortened; null or empty draws no row.
   recap?: string | null
+  // The context fill row of this chat (text and theme color); drawn after the recap row.
+  context?: { text: string; color?: string } | null
   collapsed?: ReadonlySet<string>
   // The person asked for every row: no row budget, the pane scrolls.
   showAll?: boolean
@@ -489,6 +491,7 @@ export function buildLines(shown: Shown, w: number, budget: number): Line[] {
   const rowsMax = shown.showAll === true ? Number.MAX_SAFE_INTEGER : budget
   const head: Line[] = []
   if (shown.recap) head.push({ text: fit(`recap: ${shown.recap}`, w), dim: true })
+  if (shown.context) head.push({ text: fit(shown.context.text, w), color: shown.context.color })
 
   const found = views ? findOwn(views, ownId) : null
   if (found) {

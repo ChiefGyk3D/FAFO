@@ -9,6 +9,10 @@ release may change behavior, and the notes say so.
 
 ### Added
 
+- The Claude pane shows a context row after the recap row for its own chat, `context 62% (124k of 200k)`, colored
+  like the quota rows (warning from 60 percent, error from 85) with `compact soon` appended from 85. It reads
+  `$.session.usage({ breakdown: 'summary' })` at `session.start` and each main-chat `turn.complete` (not subagent turns), locally, and is left out when
+  the call fails or the window is unknown. It never suggests clearing.
 - Claude pane: a dimmed `recap:` row at the top shows the last prompt of this chat as one short
   line. It comes from the prompt you type (`prompt.submit`, skipping command and meta prompts), with
   this chat's own transcript as a backup (read at start for a resumed chat, and after a turn when

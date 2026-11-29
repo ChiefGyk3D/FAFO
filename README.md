@@ -263,6 +263,10 @@ setup and the `viewsPath` option, and `docs/claude-pane-types.md` for the type d
 CI type-checks the mod's hooks with a pinned TypeScript (the `pane-typecheck` job, GYST `node-typecheck`). Its
 behavior tests run locally with `claude plugin test mods/claude-fafo`.
 
+The pane also shows one row for its own chat's context window under the recap row (`context 62% (124k of 200k)`,
+colored at 60 and 85 percent, with `compact soon` from 85). It is read locally from the session and is left out when
+the read fails.
+
 ### Configuration
 
 FAFO needs no config file. Without one, five local sources are enabled: `host`, `claude`,
