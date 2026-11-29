@@ -7,6 +7,15 @@ release may change behavior, and the notes say so.
 
 ## [Unreleased]
 
+### Fixed
+
+- `codex_quota` tries the 8 newest rollout files, newest first, until one has a rate-limit record,
+  so a short run that wrote no record no longer hides the quota row. The walk, file checks and
+  read caps are unchanged.
+- The `TOTAL` line's Claude count now sums the same processes the sessions block shows: each Claude
+  session's own process plus its helper processes. Helpers carry the `other` label, so the count
+  read 0 while sessions were busy.
+
 ### Added
 
 - A short hint line when a source is down, for example `down: ollama, last ok 3m`, in `fafo table`,
@@ -47,6 +56,7 @@ release may change behavior, and the notes say so.
 - The Claude pane header takes a text color from the provider of the current session: Claude and Codex
   have their own, other providers keep the default. The colors come from a fixed table in the mod; a
   color string in `views.json` is never used. Dark theme text colors only, no fills.
+
 
 ### Changed
 

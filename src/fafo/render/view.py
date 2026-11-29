@@ -819,7 +819,17 @@ def build_views(
 def _totals_view(snap: Snapshot, llms: list[LlmServer]) -> TotalsView:
     """Procs and CPU by agent, Codex worker activity, and the local servers' loaded models and
     in-flight calls. Unknown activity is counted as neither active nor idle."""
-    claude = [p for p in snap.procs if p.agent == "claude"]
+    # The collector labels only the four known agent names, so a Claude session's helpers are
+    # "other" and the session process itself is a Session row, not a Proc. Count both, once each.
+    claude_sessions = [s for s in snap.sessions if s.agent == "claude" and s.pid > 0]
+    session_pids = {s.pid for s in claude_sessions}
+    helpers = [
+        p
+        for p in snap.procs
+        if p.pid not in session_pids
+        and (p.agent == "claude" or (p.session_pid in session_pids and p.agent == "other"))
+    ]
+    claude = [*claude_sessions, *helpers]
     cpu = [c for p in claude if (c := _num(p.cpu)) is not None and c >= 0]
     return TotalsView(
         claude_procs=len(claude),

@@ -298,7 +298,7 @@ def test_total_line_counts_each_provider_in_golden_snapshot():
     lines = format_table(views(), 144).splitlines()
     total = [line for line in lines if line.startswith("TOTAL")]
     assert total == [
-        "TOTAL  claude 3 procs 3% cpu  codex 0 active 0 idle  ollama 1 loaded 1 in-flight  gemini 1 procs"
+        "TOTAL  claude 6 procs 12% cpu  codex 0 active 0 idle  ollama 1 loaded 1 in-flight  gemini 1 procs"
     ]
 
 
@@ -322,7 +322,7 @@ def test_total_line_counts_codex_activity_and_skips_unknown():
 
 def test_total_line_drops_trailing_segments_to_fit_width():
     line = next(x for x in format_table(views(), 80).splitlines() if x.startswith("TOTAL"))
-    assert line == "TOTAL  claude 3 procs 3% cpu  codex 0 active 0 idle  ollama 1 loaded 1 in-flight"
+    assert line == "TOTAL  claude 6 procs 12% cpu  codex 0 active 0 idle"
     assert len(line) <= 80
 
 
@@ -363,3 +363,41 @@ def test_unreadable_image_is_never_shown_as_a_fact():
     assert "image unknown" not in out and "image" not in out
     lines = [ln for ln in out.splitlines() if ln.startswith(("  r1:", "  r2:"))]
     assert lines == ["  r2: 2 job dirs"]
+def _total_line(snap: Snapshot) -> str:
+    return next(x for x in format_table(views(snap), 200).splitlines() if x.startswith("TOTAL"))
+
+
+def _live_shaped_snapshot() -> Snapshot:
+    """Claude sessions whose helpers are labelled "other" (the collector labels only the four
+    known agent names), one Codex worker under a session, one stray process, no claude-labelled proc."""
+    snap = golden_snapshot()
+    snap.sessions = [
+        sess(100, SID_A, "src-1", "alpha"),
+        sess(200, SID_B, "src-2", "beta"),
+        sess(0, "run-9", "agent-run", "alpha", agent="copilot"),
+    ]
+    snap.procs = [proc(110 + i, 100, agent="other", cmd="node helper") for i in range(4)]
+    snap.procs += [proc(210 + i, 200, agent="other", cmd="node helper") for i in range(2)]
+    snap.procs += [
+        proc(120, 100, agent="codex", cmd="codex exec"),
+        proc(900, None, agent="other", cmd="unrelated"),  # not under any session: not Claude
+    ]
+    return snap
+
+
+def test_total_counts_helpers_and_session_processes_of_claude_sessions():
+    # FAFO#147: helpers hang under their session as "other"; TOTAL read 0 procs while the
+    # sessions block showed them. 2 session processes + 6 helpers; cpu 2*3.0 + 6*1.0.
+    line = _total_line(_live_shaped_snapshot())
+    assert "claude 8 procs 12% cpu" in line
+
+
+def test_total_claude_does_not_count_other_agents_or_sessions_of_other_agents():
+    line = _total_line(_live_shaped_snapshot())
+    assert "claude 8 procs" in line  # not 9 (codex worker) and not 10 (copilot run, stray proc)
+
+
+def test_total_claude_counts_a_process_once():
+    snap = _live_shaped_snapshot()
+    snap.procs.append(proc(100, 100, agent="claude", cmd="claude"))  # the session's own pid
+    assert "claude 8 procs" in _total_line(snap)
