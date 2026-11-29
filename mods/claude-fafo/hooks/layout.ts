@@ -1,7 +1,7 @@
 // Turns parsed views into plain text lines that fit a width. Pure: no engine calls.
 // Every line is cut to the width in terminal cells, so the pane never overflows.
 import { findOwn } from './views'
-import type { Child, Group, Project, QuotaRow, QuotaLevel, Sess, Views } from './views'
+import type { Attached, Child, Group, Project, QuotaRow, QuotaLevel, Sess, Views } from './views'
 
 // `press` marks a project header: the pane draws it as a Button that toggles that project (`open`
 // is its state, `focus` asks for the keyboard ring to start there). `all` marks the Button that
@@ -293,7 +293,35 @@ export function defaultProject(views: Views, ownId: string | null): string | nul
   return best ? keyOf(best) : null
 }
 
-type Entry = { lines: Line[]; keep: boolean; isSession: boolean; own: boolean; project: number }
+type Entry = {
+  lines: Line[]
+  keep: boolean
+  isSession: boolean
+  own: boolean
+  project: number
+  attached?: true
+}
+
+// The one-line project header: the name and MAIN summary, then a count per block that has rows
+// (`| other AI: ollama 1 busy | CI: 2 jobs running`). Same text as view.project_header.
+export function projectHeader(p: Project): string {
+  const parts = [`${p.name}  ${p.summary}${p.issue ? '  !' : ''}`]
+  if (p.otherAiSummary !== '') parts.push(`other AI: ${p.otherAiSummary}`)
+  if (p.ciSummary !== '') parts.push(`CI: ${p.ciSummary}`)
+  return parts.join('  |  ')
+}
+
+// A labeled block of attached rows; no rows draws nothing, not even the label.
+function attachedLines(label: string, rows: Attached[], hidden: number, w: number): Line[] {
+  if (rows.length === 0) return []
+  const out: Line[] = [{ text: fit(`  ${label}`, w), bold: true, dim: true }]
+  for (const r of rows) {
+    const text = `    ${r.kind}  ${r.text}${r.state !== '' ? '  ' + r.state : ''}`
+    out.push({ text: fit(text, w), dim: r.stale, color: r.state === 'busy' ? STATE_COLOR.busy : undefined })
+  }
+  if (hidden > 0) out.push({ text: fit(`    +${hidden} more`, w), dim: true })
+  return out
+}
 
 // Sessions grouped by project: a header (a Button), one line per session, and child lines only
 // for a flagged session, or every child once the person expanded the project. When the lines
@@ -316,7 +344,7 @@ function projectBody(views: Views, projects: Project[], ownId: string | null, w:
     const members = p.pids.map(pid => byPid.get(pid)).filter((s): s is Sess => !!s)
     const open = isOpen(p.key || p.name)
     const glyph = open ? '▾' : '▸'
-    const head = `${glyph} ${p === mine ? OWN_MARK + ' ' : ''}${p.name}  ${p.summary}${p.issue ? '  !' : ''}`
+    const head = `${glyph} ${p === mine ? OWN_MARK + ' ' : ''}${projectHeader(p)}`
     entries.push({
       lines: [{
         text: fit(head, w),
@@ -331,31 +359,49 @@ function projectBody(views: Views, projects: Project[], ownId: string | null, w:
       own: false,
       project: pi,
     })
+    // MAIN is labeled only when another block follows; alone it needs no label and no indent.
+    const labeled = open && (p.otherAi.length > 0 || p.ci.length > 0)
+    if (labeled && members.length > 0) {
+      entries.push({
+        lines: [{ text: fit(`  MAIN${p.main !== '' ? ' ' + p.main : ''}`, w), bold: true, dim: true }],
+        keep: true, isSession: false, own: false, project: pi,
+      })
+    }
     for (const s of members) {
       const isOwn = ownId !== null && s.sessionId === ownId
       const out: Line[] = [{
-        text: fit((isOwn ? '> ' : '  ') + render(sc, lineCell(s, '')), w),
+        text: fit((labeled ? (isOwn ? '  > ' : '    ') : (isOwn ? '> ' : '  ')) + render(sc, lineCell(s, '')), w),
         color: isOwn ? 'claude' : s.issue ? 'error' : STATE_COLOR[s.state],
         bold: isOwn,
         dim: s.stale,
       }]
-      const kids = open ? s.children : s.issueChildren
+      const kidIndent = labeled ? '      ' : '    '
+      const kids = (open ? s.children : s.issueChildren).filter(c => !c.otherAi)
       for (const c of kids) {
         out.push(c.reason !== ''
           ? issueLine(c, w)
-          : { text: fit('    ' + render(pc, procCell(c)), w), dim: c.stale || s.stale })
+          : { text: fit(kidIndent + render(pc, procCell(c)), w), dim: c.stale || s.stale })
       }
-      if (open && s.childrenHidden > 0) out.push({ text: fit(`    +${s.childrenHidden} more`, w), dim: true })
+      if (open && s.childrenHidden > 0) out.push({ text: fit(`${kidIndent}+${s.childrenHidden} more`, w), dim: true })
       if (open && s.collapsed > 0) {
         const names = s.collapsedNames.length > 0 ? ` (${s.collapsedNames.join(', ')})` : ''
-        out.push({ text: fit(`    +${s.collapsed} helpers${names}`, w), dim: true })
+        out.push({ text: fit(`${kidIndent}+${s.collapsed} helpers${names}`, w), dim: true })
       }
       entries.push({ lines: out, keep: isOwn || s.issue !== '', isSession: true, own: isOwn, project: pi })
+    }
+    if (open) {
+      for (const lines of [
+        attachedLines('OTHER AI', p.otherAi, p.otherAiHidden, w),
+        attachedLines('CI', p.ci, p.ciHidden, w),
+      ]) {
+        if (lines.length > 0) entries.push({ lines, keep: false, isSession: false, own: false, project: pi, attached: true })
+      }
     }
   }
   let total = entries.reduce((n, e) => n + e.lines.length, 0)
   let dropped = 0
-  const over = () => total + tail + (dropped > 0 ? 1 : 0) > room
+  let droppedAttached = 0
+  const over = () => total + tail + (dropped > 0 ? 1 : 0) + (droppedAttached > 0 ? 1 : 0) > room
   // From the end, one rule at a time, until it fits: plain sessions, then the child lines of
   // flagged sessions, then flagged sessions (never the own one), then project headers left empty.
   const pass = (fn: (e: Entry) => boolean) => {
@@ -364,6 +410,13 @@ function projectBody(views: Views, projects: Project[], ownId: string | null, w:
       if (e && e.lines.length > 0) fn(e)
     }
   }
+  pass(e => {
+    if (e.attached !== true) return false
+    total -= e.lines.length
+    droppedAttached += 1
+    e.lines = []
+    return true
+  })
   pass(e => {
     if (!e.isSession || e.keep) return false
     total -= e.lines.length
@@ -394,6 +447,7 @@ function projectBody(views: Views, projects: Project[], ownId: string | null, w:
   // Rows the pane dropped can be revealed (the all Button); sessions the collector left out of the
   // file cannot, so they stay a plain dim line.
   if (dropped > 0) out.push({ text: fit(`  +${dropped} more sessions`, w), all: true })
+  if (droppedAttached > 0) out.push({ text: fit(`  +${droppedAttached} other AI or CI blocks`, w), all: true })
   if (views.sessionsHidden > 0) {
     out.push({ text: fit(`  +${views.sessionsHidden} more sessions not in the file`, w), dim: true })
   }
@@ -509,7 +563,11 @@ function extraLines(views: Views, w: number): Line[] {
   if (views.runners.length > 0) {
     out.push({ text: fit('RUNNERS', w), bold: true })
     for (const r of views.runners.slice(0, 4)) {
-      const t = [r.name, r.state, r.repo, r.step, r.elapsed].filter(Boolean).join(' ')
+      // A job already under a project's CI block is not repeated here, only pointed at.
+      const t = (r.project !== ''
+        ? [r.name, r.state, `job under ${r.project} CI`, r.elapsed]
+        : [r.name, r.state, r.repo, r.step, r.elapsed]
+      ).filter(Boolean).join(' ')
       out.push({ text: fit('  ' + t, w), dim: r.stale })
     }
   }

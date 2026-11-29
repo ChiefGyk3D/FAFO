@@ -64,8 +64,14 @@ This matches the collector's default. If you pointed the collector somewhere els
 - A health line (per source status and age), then host load. When a source is down, one line above
   it reads `down: <source>, last ok <age>` (from the `hint` key of `views.json`); nothing shows while
   every source is ok.
-- Sessions grouped by project. Each project has a header button (`▸ name  7 sessions: 2 busy, 4 idle, 1 unknown`,
-  with a trailing `!` when a session has an issue) and one line per session: the current one marked `>`,
+- Sessions grouped by project, the project holding this chat first. Each project has a header button
+  (`▸ name  7 sessions: 2 busy, 4 idle, 1 unknown`, with a trailing `!` when a session has an issue, then
+  `| other AI: ollama 1 busy | CI: 1 job running` for each block that has rows). An open project with
+  another block draws labeled blocks: `MAIN <agent>` (its sessions), `OTHER AI` (an Ollama call, Codex or
+  Gemini process, or Copilot task tied to the project) and `CI` (runner jobs of the project's repo). A
+  block with no rows is not drawn, and a row the collector cannot tie to a project stays under
+  `UNATTACHED`. When rows run short the OTHER AI and CI blocks are cut before any session line
+  (`+N other AI or CI blocks`). A file without the block keys draws as before. Session lines: and one line per session: the current one marked `>`,
   name (the pid in parentheses when two share a name), state, task, age, CPU and memory totals and a helper
   count. Commands are hidden unless a session has an issue (a process at 50 percent CPU or 1024 MB or more):
   the line then shows `! <program> <cpu or mem>` and only the offending command is listed under it, with the

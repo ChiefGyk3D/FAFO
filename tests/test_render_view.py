@@ -108,12 +108,21 @@ def test_unowned_codex_gemini_other_in_own_groups():
 
 
 def test_copilot_cloud_rows_in_own_group_not_under_sessions():
-    cloud = sess(0, "run-1", "agent-run", "alpha", agent="copilot", state="busy")
+    # a cloud run of a repo no session has stays in its own group (unattached), never a session
+    cloud = sess(0, "run-1", "agent-run", "other-repo", agent="copilot", state="busy")
     v = build_views(snap(sessions=[sess(100, SID_A, "src-1", "alpha"), cloud]), NOW)
     assert [n.name for n in v.sessions] == ["src-1"]
     groups = {g.name: g for g in v.unattached}
     assert list(groups) == ["copilot cloud"]
     assert [n.name for n in groups["copilot cloud"].sessions] == ["agent-run"]
+
+
+def test_copilot_cloud_row_of_a_session_project_moves_to_that_projects_other_ai():
+    cloud = sess(0, "run-1", "agent-run", "alpha", agent="copilot", state="busy")
+    v = build_views(snap(sessions=[sess(100, SID_A, "src-1", "alpha"), cloud]), NOW)
+    assert [n.name for n in v.sessions] == ["src-1"]
+    assert v.unattached == []
+    assert [r.kind for r in v.projects[0].other_ai] == ["copilot"]
 
 
 def test_current_session_first_marked_and_banner():

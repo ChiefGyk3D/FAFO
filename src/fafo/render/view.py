@@ -54,6 +54,7 @@ CHILD_CPU_ISSUE_PCT = 50.0  # percent of one core
 CHILD_MEM_ISSUE_MB = 1024
 MAX_ISSUE_CHILDREN = 8  # offending child rows kept per session; the flag counts the rest
 MAX_HELPER_NAMES = 3
+MAX_ATTACHED = 16  # rows per OTHER AI or CI block of one project; the summary counts them all
 
 UNKNOWN = "?"
 NO_COLLECTOR_TEXT = "collector not running"
@@ -214,6 +215,9 @@ class ProcNode:
     # Time since the process started; set for unattached rows only, "" unknown. It ticks every
     # second, so it stays out of equality: the TUI compares views to skip rebuilds.
     elapsed: str = field(default="", compare=False)
+    # True when the process is another AI's (codex, gemini) owned by a session: it is listed in
+    # its project's OTHER AI block, so the session's own process list leaves it out.
+    other_ai: bool = False
 
 
 @dataclass(frozen=True)
@@ -278,9 +282,23 @@ class SessionNode:
 
 
 @dataclass
+class AttachedRow:
+    """One row attached to a project that is not one of its sessions: another AI at work
+    (kind ollama, codex, gemini, copilot) or a CI job (kind runner)."""
+
+    kind: str
+    text: str
+    state: str = ""
+    stale: bool = False
+
+
+@dataclass
 class ProjectGroup:
     """One project's sessions in display order. `pids` lists the shown sessions (see
-    project_sessions); counts and `summary` cover every session of the project."""
+    project_sessions); counts and `summary` cover every session of the project. The project
+    has three blocks: MAIN (its sessions, labeled with `main`, the session's own AI), OTHER AI
+    (`other_ai`, capped rows; `other_ai_summary` counts them all) and CI (`ci`, `ci_summary`).
+    A block with no rows has an empty summary and is never drawn."""
 
     name: str
     summary: str  # `7 sessions: 2 busy, 4 idle, 1 unknown`
@@ -290,6 +308,13 @@ class ProjectGroup:
     busy: int = 0
     pids: list[int] = field(default_factory=list)
     hidden: int = 0  # sessions of this project past the display cap
+    main: str = ""  # the agent of the own session (else the first session): `claude`
+    other_ai: list[AttachedRow] = field(default_factory=list)
+    other_ai_summary: str = ""  # `ollama 1 busy, codex 2 procs`; "" when nothing is attached
+    other_ai_hidden: int = 0  # attached rows past the cap
+    ci: list[AttachedRow] = field(default_factory=list)
+    ci_summary: str = ""  # `2 jobs running`
+    ci_hidden: int = 0
 
 
 @dataclass
@@ -342,6 +367,17 @@ class RunnerView:
     stale: bool = False
     jobs: int | None = None  # second-alias facts; shown only when known (see runner_facts)
     image: str = ""
+    # Key of the project whose CI block lists this runner's job ("" when it cannot be tied to
+    # one); the renderers then point to that CI block instead of repeating the job.
+    project_key: str = ""
+    # Name of that project; the renderers show `job under <project> CI` instead of repeating
+    # the job fields (repo, workflow, job, step), and keep the machine facts (state, load, mem, disk).
+    project: str = ""
+
+
+def runner_pointer(r: RunnerView) -> str:
+    """The text that stands in for a runner's job fields when its job is in a project's CI block."""
+    return f"job under {r.project} CI"
 
 
 @dataclass
@@ -477,6 +513,16 @@ def tidy_cmd(cmd: str) -> str:
     if len(words) < 2:
         return cmd
     return " ".join([words[0], *(w for w in words[1:] if w != PLACEHOLDER)])
+
+
+_OTHER_AI_AGENTS = ("codex", "gemini")
+
+
+def _owned_node(p: Proc, all_stale: bool, snap_age: str) -> ProcNode:
+    """A process owned by a session; another AI's process is marked for the OTHER AI block."""
+    node = _proc_node(p, all_stale, snap_age)
+    node.other_ai = p.agent in _OTHER_AI_AGENTS
+    return node
 
 
 def _proc_node(p: Proc, all_stale: bool, snap_age: str, now: float | None = None) -> ProcNode:
@@ -650,8 +696,9 @@ def project_id(source: str, value: str) -> str:
 def _project_groups(
     nodes: list[tuple[Session, SessionNode]], shown: set[int]
 ) -> list[ProjectGroup]:
-    """Projects with an issue first, then those with a busy session, then by name; inside a
-    project busy sessions first, then the most recently started. Counts cover every session."""
+    """The project of the current session first, then projects with an issue, then those with a
+    busy session, then by name; inside a project busy sessions first, then the most recently
+    started. Counts cover every session."""
     by_project: dict[tuple[str, str], list[tuple[Session, SessionNode]]] = {}
     for pair in nodes:  # the full project value groups; the capped label is display only
         by_project.setdefault((pair[0].project.value, pair[0].project_source), []).append(pair)
@@ -672,10 +719,23 @@ def _project_groups(
             busy=busy,
             pids=pids,
             hidden=len(mnodes) - len(pids),
+            main=next((n.agent for n in mnodes if n.is_current), mnodes[0].agent),
         )
         rank = 0 if issue else 1 if busy else 2
-        keyed.append(((rank, not any(n.is_current for n in mnodes), name.lower()), group))
+        keyed.append(((not any(n.is_current for n in mnodes), rank, name.lower()), group))
     return [g for _, g in sorted(keyed, key=lambda kg: kg[0])]
+
+
+def project_header(g: ProjectGroup) -> str:
+    """One line for a project: its name, the MAIN summary, then a count per attached block
+    (`| other AI: ollama 1 busy | CI: 2 jobs running`). A block with nothing attached is absent.
+    Table, pane and TUI all draw this line."""
+    parts = [f"{g.name}  {g.summary}{'  !' if g.issue else ''}"]
+    if g.other_ai_summary:
+        parts.append(f"other AI: {g.other_ai_summary}")
+    if g.ci_summary:
+        parts.append(f"CI: {g.ci_summary}")
+    return "  |  ".join(parts)
 
 
 def project_sessions(views: Views, group: ProjectGroup) -> list[SessionNode]:
@@ -688,7 +748,8 @@ def shown_children(node: SessionNode, expand: bool) -> list[ProcNode]:
     """THE collapsed-by-default decision, for every surface: only the offending children
     unless the surface expands the session's project; expanded is every process, the folded
     helpers included (each list is capped, the counts say what is past the cap)."""
-    return [*node.children, *node.helpers] if expand else node.issue_children
+    rows = [*node.children, *node.helpers] if expand else node.issue_children
+    return [c for c in rows if not c.other_ai]
 
 
 def _cap_sessions(ordered: list[SessionNode], limit: int | None = None) -> list[SessionNode]:
@@ -900,6 +961,100 @@ def runner_facts(r) -> str:
     return ", ".join(parts)
 
 
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+def _other_ai_summary(counts: Counter[str]) -> str:
+    """`ollama 1 busy, codex 2 procs, copilot 1 task`: one count per source, in a fixed order."""
+    parts = []
+    for kind in ("ollama", "codex", "gemini", "copilot"):
+        n = counts[kind]
+        if n:
+            parts.append(f"ollama {n} busy" if kind == "ollama" else f"{kind} {_plural(n, 'task' if kind == 'copilot' else 'proc')}")
+    return ", ".join(parts)
+
+
+def _attach(
+    groups: list[ProjectGroup],
+    nodes: list[tuple[Session, SessionNode]],
+    cloud: list[tuple[Session, SessionNode]],
+    owned: dict[int, list[Proc]],
+    llms: list[tuple[LlmServer, LlmView]],
+    runners: list[Runner],
+    runner_views: list[RunnerView],
+    all_stale: bool,
+    snap_age: str,
+    now: float,
+) -> list[SessionNode]:
+    """Fill each project's OTHER AI and CI blocks. A row is attached only when the source says
+    which project it belongs to: an ollama call by the pid of a known session, a codex or gemini
+    process owned by a session, a copilot task by its configured repo, a runner job by its repo.
+    Names match a project only when the project is a repo name (live or last known), never a
+    folder name. Returns the copilot nodes no project claims (they stay unattached)."""
+    by_key = {g.key: g for g in groups}
+    pid_key = {s.pid: project_id(s.project_source, s.project.value) for s, _ in nodes}
+    name_key: dict[str, str] = {}
+    for s, _ in nodes:  # a live repo wins over the same name seen as a last-known repo
+        if s.project_source == "folder" or not s.project.value:
+            continue
+        key = project_id(s.project_source, s.project.value)
+        if s.project.value not in name_key or s.project_source == "live":
+            name_key[s.project.value] = key
+    ai: dict[str, list[AttachedRow]] = {}
+    counts: dict[str, Counter[str]] = {}
+    ci: dict[str, list[AttachedRow]] = {}
+
+    def add_ai(key: str, row: AttachedRow) -> None:
+        ai.setdefault(key, []).append(row)
+        counts.setdefault(key, Counter())[row.kind] += 1
+
+    for s, node in nodes:
+        key = pid_key[s.pid]
+        for p in sorted(owned.get(s.pid, []), key=lambda p: p.pid):
+            if p.agent in ("codex", "gemini"):
+                pn = _proc_node(p, all_stale, snap_age)
+                add_ai(key, AttachedRow(
+                    p.agent, f"{tidy_cmd(pn.cmd)}  pid {pn.pid}  {pn.cpu}  {pn.rss}",
+                    pn.activity if pn.activity in ("active", "idle") else "", pn.stale,
+                ))
+    for srv, lv in llms:
+        for i, call in enumerate(srv.inflight):
+            key = pid_key.get(call.session_pid) if call.session_pid is not None else None
+            if key is not None:
+                model = lv.inflight[i].model if i < len(lv.inflight) else _s(call.model, _CAP_NAME)
+                where = f"  on {lv.name}" if lv.label else ""
+                add_ai(key, AttachedRow("ollama", f"{model}{where}", "busy", lv.stale))
+    unclaimed: list[SessionNode] = []
+    for s, node in cloud:
+        key = name_key.get(s.project.value)
+        if key is None:
+            unclaimed.append(node)
+            continue
+        add_ai(key, AttachedRow("copilot", f"{node.name or node.task}  {node.task}".strip(), node.state, node.stale))
+    for r, rv in zip(runners, runner_views):
+        key = name_key.get(r.repo.rsplit("/", 1)[-1]) if r.repo else None
+        if key is None:
+            continue
+        rv.project_key = key
+        rv.project = by_key[key].name if key in by_key else ""
+        text = "  ".join(x for x in (rv.name, rv.workflow, rv.job, f"step {rv.step}" if rv.step else "", rv.elapsed) if x)
+        ci.setdefault(key, []).append(AttachedRow("runner", text, rv.state, rv.stale))
+    for key, rows in ai.items():
+        g = by_key.get(key)
+        if g is not None:
+            g.other_ai = rows[:MAX_ATTACHED]
+            g.other_ai_hidden = max(0, len(rows) - MAX_ATTACHED)
+            g.other_ai_summary = _other_ai_summary(counts[key])
+    for key, rows in ci.items():
+        g = by_key.get(key)
+        if g is not None:
+            g.ci = rows[:MAX_ATTACHED]
+            g.ci_hidden = max(0, len(rows) - MAX_ATTACHED)
+            g.ci_summary = f"{_plural(len(rows), 'job')} running"
+    return unclaimed
+
+
 def build_views(
     snap: Snapshot | None,
     now: float,
@@ -944,11 +1099,11 @@ def build_views(
 
     # Sessions: cloud runs (pid 0, copilot) are their own group, not Claude sessions.
     nodes: list[tuple[Session, SessionNode]] = []
-    cloud: list[SessionNode] = []
+    cloud: list[tuple[Session, SessionNode]] = []
     for s in snap.sessions:
         node = _session_node(s, now, stale_after_s, all_stale, snap_age)
         if s.pid == 0 and s.agent == "copilot":
-            cloud.append(node)
+            cloud.append((s, node))
         else:
             nodes.append((s, node))
 
@@ -975,9 +1130,12 @@ def build_views(
         bad = _offenders(mine)
         node.issue = _flag_text(bad)
         node.issue_children = [
-            _proc_node(p, all_stale, snap_age) for p in bad[:MAX_ISSUE_CHILDREN]
+            _owned_node(p, all_stale, snap_age) for p in bad[:MAX_ISSUE_CHILDREN]
         ]
-        hidden = len(mine) - len(node.issue_children)
+        # Other AI's processes are listed in the project's OTHER AI block, never as session helpers.
+        hidden = sum(p.agent not in _OTHER_AI_AGENTS for p in mine) - len(
+            [c for c in node.issue_children if not c.other_ai]
+        )
         if hidden > 0:
             node.helper_text = f"{'+' if node.issue_children else ''}{hidden} helpers"
     _label_names([n for _, n in nodes])
@@ -986,15 +1144,19 @@ def build_views(
     shown = _cap_sessions(ordered, unlimited if show_all else None)
     projects = _project_groups(nodes, {n.pid for n in shown})
     for node in shown:
-        procs = sorted(owned.get(node.pid, []), key=lambda p: p.pid)
+        # Codex and Gemini processes of a session render in OTHER AI (see shown_children), so they
+        # must not count toward the per-session cap or the "+N more" count.
+        procs = sorted(
+            (p for p in owned.get(node.pid, []) if p.agent not in _OTHER_AI_AGENTS), key=lambda p: p.pid
+        )
         visible, folded = _split_helpers(procs, policy)
-        node.children = [_proc_node(p, all_stale, snap_age) for p in visible[:max_children]]
+        node.children = [_owned_node(p, all_stale, snap_age) for p in visible[:max_children]]
         node.children_hidden = max(0, len(visible) - max_children)
         if folded:
             top = sorted(Counter(_exe(p.cmd) for p in folded).items(), key=lambda kv: (-kv[1], kv[0]))
             node.collapsed = len(folded)
             node.collapsed_names = [f"{n} x{c}" for n, c in top[:MAX_HELPER_NAMES]]
-            node.helpers = [_proc_node(p, all_stale, snap_age) for p in folded[:max_children]]
+            node.helpers = [_owned_node(p, all_stale, snap_age) for p in folded[:max_children]]
             node.helpers_hidden = max(0, len(folded) - max_children)
 
     groups: dict[str, Group] = {}
@@ -1006,10 +1168,6 @@ def build_views(
         else:
             g.hidden += 1
     unattached = [groups[n] for n in _GROUP_ORDER if n in groups]
-    if cloud:
-        cloud.sort(key=lambda n: (n.project.lower(), n.name.lower()))
-        hidden = max(0, len(cloud) - max_group_rows)
-        unattached.append(Group(CLOUD_GROUP, sessions=cloud[:max_group_rows], hidden=hidden))
 
     names = {s.pid: n.name or n.project or f"pid {s.pid}" for s, n in nodes}
     shown_llms = snap.llms[:MAX_LLM_SERVERS]
@@ -1040,6 +1198,15 @@ def build_views(
         )
         for r in snap.runners[:MAX_RUNNERS]
     ]
+
+    cloud_left = _attach(
+        projects, nodes, cloud, owned, list(zip(shown_llms, llms)),
+        snap.runners[:MAX_RUNNERS], runners, all_stale, snap_age, now,
+    )
+    if cloud_left:
+        cloud_left.sort(key=lambda n: (n.project.lower(), n.name.lower()))
+        hidden = max(0, len(cloud_left) - max_group_rows)
+        unattached.append(Group(CLOUD_GROUP, sessions=cloud_left[:max_group_rows], hidden=hidden))
 
     host = _host_view(snap.host)
     jobs = _jobs_view(snap.jobs) if snap.jobs is not None else None

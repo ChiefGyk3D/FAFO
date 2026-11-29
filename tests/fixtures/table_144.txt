@@ -4,10 +4,11 @@ sources: claude ok 2s  runners stale 6s
 you are here: src-2 | beta-service | input needed | pid 200 | waiting
 
 SESSIONS
-  reach-alpha  1 session: busy
-    src-1        busy       PR 482 review fix  1h12m  cpu 5%  532M  2 helpers
   beta-service  1 session: waiting
   > src-2        waiting    input needed       1h12m  cpu 4%  522M  1 helpers
+        201  ruff check  1%  10M
+  reach-alpha  1 session: busy  |  other AI: ollama 1 busy
+    src-1        busy       PR 482 review fix  1h12m  cpu 5%  532M  2 helpers
   gamma-tool  1 session: idle
     src-3        idle ~40s                     1h12m  cpu 3%  512M
 

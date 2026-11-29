@@ -31,8 +31,7 @@ Session). The same snapshot, with a cursor, folding and a filter.
 
 ![fafo line: cl 2/6 cx 1/1 ol 1/1 rn 1/2](docs/images/line.png)
 
-Claude pane: screenshots of the pane will be added after the pane changes listed under "Coming
-next" (#184) are merged.
+Claude pane: screenshots of the pane will be added later.
 
 ## Quickstart
 
@@ -79,13 +78,29 @@ when two sessions share a name), state, task, age, the CPU and memory TOTAL of t
 its processes, and a helper count. Child process lines are hidden unless the session has an
 issue: one of its processes is at or over 50 percent CPU or 1024 MB of memory. A flagged session
 shows `! <program> <cpu or mem>` on its line and only the offending process lines below it, with
-the reason. Projects with an issue or a busy session come first; inside a project, busy sessions
-first, then the most recently started. When there are more sessions than the display cap, the
+the reason. The project holding the current session comes first, then projects with an issue or a busy session;
+inside a project, busy sessions first, then the most recently started. When there are more sessions than the display cap, the
 current and flagged sessions are kept and a `+N more sessions` line gives the hidden count. The
 limits are constants in `src/fafo/render/view.py` (`CHILD_CPU_ISSUE_PCT`, `CHILD_MEM_ISSUE_MB`),
 not settings. To see every process, folded helpers included: `fafo table --expand` (all projects) or
 `fafo table --project NAME` (one project: NAME is its full name, its stable key from `views.json`, or its shown name; a shown name that fits two projects expands neither and lists their keys). A source that is down shows in the down line at the
-top, never as a flag on a session. Rows past a display cap (200 sessions, 256 rows per unattached
+top, never as a flag on a session.
+
+Each project has up to three labeled blocks. MAIN is its sessions (labeled with the session's own AI,
+such as `MAIN claude`). OTHER AI lists the other AI work tied to that project: an Ollama call made by
+one of its sessions (`session_pid` from the lease ledger), a Codex or Gemini process one of its sessions
+owns, and a Copilot task of the repo (by its configured repo name). CI lists the runner jobs of the
+project's repo (runner repo name equals the project name). A row attaches only when its source says which
+project it belongs to; a name matches only a project that is a repo name (live or last known), never a
+folder name. Anything else is not guessed: it stays under `UNATTACHED`, listed last. A block with no rows
+is never printed, and a source that is not enabled has no rows. The project header carries a one-line
+count per block (`| other AI: ollama 1 busy, codex 2 procs | CI: 1 job running`). The own project starts
+open with the labeled blocks (`MAIN` is labeled once another block follows); other projects show the
+header counts and one line per session, and open with `fafo table --project NAME` or `--expand`. The
+machine-wide LOCAL LLM and RUNNERS sections stay as before: they are the servers and runner machines.
+A runner whose job is listed in a project's CI block keeps its machine row (state, load, memory, disk) but
+shows `job under <project> CI` in place of the repo, workflow, job and step, so a job is never printed twice
+(`fafo table`, the Claude pane and the terminal UI alike). Rows past a display cap (200 sessions, 256 rows per unattached
 group, 256 processes per session) show as `+N more`, and the table ends with a line naming the flag:
 `fafo table --all` lifts those caps and shows every row (rows a source itself left out of the
 snapshot stay out). A masked command that is only placeholders shows as the program name:
@@ -306,6 +321,7 @@ the read fails.
 The first row is a bold `THIS CHAT: <project>` and the project header that holds this chat carries a `★`, so several
 open tabs can be told apart. The head order is identity, recap, context, then the AI quota rows (moved up from the
 bottom; none dropped or repeated), then the rest. Groups of processes that no chat owns are headed `UNATTACHED`.
+Each project that is open in the pane shows its labeled `MAIN`, `OTHER AI` and `CI` blocks, as the table does.
 
 ### Configuration
 
@@ -490,13 +506,6 @@ The text views are drawn as SVG, the TUI uses Textual's own SVG export, and `--p
 SVG with headless Chromium when it is installed (otherwise only the SVG files are written).
 `tests/test_screenshots_denylist.py` checks the images and the fixture for home paths, private
 addresses, host suffixes, e-mail addresses and token shapes.
-
-### Coming next
-
-One pane change is still in an open pull request and is not part of the current release: `MAIN`, `OTHER AI` and
-`CI` blocks (#184). The pane refresh script (`scripts/install_pane.sh`), scrolling with a key hint, readable
-process kind labels, the model-written recap and the identity row, star marker, quota rows under the context row and
-`UNATTACHED` heading are described under "Claude pane" and "Refresh the installed copy".
 
 Status: early development. See `docs/superpowers/specs/` for the design and
 `docs/superpowers/plans/` for the implementation plan.

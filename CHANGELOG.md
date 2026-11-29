@@ -9,6 +9,15 @@ release may change behavior, and the notes say so.
 
 ### Added
 
+- Projects have three labeled blocks (#182): MAIN (its sessions, labeled with the session's own AI), OTHER AI (an
+  Ollama call from one of its sessions, a Codex or Gemini process one of its sessions owns, a Copilot task of the
+  repo) and CI (runner jobs of the repo). Rows attach only when the source names the project (a session pid, an
+  owning session, a configured repo name matching a live or last-known repo project, never a folder name); the rest
+  stays `UNATTACHED`, listed last. An empty block is never drawn. The project header carries one count per block.
+  `fafo table`, the Claude pane and the terminal UI draw it from the same `views.json` keys (additive, schema 2):
+  `main`, `other_ai`, `ci` and their `*_summary` and `*_hidden` per project, `other_ai` on a process row and
+  `project_key` and `project` (the project name) on a runner row. The own project comes first and starts open (`fafo table` too).
+
 - Claude pane (#178): the first row is a bold `THIS CHAT: <project>`, and the project header that holds this chat
   carries a `★`, so several open tabs can be told apart. The head order is now identity, recap, context, then the
   AI quota rows, then the rest (the quota rows moved up from the bottom; none dropped or repeated).
@@ -35,6 +44,14 @@ release may change behavior, and the notes say so.
 
 ### Changed
 
+- Project blocks (#182): a runner whose job is in a project's CI block keeps its machine row in RUNNERS but shows
+  `job under <project> CI` instead of the repo, workflow, job and step (table, pane, terminal UI); `views.json` still
+  carries every field. Codex and Gemini processes owned by a session no longer count toward the session's process cap
+  or its `+N more processes` line.
+- Project blocks (#182): a Copilot cloud task whose repo is a session's project moves from the `copilot cloud`
+  unattached group into that project's OTHER AI block; Codex and Gemini processes owned by a session are listed
+  there instead of among the session's process lines (`shown_children` leaves them out; the rows stay in
+  `views.json` with `other_ai` set). The project of the current session is now first in every surface.
 - Claude pane (#178): an unattached group the collector calls `other`, or leaves unnamed, is headed `UNATTACHED`
   instead of `other` or `OTHER`, and a session row no longer prints `other` as its agent.
 - Claude pane (#173, #174): the pane no longer cuts its own rows with a `+N more` Button (rows past it were
