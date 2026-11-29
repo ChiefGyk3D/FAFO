@@ -10,9 +10,11 @@ release may change behavior, and the notes say so.
 ### Added
 
 - Claude pane: a dimmed `recap:` row at the top shows the last prompt of this chat as one short
-  line. It is read locally on `turn.complete`, redacted with `$.session.redact`, stripped of
-  escapes and control characters, and kept in memory only (never written, sent or added to
-  `views.json`). It falls back to the collector's task when the chat cannot be read.
+  line. It comes from the prompt you type (`prompt.submit`, skipping command and meta prompts), with
+  this chat's own transcript as a backup (read at start for a resumed chat, and after a turn when
+  nothing was typed here). It is redacted with `$.session.redact`, stripped of escapes and control
+  characters, and kept in memory only (never written, sent or added to `views.json`). A `/clear`
+  or a failed redaction drops it; it falls back to the collector's task when the chat cannot be read.
 
 ### Fixed
 
