@@ -237,7 +237,7 @@ behavior tests run locally with `claude plugin test mods/claude-fafo`.
 ### Configuration
 
 FAFO needs no config file. Without one, five local sources are enabled: `host`, `claude`,
-`codex`, `gemini` and `codex_quota`. `ollama`, `runners`, `copilot`, `codex_jobs`, `ledger` and `claude_quota` are off until configured. To change
+`codex`, `gemini` and `codex_quota`. `ollama`, `runners`, `copilot`, `codex_jobs`, `ledger`, `llm_leases` and `claude_quota` are off until configured. To change
 anything, copy `config.example.toml` somewhere and pass it with `--config PATH` to `run`,
 `doctor` or any render command; FAFO does not search for a config file on its own.
 
@@ -275,6 +275,8 @@ Ollama: one `url`, or up to 8 `[[sources.ollama.servers]]` tables (`name`, `url`
 dead server never hides the others; its last rows stay and show their age. Each server's poll (two requests) has one deadline, min(6, `timeout_s` minus 0.5) seconds, always less than `timeout_s` (the Ollama `timeout_s` must be at least 1 second, a lower value is refused; 2.5 s for the `timeout_s = 3` in the example, 4.5 s for the default 5), with the servers polled in parallel; a hung server costs one abandoned daemon thread, never more. See `config.example.toml`.
 
 Runner keep-awake: `keepawake = true` on a runner host (it needs `ssh`) reads three facts in one call over the same read-only ssh alias: the live logind `HandleLidSwitch` value, the Wi-Fi power save state and the `ActiveState` of the `ra-runner-egress.service` unit. The commands are fixed in `src/fafo/sshro.py`. It is off by default, and a value that cannot be read is `unknown`. The snapshot carries them on each runner row as `lid`, `wifi` and `egress`; the terminal UI and the line do not show them yet, and job directory counts and the runner image are not read. An older reader refuses a snapshot that has these fields, so upgrade the readers with the collector.
+
+Runner job directories and image: `status_alias = "ALIAS"` on a runner host reads the job directory count and the runner image from the runner's status verb, over a second read-only ssh alias. That alias is a forced-command account that runs only the status verb; the alias takes the same characters as `ssh` and no options. It is off by default, makes one call per poll and is never retried in the same poll. A fact that cannot be read is `unknown`, and each fact is kept apart from the others. The snapshot carries `jobs` and `image` on each runner row. The table and the terminal UI show them only when known. As with keep-awake, an older reader refuses a snapshot that has these fields.
 
 Helper processes: a session that runs many short helpers (`sleep`, `tail`, shells) would fill
 the screen, so the table, the terminal UI and the Claude pane show one summary row per session,
@@ -321,6 +323,24 @@ system that gives each user a private group. A world-writable file is always ref
 lookup refuses. Set `strict_file_modes = true` in the source's table (`codex`, `codex_jobs` or
 `ledger`) to refuse any group-writable file. Files that hold a secret (the token file, the
 snapshot and the usage cache) are not affected and stay strict.
+
+Local model lease state (`[sources.llm_leases]`): reads the JSON state file of a local model tool
+that rations calls with leases, and reports the leases in flight (in total and per model), the
+tool's `admit`, `busy`, `retry` and `eviction` counters, and the age of the file. `state_path` is
+required and has no default. Only `counters` (those four integers) and `leases` (per lease `pid`,
+`expires` and `model`) are read. The file also holds a key of prompt hashes: it is never looked
+up, stored or shown. The parser reads the whole file (it cannot skip a key) and drops everything
+but the two sections at once. A lease is in flight when `expires` is in the future and `pid` and
+`model` are well-formed; no process is checked or signalled. A bad lease row or counter is
+counted as invalid, never shown. Model names are credential-masked and cut to 40 characters; the
+busiest 8 are kept and the rest counted. At most 256 lease rows and 1 MiB are read. A missing
+file reports absent. The file is opened without following links and must be a regular file you
+own with no group or other permission bits; anything else is refused and the source reports
+absent. `stale_after_s` (default 600) flags figures as old when the file has not been written for
+that long; an idle tool writes rarely, so this marks old data, not a fault. `fafo table` and the
+TUI local LLM page show one line, `local model leases: N in flight (model: n, ...), busy refusals
+B`, only while the source is ok; the one-line status (`fafo line`) is unchanged. The snapshot
+gains an optional `leases` key, present only when this source ran.
 
 Shown titles are free text and masking is best effort. It covers token shapes, `key=value` and
 flag-value forms (`--token value`, including values split by tabs, newlines or other control

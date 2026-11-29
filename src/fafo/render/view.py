@@ -192,6 +192,9 @@ class ProcNode:
     stale: bool = False
     age: str = ""
     activity: str = "unknown"  # active, idle or unknown (CPU time over recent samples)
+    # Time since the process started; set for unattached rows only, "" unknown. It ticks every
+    # second, so it stays out of equality: the TUI compares views to skip rebuilds.
+    elapsed: str = field(default="", compare=False)
 
 
 @dataclass(frozen=True)
@@ -294,6 +297,8 @@ class RunnerView:
     mem: str
     disk: str
     stale: bool = False
+    jobs: int | None = None  # second-alias facts; shown only when known (see runner_facts)
+    image: str = ""
 
 
 @dataclass
@@ -372,6 +377,7 @@ class Views:
     banner: Banner | None = None
     jobs: JobsView | None = None
     totals: TotalsView | None = None  # None without a snapshot
+    leases: str = ""  # one display line; empty unless the llm_leases source is ok and reported
 
 
 def _snapshot_status(
@@ -416,7 +422,11 @@ def _host_view(host: dict) -> HostView:
     return v
 
 
-def _proc_node(p: Proc, all_stale: bool, snap_age: str) -> ProcNode:
+def _proc_node(p: Proc, all_stale: bool, snap_age: str, now: float | None = None) -> ProcNode:
+    elapsed = ""
+    if now is not None and p.started > 0:
+        text = elapsed_text(now - p.started)  # a start in the future or non-finite is unknown
+        elapsed = "" if text == UNKNOWN else text
     return ProcNode(
         pid=p.pid,
         agent=_s(p.agent, _CAP_SHORT),
@@ -426,6 +436,7 @@ def _proc_node(p: Proc, all_stale: bool, snap_age: str) -> ProcNode:
         stale=all_stale,
         age=snap_age if all_stale else "",
         activity=clean_activity(p.activity),
+        elapsed=elapsed,
     )
 
 
@@ -584,6 +595,39 @@ def _quota_windows(val: object, now: float) -> list[QuotaWindowView]:
     return out
 
 
+_FLAT_LABELS = {"wk": "weekly"}
+
+
+def _is_flat_quota(val: object) -> bool:
+    """The flat Codex shape carries bookkeeping keys; a plain {"5h": 41} dict does not."""
+    return isinstance(val, dict) and any(
+        str(k) in _FLAT_META or str(k).endswith("_resets_in_s") for k in val
+    )
+
+
+def _flat_text(val: dict, now: float) -> str:
+    """The flat shape in the nested rows' words: "5h 7% resets 2h10m  weekly 42% resets 5d"."""
+    flat_stale = _flat_stale(val)
+    parts: list[str] = []
+    for k in sorted(val, key=str)[:8]:
+        w = val[k]
+        if (
+            _num(w) is None
+            or isinstance(w, bool)
+            or str(k) in _FLAT_META
+            or str(k).endswith("_resets_in_s")
+        ):
+            continue
+        win = {
+            "used_pct": w,
+            "resets_in_s": val.get(f"{k}_resets_in_s"),
+            "as_of": val.get("as_of"),
+            "stale": flat_stale,
+        }
+        parts.append(f"{_FLAT_LABELS.get(str(k), _s(k, 16))} {_window_text(win, now)}")
+    return "  ".join(parts)
+
+
 def _quota_lines(quota: dict, now: float = 0.0) -> list[QuotaLine]:
     def fmt(v: object) -> str:
         n = _num(v)
@@ -596,7 +640,9 @@ def _quota_lines(quota: dict, now: float = 0.0) -> list[QuotaLine]:
     out: list[QuotaLine] = []
     for key in sorted(quota, key=str)[:MAX_QUOTA]:
         val = quota[key]
-        if isinstance(val, dict):
+        if _is_flat_quota(val):
+            text = _flat_text(val, now) or "no data"  # never the raw bookkeeping keys
+        elif isinstance(val, dict):
             parts = [f"{_s(k, 16)} {fmt(val[k])}" for k in sorted(val, key=str)[:8]]
             text = "  ".join(parts)
         else:
@@ -656,6 +702,16 @@ def _llm_view(
         label=label,
         age=age,
     )
+
+
+def runner_facts(r) -> str:
+    """Second-alias facts for one runner row, or "" when none is known. Only shown when present."""
+    parts = []
+    if r.jobs is not None:
+        parts.append(f"{r.jobs} job dir{'' if r.jobs == 1 else 's'}")
+    if r.image in ("present", "missing"):  # "unknown" (unreadable) is never a fact
+        parts.append(f"image {r.image}")
+    return ", ".join(parts)
 
 
 def build_views(
@@ -740,7 +796,7 @@ def build_views(
         gname = p.agent if p.agent in ("codex", "gemini") else "other"
         g = groups.setdefault(gname, Group(gname))
         if len(g.procs) < MAX_GROUP_ROWS:
-            g.procs.append(_proc_node(p, all_stale, snap_age))
+            g.procs.append(_proc_node(p, all_stale, snap_age, now))
         else:
             g.hidden += 1
     unattached = [groups[n] for n in _GROUP_ORDER if n in groups]
@@ -773,12 +829,15 @@ def build_views(
             mem=_metric(r.mem, "{:.0f}%"),
             disk=_metric(r.disk, "{:.0f}%"),
             stale=all_stale,
+            jobs=r.jobs,
+            image=_s(r.image, 16),
         )
         for r in snap.runners[:MAX_RUNNERS]
     ]
 
     host = _host_view(snap.host)
     jobs = _jobs_view(snap.jobs) if snap.jobs is not None else None
+    leases = _leases_line(snap, now)
     totals = _totals_view(snap, snap.llms)  # all servers: TOTAL is summed over the snapshot
     return Views(
         status=status,
@@ -799,6 +858,7 @@ def build_views(
         banner=_banner(current, current_session_id),
         jobs=jobs,
         totals=totals,
+        leases=leases,
     )
 
 
@@ -826,6 +886,20 @@ def _totals_view(snap: Snapshot, llms: list[LlmServer]) -> TotalsView:
         ollama_inflight=sum(len(s.inflight) for s in llms),
         gemini_procs=sum(1 for p in snap.procs if p.agent == "gemini"),
     )
+
+
+def _leases_line(snap: Snapshot, now: float) -> str:
+    """"local model leases: N in flight (model: n, ...), busy refusals B"; empty unless the
+    llm_leases source reported and its health is ok."""
+    lease = snap.leases
+    if lease is None or not any(h.name == "llm_leases" and h.status == "ok" for h in snap.health):
+        return ""
+    models = [f"{_s(m.model, 40)}: {m.count}" for m in lease.models]
+    if lease.models_hidden:
+        models.append(f"+{lease.models_hidden} more")
+    detail = f" ({', '.join(models)})" if models else ""
+    old = f" (state file {age_text(lease.age)} old)" if lease.stale else ""
+    return f"local model leases: {lease.in_flight} in flight{detail}, busy refusals {lease.busy}{old}"
 
 
 def _jobs_view(j) -> JobsView:

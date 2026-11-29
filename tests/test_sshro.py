@@ -78,7 +78,7 @@ def test_argv_is_list_with_hardening_options_and_fixed_command():
 
 
 def test_every_op_is_one_fixed_string():
-    assert set(OPS) == {"loadavg", "meminfo", "df", "workers", "keepawake"}
+    assert set(OPS) == {"loadavg", "meminfo", "df", "workers", "keepawake", "ping"}
     for op, cmd in OPS.items():
         argv = build_argv(SshHost(alias="runner-a"), op)
         assert argv[-1] == cmd
@@ -96,6 +96,21 @@ def test_keepawake_op_is_fixed_read_only_one_line_per_fact():
     assert "busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager HandleLidSwitch" in cmd
     assert "systemctl show -p ActiveState --value ra-runner-egress.service" in cmd
     assert cmd.count("echo ") == 3  # one labelled line per fact
+
+
+def test_ping_op_is_the_fixed_verb_and_nothing_else():
+    # the second alias is a forced-command account: the only remote text is the fixed verb
+    assert OPS["ping"] == "ping"
+    assert build_argv(HOST, "ping")[-1] == "ping"
+    with pytest.raises(ValueError):
+        build_argv(HOST, "ping; id")
+
+
+def test_ping_nonzero_or_connection_error_is_a_clean_ssh_error():
+    with pytest.raises(SshError):
+        ssh_ro(HOST, "ping", runner=Fake(rc=255, out=b""))
+    with pytest.raises(SshError):
+        ssh_ro(HOST, "ping", runner=Fake(rc=1, out=b""))
 
 
 def test_keepawake_failure_is_a_clean_ssh_error_not_a_no_match():

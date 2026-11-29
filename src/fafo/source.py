@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from typing import Protocol
 
 from .config import SourceCfg
-from .model import JobSummary, LedgerSummary, LlmServer, Proc, Runner, Session, Status
+from .model import JobSummary, LeaseSummary, LedgerSummary, LlmServer, Proc, Runner, Session, Status
 
 
 @dataclass(frozen=True)
@@ -34,6 +34,7 @@ class SourceResult:
     jobs: JobSummary | None = None
     ledger: LedgerSummary | None = None
     status: Status | None = None
+    leases: LeaseSummary | None = None  # after status: keeps older positional callers working
 
 
 class Source(Protocol):

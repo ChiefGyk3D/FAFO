@@ -44,6 +44,7 @@ from .view import (
     age_text,
     helper_summary,
     read_views,
+    runner_facts,
 )
 
 log = logging.getLogger(__name__)
@@ -391,7 +392,7 @@ def _wrap(text: str, width: int) -> list[str]:
 
 
 def build_llm_page(views: Views, needle: str) -> Page:
-    if not views.llms:
+    if not views.llms and not views.leases:
         return Page([], [], None, "local LLM: not reported")
     items: list[Item] = []
     for n, llm in enumerate(views.llms):
@@ -416,8 +417,12 @@ def build_llm_page(views: Views, needle: str) -> Page:
                               "stale" if llm.stale else "fg"))
     if views.llms_hidden:
         items.append(Item("more", ("m", "servers"), f"+{views.llms_hidden} more servers not shown"))
+    if views.leases:
+        items.append(Item("line", ("l", "leases"), views.leases, "head"))
 
     def cells(it: Item) -> tuple[str, dict[str, Cell], bool]:
+        if it.kind != "model":  # text items (the leases line) have no model columns
+            return " ", {}, False
         m = it.a
         col = "stale" if it.b else "fg"
         return " ", {"MODEL": (m.name, col), "VRAM": (m.vram, col),
@@ -427,12 +432,17 @@ def build_llm_page(views: Views, needle: str) -> Page:
 
 
 def build_runners_page(views: Views, needle: str) -> Page:
-    items = [
-        Item("runner", ("r", r.name, i), r)
-        for i, r in enumerate(views.runners)
-        if not needle
-        or any(needle in f.lower() for f in (r.name, r.state, r.repo, r.workflow, r.job))
-    ]
+    items: list[Item] = []
+    for i, r in enumerate(views.runners):
+        if needle and not any(
+            needle in f.lower() for f in (r.name, r.state, r.repo, r.workflow, r.job)
+        ):
+            continue
+        items.append(Item("runner", ("r", r.name, i), r))
+        facts = runner_facts(r)  # a line under the row, only when a second-alias fact is known
+        if facts:
+            items.append(Item("line", ("l", "runner-facts", i), f"  {r.name}: {facts}",
+                              "stale" if r.stale else "fg"))
     if views.runners_hidden and not needle:
         items.append(Item("more", ("m", "runners"), f"+{views.runners_hidden} more runners not shown"))
 

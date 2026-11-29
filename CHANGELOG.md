@@ -9,9 +9,18 @@ release may change behavior, and the notes say so.
 
 ### Fixed
 
+- Unattached process rows in the table fill the ELAPSED column from the process start time (a row
+  with no usable start shows `?`); the column is left out when no row in the block has a value.
+- The Codex quota row in the table and the TUI Quota page reads like the Claude row (`weekly 42%
+  resets 5d`) instead of printing the raw reading. The export schema is unchanged.
+- `fafo doctor` counts quota, jobs and ledger rows in its summary (counts only), so a source that
+  returns only those rows no longer prints `no rows`.
 - `codex_quota` tries the 8 newest rollout files, newest first, until one has a rate-limit record,
   so a short run that wrote no record no longer hides the quota row. The walk, file checks and
   read caps are unchanged.
+- The `TOTAL` line's Claude count now sums the same processes the sessions block shows: each Claude
+  session's own process plus its helper processes. Helpers carry the `other` label, so the count
+  read 0 while sessions were busy.
 
 ### Added
 
@@ -22,6 +31,13 @@ release may change behavior, and the notes say so.
   files and failed lookups
   are still refused. The option `strict_file_modes = true` restores the old rule. Secret-bearing
   files are unchanged.
+- `llm_leases` source (`[sources.llm_leases]`, off by default, `state_path` required): reads the
+  JSON lease state of a local model tool and reports leases in flight (total and per model), the
+  `admit`, `busy`, `retry` and `eviction` counters, and the file age. Only `counters` and each
+  lease's `pid`, `expires` and `model` are read; the key of prompt hashes in the file is never
+  looked up, stored or shown. The file must be a regular file you own with no group or other
+  permission bits. `fafo table` and the TUI local LLM page show one line while the source is ok.
+  The snapshot gains an optional `leases` key, present only when the source ran.
 - A short hint line when a source is down, for example `down: ollama, last ok 3m`, in `fafo table`,
   the TUI status line, the Claude pane and `fafo line`. One shared helper builds it from the
   snapshot's status and age fields (no new reads); names are scrubbed and the text is cut to the
@@ -48,6 +64,11 @@ release may change behavior, and the notes say so.
   `ra-runner-egress.service` unit. One fixed read-only ssh call, validated shapes, `unknown` when
   unreadable. Carried on each runner row in the snapshot as `lid`, `wifi` and `egress`. Older
   snapshots still read (as not checked). An older reader refuses a snapshot with these fields.
+- Runner job directory count and runner image, read through an optional second read-only ssh
+  alias (`status_alias`), off by default. One fixed verb, one call per poll, never retried in a
+  poll. Carried as `jobs` and `image` on each runner row; shown in the table and the terminal UI
+  only when known. Older snapshots read as not checked; an older reader refuses a snapshot with
+  these fields, as for keep-awake.
 - `fafo events`, a quiet change monitor. It prints one line per session that appears or goes
   idle, per source that goes down or recovers, and per quota threshold (60 or 85 percent)
   crossed upward. It prints nothing when nothing changes, is capped at 6 lines a minute, reads
@@ -56,11 +77,6 @@ release may change behavior, and the notes say so.
   have their own, other providers keep the default. The colors come from a fixed table in the mod; a
   color string in `views.json` is never used. Dark theme text colors only, no fills.
 
-### Fixed
-
-- The `TOTAL` line's Claude count now sums the same processes the sessions block shows: each Claude
-  session's own process plus its helper processes. Helpers carry the `other` label, so the count
-  read 0 while sessions were busy.
 
 ### Changed
 

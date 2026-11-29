@@ -313,6 +313,8 @@ class Collector:
                 snap.jobs = res.jobs
             if res.ledger is not None:
                 snap.ledger = res.ledger
+            if res.leases is not None:
+                snap.leases = res.leases
         del snap.llms[MAX_LLM_SERVERS:]
         return snap
 

@@ -1349,3 +1349,23 @@ def test_older_snapshot_without_runner_keepawake_reads_as_not_checked(tmp_path: 
     got = read_snapshot(path)
     assert got is not None
     assert (got.runners[0].lid, got.runners[0].wifi, got.runners[0].egress) == ("", "", "")
+
+
+def test_runner_jobs_and_image_roundtrip(tmp_path: Path):
+    path = tmp_path / "snap.json"
+    snap = make_snapshot()
+    snap.runners[0].jobs, snap.runners[0].image = 3, "present"
+    write_snapshot(path, snap)
+    got = read_snapshot(path)
+    assert got is not None
+    assert (got.runners[0].jobs, got.runners[0].image) == (3, "present")
+
+
+def test_older_snapshot_without_jobs_and_image_reads_as_not_checked(tmp_path: Path):
+    path, doc = _doc(tmp_path)
+    for key in ("jobs", "image"):
+        doc["runners"][0].pop(key, None)
+    path.write_text(json.dumps(doc))
+    got = read_snapshot(path)
+    assert got is not None
+    assert (got.runners[0].jobs, got.runners[0].image) == (None, "")

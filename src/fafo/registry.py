@@ -30,6 +30,8 @@ from .sources.copilot import CopilotSource
 from .sources.gemini import GeminiSource
 from .sources.host import HostSource
 from .sources.ledger import LedgerSource
+from .sources.llm_leases import DEFAULT_STALE_AFTER_S as LEASES_STALE_S
+from .sources.llm_leases import LlmLeasesSource
 from .sources.ollama import OllamaSource, ServerSpec
 from .sources.quota_claude import ClaudeQuotaSource
 from .sources.quota_codex import DEFAULT_STALE_AFTER_S, CodexQuotaSource
@@ -114,6 +116,11 @@ def _ledger(scfg: SourceCfg, cfg: Config, env: Mapping[str, str]) -> Source:
     return LedgerSource(str(_path(p)), scfg.options.get("strict_file_modes", False))
 
 
+def _llm_leases(scfg: SourceCfg, cfg: Config, env: Mapping[str, str]) -> Source:
+    p = _need("llm_leases", "state_path", scfg)
+    return LlmLeasesSource(str(_path(p)), scfg.options.get("stale_after_s", LEASES_STALE_S))
+
+
 def _codex_quota(scfg: SourceCfg, cfg: Config, env: Mapping[str, str]) -> Source:
     home = scfg.options.get("codex_home") or env.get("CODEX_HOME") or "~/.codex"
     stale = scfg.options.get("stale_after_s", DEFAULT_STALE_AFTER_S)
@@ -175,9 +182,14 @@ def _runners(scfg: SourceCfg, cfg: Config, env: Mapping[str, str]) -> Source:
         if "ssh" in h:
             kp = h.get("key_path")
             ssh = SshHost(alias=h["ssh"], key_path=os.path.expanduser(kp) if kp else None)
+        status = SshHost(alias=h["status_alias"]) if "status_alias" in h else None
         hosts.append(
             RunnerHost(
-                name=h["name"], ssh=ssh, repos=h.get("repos"), keepawake=bool(h.get("keepawake"))
+                name=h["name"],
+                ssh=ssh,
+                repos=h.get("repos"),
+                keepawake=bool(h.get("keepawake")),
+                status=status,
             )
         )
     gh, token_env = _client(scfg, env)
@@ -200,6 +212,7 @@ SOURCE_FACTORIES: dict[str, Factory] = {
     "codex": _codex,
     "codex_jobs": _codex_jobs,
     "ledger": _ledger,
+    "llm_leases": _llm_leases,
     "gemini": _gemini,
     "copilot": _copilot,
     "ollama": _ollama,
