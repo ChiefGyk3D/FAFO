@@ -43,6 +43,12 @@ release may change behavior, and the notes say so.
   have their own, other providers keep the default. The colors come from a fixed table in the mod; a
   color string in `views.json` is never used. Dark theme text colors only, no fills.
 
+### Fixed
+
+- The `TOTAL` line's Claude count now sums the same processes the sessions block shows: each Claude
+  session's own process plus its helper processes. Helpers carry the `other` label, so the count
+  read 0 while sessions were busy.
+
 ### Changed
 
 - Masker: wider invisible-character set, bounded sanitize_text input, narrower dash rule, exact cap handling.
