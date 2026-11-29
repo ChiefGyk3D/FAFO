@@ -152,7 +152,9 @@ def read_here_dir(
     The directory is opened without following a final symlink and checked on the descriptor
     (a directory owned by this user with no other-user access; group access only on a private
     group, see filemodes); `<pid>.json` is opened relative to it, no-follow, and checked on its
-    own descriptor, with the group checks run again for each file. The directory is never listed,
+    own descriptor, with the group checks run again for each file. Group access is accepted only
+    when the group is provably private to this user (see filemodes); `strict_file_modes = true`
+    (`strict=True` here) refuses any group bit. The directory is never listed,
     so the number of stale files costs nothing. At most MAX_HERE_FILES pids are tried.
     Read-only: nothing is deleted.
     """

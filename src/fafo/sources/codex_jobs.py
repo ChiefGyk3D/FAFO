@@ -8,7 +8,7 @@ title, startedAt, completedAt. Everything else in a file is ignored.
 The files are untrusted bytes. Names come from one directory listing (capped), each candidate is
 opened with no-follow relative to its directory descriptor and judged on the descriptor
 (regular file, owned by this user, not world writable, group write only on a private group,
-at most 64 KB). The JSON is
+at most 64 KB; `strict_file_modes = true` refuses any group-writable file). The JSON is
 scanned for nesting depth before it is parsed, refuses duplicate keys and NaN, and is checked
 against a fixed schema. A file that fails any of this is counted as invalid and never shown. A
 `*.json` entry that is not a regular file (symlink, FIFO, directory, device) is counted as invalid

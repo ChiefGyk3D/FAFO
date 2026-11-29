@@ -560,3 +560,20 @@ def test_helper_not_used_by_secret_bearing_paths():
     assert users == ["filemodes.py", "sources/codex.py", "sources/codex_jobs.py", "sources/ledger.py"]
     for secret in ("ghapi.py", "store.py", "sources/quota_claude.py", "sources/quota_codex.py"):
         assert "filemodes" not in (root / secret).read_text()
+
+
+def test_docstrings_state_the_private_group_rule_and_the_opt_out():
+    from fafo.sources import codex, codex_jobs, ledger
+
+    texts = {
+        "codex.read_here_dir": codex.read_here_dir.__doc__,
+        "codex_jobs": codex_jobs.__doc__,
+        "ledger": ledger.__doc__,
+        "ledger._open_ledger": ledger._open_ledger.__doc__,
+    }
+    assert len(texts) == 4
+    for name, text in texts.items():
+        flat = " ".join((text or "").split())
+        assert "private group" in flat, name
+        assert "strict_file_modes" in flat, name
+        assert "no group or other access" not in flat and "not group or world writable" not in flat, name
