@@ -219,7 +219,7 @@ export function kindLabel(c: Child): string {
 
 function procCell(c: Child): Record<string, string> {
   return {
-    cmd: tidyCmd(c.cmd) || c.agent,
+    cmd: tidyCmd(c.cmd) || (c.agent === 'other' ? kindLabel(c) : c.agent),
     pid: c.pid === null ? '' : String(c.pid),
     cpu: c.cpu,
     rss: c.rss,
