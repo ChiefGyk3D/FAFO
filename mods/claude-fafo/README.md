@@ -37,7 +37,16 @@ This matches the collector's default. If you pointed the collector somewhere els
 
 ## What it shows
 
-- A dimmed `recap: <text>` row above everything: the last prompt you typed in this chat, one line
+- A dimmed `recap: <text>` row above everything. By default it is a one or two sentence summary of what
+  this chat is doing and what comes next, written by your session's own model (`$.model.complete`, alias
+  `haiku`, low effort, capped at 100 output tokens and a 20 s limit) after each main-chat turn (never
+  subagent turns; debounced 1.5 s, one call at a time, a newer turn cancels an older call). Input: the last 8 text
+  messages of this chat (no tool output), each masked with `$.session.redact` and clipped to 600
+  characters, about 1,000 to 2,500 input tokens and under 100 output tokens per call (an estimate, not measured). The reply is
+  masked again, stripped of escapes and cut to about 220 characters. It is kept in memory only and goes nowhere
+  but the session model. When the call fails, is empty or is off, the row falls back to the last prompt. Turn it
+  off with the `summary` option (`pluginConfigs["fafo-pane"].options.summary = false`, default on).
+  The fallback is the last prompt you typed in this chat, one line
   of at most about 100 characters with an ellipsis. The mod takes the prompt you type
   (`prompt.submit`; command and meta prompts are skipped) and, as a backup for a resumed chat, reads
   its own chat locally (`$.session.messages`) at start; a `/clear` resets it. It masks credentials with `$.session.redact`, then

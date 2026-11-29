@@ -31,7 +31,7 @@ const viewsDoc = {
   session_index: [],
 }
 
-type Ctl = { reads: number; writes: number; sends: number; redacted: string[]; isOpen: boolean }
+type Ctl = { reads: number; writes: number; sends: number; redacted: string[]; isOpen: boolean; calls: { prompt: string; system?: string; maxTokens?: number; timeoutMs?: number; model: string }[] }
 
 async function boot(
   $: Engine,
@@ -40,11 +40,20 @@ async function boot(
     messages?: (args: { last?: number }) => unknown
     redact?: (text: string) => unknown
     closeFails?: boolean
+    complete?: (prompt: string, n: number) => unknown
+    options?: Record<string, unknown>
   } = {},
 ) {
   const clock = mock.clock(on, { now: NOW_S * 1000 })
   mock.env(on, { HOME: '/home/example', XDG_RUNTIME_DIR: '/run/user/1' })
-  const ctl: Ctl = { reads: 0, writes: 0, sends: 0, redacted: [], isOpen: true }
+  const ctl: Ctl = { reads: 0, writes: 0, sends: 0, redacted: [], isOpen: true, calls: [] }
+  on('model.complete', (_, e) => {
+    ctl.calls.push({ prompt: e.prompt, system: e.system, maxTokens: e.maxTokens, timeoutMs: e.timeoutMs, model: e.model })
+    const v = opts.complete?.(e.prompt, ctl.calls.length)
+    if (v instanceof Error) throw v
+    if (v === undefined) return { value: { isAnswered: false, reason: 'api-error', status: 500, error: 'unknown', usage: { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } } as never
+    return Promise.resolve(v).then(x => ({ value: x })) as never
+  })
   on('session.id', () => ({ value: OWN }))
   on('command.register', () => ({ value: { command: 'fafo' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
@@ -306,5 +315,157 @@ test('a failed redaction never leaves the older prompt on screen', async ($, on)
   expect(t.join('\n').includes('older prompt')).toBe(false)
   expect(t.join('\n').includes(SECRET)).toBe(false)
   expect(t[0]).toBe('recap: collector task')
+  await ui.unmount()
+})
+
+// ---- model summary (#177) ----
+const usage = { input_tokens: 10, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
+const answer = (text: string) => ({ isAnswered: true, text, usage }) as never
+const SUMMARY = "We're getting the pane clean. Next, merge the PRs."
+
+async function settle(clock: { advance: (ms: number) => Promise<unknown>; settle: () => Promise<unknown> }) {
+  await clock.advance(3000)
+  await clock.settle()
+}
+
+test('a main turn asks the model for a summary and shows it as the recap', async ($, on) => {
+  const rows = [user('make the pane scrollable'), assistant('done, PR is up'), user('ok merge it')]
+  const { clock, ctl } = await boot($, on, { messages: () => rows, complete: () => answer(SUMMARY) })
+  await turn($)
+  await settle(clock)
+  expect(ctl.calls.length).toBe(1)
+  expect(ctl.calls[0]?.model).toBe('haiku')
+  expect(ctl.calls[0]?.maxTokens).toBeLessThanOrEqual(120)
+  expect(ctl.calls[0]?.timeoutMs).toBeGreaterThan(0)
+  expect(ctl.calls[0]?.prompt).toContain('make the pane scrollable')
+  const ui = await draw($)
+  expect((await texts(ui))[0]).toBe(`recap: ${SUMMARY}`)
+  expect(ctl.writes + ctl.sends).toBe(0)
+  await ui.unmount()
+})
+
+test('summary input: last 8 text messages, redacted, clipped, no tool output, no meta rows', async ($, on) => {
+  const rows: Row[] = []
+  for (let i = 0; i < 12; i++) rows.push(i % 2 ? assistant(`msg-${i} ${'x'.repeat(900)}`) : user(`msg-${i} ${SECRET}`))
+  rows.push(toolResult(), user('<system-reminder>hidden</system-reminder>'))
+  rows.push({ role: 'assistant', text: 'TOOLOUT', toolUses: [{ id: 'a' }] } as Row)
+  const { clock, ctl } = await boot($, on, { messages: () => rows, complete: () => answer(SUMMARY) })
+  await turn($)
+  await settle(clock)
+  const p = ctl.calls[0]?.prompt ?? ''
+  expect(p.includes(SECRET)).toBe(false)
+  expect(p.includes('hidden')).toBe(false)
+  expect(p.includes('msg-3 ')).toBe(false)
+  expect(p.includes('msg-11 ')).toBe(true)
+  expect(p.includes('x'.repeat(700))).toBe(false)
+  expect(p.length).toBeLessThan(8 * 700 + 800)
+})
+
+test('summary is cleaned, redacted again and clipped to about 220 characters', async ($, on) => {
+  const dirty = `done ${SECRET} ${ESC}[31mred${ESC}[0m ${'word '.repeat(100)}`
+  const { clock } = await boot($, on, { messages: () => [user('hi')], complete: () => answer(dirty) })
+  await turn($)
+  await settle(clock)
+  const ui = await draw($)
+  const first = (await texts(ui))[0] ?? ''
+  expect(first.includes(SECRET)).toBe(false)
+  expect(first.includes(ESC)).toBe(false)
+  expect(first.endsWith('…')).toBe(true)
+  expect(first.length).toBeLessThanOrEqual('recap: '.length + 220)
+  await ui.unmount()
+})
+
+const FALLBACKS: [string, unknown][] = [
+  ['not answered (api error)', undefined],
+  ['an empty text', answer('   ')],
+  ['an empty-reply result', { isAnswered: false, reason: 'empty-reply', usage } as never],
+]
+for (const [label, reply] of FALLBACKS) {
+  test(`fallback to the last prompt: ${label}`, async ($, on) => {
+    const { clock } = await boot($, on, { messages: () => [user('typed prompt')], complete: reply === undefined ? undefined : () => reply })
+    await turn($)
+    await settle(clock)
+    const ui = await draw($)
+    expect((await texts(ui))[0]).toBe('recap: typed prompt')
+    await ui.unmount()
+  })
+}
+
+test('a throwing model call falls back and never breaks the turn', async ($, on) => {
+  const { clock } = await boot($, on, { messages: () => [user('typed prompt')], complete: () => new Error('x') })
+  await expect(turn($)).resolves.toBeUndefined()
+  await settle(clock)
+  const ui = await draw($)
+  expect((await texts(ui))[0]).toBe('recap: typed prompt')
+  await ui.unmount()
+})
+
+test('off by option: no model call, the last prompt shows', { options: { summary: false } }, async ($, on) => {
+  const { clock, ctl } = await boot($, on, { messages: () => [user('typed prompt')], complete: () => answer(SUMMARY) })
+  await turn($)
+  await settle(clock)
+  expect(ctl.calls.length).toBe(0)
+  const ui = await draw($)
+  expect((await texts(ui))[0]).toBe('recap: typed prompt')
+  await ui.unmount()
+})
+
+test('a subagent turn makes no model call', async ($, on) => {
+  const { clock, ctl } = await boot($, on, { messages: () => [user('main')], complete: () => answer(SUMMARY) })
+  await turn($, 'agent-9')
+  await settle(clock)
+  expect(ctl.calls.length).toBe(0)
+})
+
+test('debounced: two quick turns make one call', async ($, on) => {
+  const { clock, ctl } = await boot($, on, { messages: () => [user('main')], complete: () => answer(SUMMARY) })
+  await turn($)
+  await clock.advance(200)
+  await turn($)
+  await settle(clock)
+  expect(ctl.calls.length).toBe(1)
+})
+
+test('stale result never overwrites a newer one', async ($, on) => {
+  let release: (v: unknown) => void = () => undefined
+  const first = new Promise(r => { release = r })
+  const { clock, ctl } = await boot($, on, {
+    messages: () => [user('main')],
+    complete: (_p, n) => (n === 1 ? first : answer('Newer summary.')),
+  })
+  await turn($)
+  await settle(clock)
+  expect(ctl.calls.length).toBe(1)
+  await turn($)
+  await settle(clock)
+  expect(ctl.calls.length).toBe(2)
+  release(answer('Stale summary.'))
+  await clock.settle()
+  const ui = await draw($)
+  expect((await texts(ui))[0]).toBe('recap: Newer summary.')
+  await ui.unmount()
+})
+
+test('a /clear drops the summary and a late result does not bring it back', async ($, on) => {
+  let release: (v: unknown) => void = () => undefined
+  const slow = new Promise(r => { release = r })
+  const { clock } = await boot($, on, { messages: () => [assistant('hello')], complete: () => slow as never })
+  await turn($)
+  await settle(clock)
+  await $.session.end({ reason: 'clear', sessionId: 'old' } as never)
+  release(answer(SUMMARY))
+  await clock.settle()
+  const ui = await draw($)
+  expect((await texts(ui)).some(x => x.startsWith('recap'))).toBe(false)
+  await ui.unmount()
+})
+
+test('guard bites: when redact fails no model call is made with raw text', async ($, on) => {
+  const { clock, ctl } = await boot($, on, { messages: () => [user(`token ${SECRET}`)], redact: () => new Error('down'), complete: () => answer(SUMMARY) })
+  await turn($)
+  await settle(clock)
+  expect(ctl.calls.length).toBe(0)
+  const ui = await draw($)
+  expect((await texts(ui)).join('\n').includes(SECRET)).toBe(false)
   await ui.unmount()
 })
