@@ -192,7 +192,9 @@ class ProcNode:
     stale: bool = False
     age: str = ""
     activity: str = "unknown"  # active, idle or unknown (CPU time over recent samples)
-    elapsed: str = ""  # time since the process started; set for unattached rows only, "" unknown
+    # Time since the process started; set for unattached rows only, "" unknown. It ticks every
+    # second, so it stays out of equality: the TUI compares views to skip rebuilds.
+    elapsed: str = field(default="", compare=False)
 
 
 @dataclass(frozen=True)

@@ -55,3 +55,11 @@ def test_sessions_block_unchanged_by_the_unattached_fill():
     sessions_block = out[: out.index("UNATTACHED")]
     child = next(line for line in sessions_block.splitlines() if "git status" in line)
     assert "1m00s" not in child
+
+
+def test_elapsed_does_not_make_views_differ():
+    """The TUI compares views to skip rebuilds; a ticking elapsed must not count as a change."""
+    a = build_views(_snap([_p(500, NOW - 60)]), NOW)
+    b = build_views(_snap([_p(500, NOW - 60)]), NOW)
+    b.unattached[0].procs[0].elapsed = "9h00m"
+    assert a.unattached == b.unattached
