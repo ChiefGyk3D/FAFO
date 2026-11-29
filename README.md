@@ -35,6 +35,13 @@ fafo line       # one short line for a status bar or shell prompt (empty when id
 ```
 
 The design used flags such as `--table`; the commands above are subcommands instead.
+
+The table starts with a header line whose host figures (load, cpu, mem, gpu) are labeled
+`[machine]`, then a `TOTAL` line: Claude processes and their CPU, Codex processes marked active
+and idle by the CPU sample, Ollama loaded models and in-flight calls, and Gemini processes. Each
+segment is dropped whole from the end when the terminal is too narrow, so the line never cuts a
+word. The quota section is labeled `[account]` because the usage it shows belongs to the account,
+not to this machine. Without a snapshot there is no `TOTAL` line. Text only, no color codes.
 Every render command takes `--snapshot PATH` and `--config PATH`. The snapshot path is
 `--snapshot`, else `snapshot_path` from the config, else `$XDG_RUNTIME_DIR/fafo/snapshot.json`
 (or `~/.local/state/fafo/snapshot.json` when `XDG_RUNTIME_DIR` is unset). With no collector

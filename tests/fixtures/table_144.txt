@@ -1,4 +1,5 @@
-FAFO  view 2s  load 4.1  cpu 20%  mem 61%  gpu 78%
+FAFO  view 2s  [machine]  load 4.1  cpu 20%  mem 61%  gpu 78%
+TOTAL  claude 3 procs 3% cpu  codex 0 active 0 idle  ollama 1 loaded 1 in-flight  gemini 1 procs
 sources: claude ok 2s  runners stale 6s
 you are here: src-2 | beta-service | input needed | pid 200 | waiting
 
@@ -30,5 +31,5 @@ RUNNERS
   r1      busy   owner/repo  ci        build  3/7   2m10s    3.2   61%  ?
   r2      idle                                               ?     ?    ?
 
-QUOTA
+QUOTA [account]
   claude  5h 41  wk 63

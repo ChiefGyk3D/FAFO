@@ -9,6 +9,10 @@ release may change behavior, and the notes say so.
 
 ### Added
 
+- `fafo table` prints a `TOTAL` line under the header (Claude processes and CPU, Codex active and
+  idle, Ollama loaded models and in-flight calls, Gemini processes), and labels the host figures
+  `[machine]` and the quota section `[account]`. Segments that do not fit the width are dropped whole.
+  The Claude pane's `views.json` gains the same counts as an additive `totals` key (absent without a snapshot).
 - Runner keep-awake facts, opt-in per runner host with `keepawake = true` (needs `ssh`): the
   live logind `HandleLidSwitch` value, the Wi-Fi power save state and the `ActiveState` of the
   `ra-runner-egress.service` unit. One fixed read-only ssh call, validated shapes, `unknown` when
