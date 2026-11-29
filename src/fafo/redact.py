@@ -395,8 +395,8 @@ def mask_credentials(text: str) -> str:
     """
     if not isinstance(text, str):
         return ""
-    head = text[: MAX_REDACTED_LEN * 4]
-    return _mask(head, cut=len(text) > len(head))
+    bound = MAX_REDACTED_LEN * 4
+    return _mask(text[:bound], cut=_cap_cuts_word(text, bound))
 
 
 _DEFAULT_IGNORABLE = (
@@ -404,6 +404,26 @@ _DEFAULT_IGNORABLE = (
     (0x3164, 0x3164), (0xFE00, 0xFE0F), (0xFFA0, 0xFFA0), (0xFFF0, 0xFFF8),
     (0xE0000, 0xE0FFF),
 )
+
+
+_TAIL_PEEK = 256
+
+
+def _cap_cuts_word(text: str, bound: int) -> bool:
+    """True when cutting `text` at `bound` characters cuts a word: the kept part ends in a
+    non-delimiter (after escape sequences are removed) and the word goes on past the cut. A cut
+    after whitespace cuts nothing. When the text past the cut is only an escape sequence that
+    the peek cannot see through, the answer is yes (fail closed)."""
+    if len(text) <= bound:
+        return False
+    kept = _escape_free(text[:bound])
+    if not kept or _is_delimiter(kept[-1]):
+        return False
+    tail = text[bound : bound + _TAIL_PEEK]
+    after = _escape_free(tail)
+    if not after:
+        return True
+    return not _is_delimiter(after[0])
 
 
 def _is_delimiter(ch: str) -> bool:
@@ -454,11 +474,10 @@ def _tokens(s: str, glued: bool) -> list[tuple[str, int, int]]:
     return out
 
 
-def _decide(texts: list[str], cut: bool) -> list[bool]:
+def _decide(texts: list[str], cut_word: int) -> list[bool]:
     """Which tokens of one reading are credentials, with the context rules: a secret key word
     marks the value after it, and a separator or dash after a secret key marks its value."""
     flags: list[bool] = []
-    cut_word = len(texts) - 1 if cut and texts else -1
     mask_next = False
     key_before = False  # the previous word names a secret ("password"); a separator may follow
     flag_before = False  # the previous word is a secret flag ("--token"); a dash-led value may follow
@@ -543,9 +562,14 @@ def _mask(text: str, cut: bool) -> str:
     s = _escape_free(text)
     n = len(s)
     covered = [0] * (n + 1)
+    tail_start = n  # where the last original word (the one the cap cuts) starts
+    while tail_start > 0 and not _is_delimiter(s[tail_start - 1]):
+        tail_start -= 1
     for glued in (False, True):
         toks = _tokens(s, glued)
-        flags = _decide([t for t, _, _ in toks], cut)
+        # the cap cuts the last original word: only a token that overlaps it is masked for that
+        cut_word = len(toks) - 1 if cut and toks and toks[-1][2] > tail_start else -1
+        flags = _decide([t for t, _, _ in toks], cut_word)
         for (_, a, b), flag in zip(toks, flags):
             if flag:
                 covered[a] += 1
@@ -589,4 +613,4 @@ def masked_text(text: str, cap: int, bound: int = 64 * 1024) -> str:
     is masked whole (see mask_credentials). Callers that display text cut by `cap` should use this,
     not sanitize_text after mask_credentials on a pre-cut string: the cut would come first.
     """
-    return sanitize_text(_mask(text[:bound], cut=len(text) > bound), cap)
+    return sanitize_text(_mask(text[:bound], cut=_cap_cuts_word(text, bound)), cap)
