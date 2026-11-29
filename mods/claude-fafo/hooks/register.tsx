@@ -3,7 +3,8 @@ import type { EngineInterface, Register } from 'claude-code'
 import { buildLines } from './layout'
 import { FILE_NAME, isAllowedPath, underHome } from './path'
 import type { Shown } from './layout'
-import { MAX_BYTES, clean, parseViews } from './views'
+import { RECAP_ROWS, boundedForRedact, lastPrompt, oneLine } from './recap'
+import { MAX_BYTES, clean, findOwn, parseViews } from './views'
 import type { Views } from './views'
 
 const PANE = 'fafo'
@@ -26,6 +27,10 @@ const state: {
   configured: string
   // Projects the person opened with the header Button; empty means every project is collapsed.
   expanded: Set<string>
+  // The last prompt of this chat, redacted and shortened. Memory only: never written or sent.
+  recap: string | null
+  // True when the transcript could not be read; the recap then falls back to the collector task.
+  recapFailed: boolean
 } = {
   ownId: null,
   timer: null,
@@ -36,6 +41,8 @@ const state: {
   note: null,
   configured: '',
   expanded: new Set<string>(),
+  recap: null,
+  recapFailed: false,
 }
 
 const MAX_EXPANDED = 200
@@ -126,6 +133,32 @@ async function refresh($: EngineInterface): Promise<void> {
   }
 }
 
+// Reads this chat's own transcript locally. Never throws: a failure leaves the pane as it was.
+async function updateRecap($: EngineInterface): Promise<void> {
+  try {
+    const rows = await $.session.messages({ last: RECAP_ROWS })
+    if (!Array.isArray(rows)) {
+      state.recapFailed = true
+      return
+    }
+    state.recapFailed = false
+    const prompt = lastPrompt(rows)
+    if (prompt === null) return
+    // redact first, then strip escapes and shorten; a failed redact shows nothing, not the raw text
+    const masked = await $.session.redact(boundedForRedact(prompt))
+    state.recap = typeof masked === 'string' ? oneLine(masked) : null
+  } catch {
+    state.recapFailed = true
+  }
+}
+
+function recapText(): string | null {
+  if (state.recap) return state.recap
+  if (!state.recapFailed || !state.last) return null
+  const task = findOwn(state.last, state.ownId)?.task
+  return task ? oneLine(task) : null
+}
+
 function start($: EngineInterface): void {
   if (state.timer) return
   state.timer = $.clock.every(EVERY_MS, () => {
@@ -166,10 +199,23 @@ export const register: Register = (on, options) => {
     return { text: 'FAFO pane opened.' }
   })
 
+  on('turn.complete', async ($, e, next) => {
+    // a subagent's turn is not this chat's prompt
+    if (e.agentId === undefined) {
+      await updateRecap($)
+      $.ui.invalidate('ui.render')
+    }
+    return next(e)
+  })
+
   on('ui.close', { id: PANE }, async ($, e, next) => {
     const closed = await next(e)
     stop()
     return closed
+  }).catch(() => {
+    // the close failed below: still stop the refresh timer so the pane state stays consistent
+    stop()
+    return undefined
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
@@ -188,6 +234,7 @@ export const register: Register = (on, options) => {
         goodAtMs: state.goodAtMs,
         note: state.note,
         expanded: state.expanded,
+        recap: recapText(),
       }, w, rows)
 
     return (

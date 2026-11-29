@@ -15,6 +15,8 @@ export type Shown = {
   note: string | null
   // Project names the person expanded (pane state); collapsed by default.
   expanded?: ReadonlySet<string>
+  // The last prompt of this chat, already redacted and shortened; null or empty draws no row.
+  recap?: string | null
 }
 
 const ELLIPSIS = '…'
@@ -427,6 +429,7 @@ function ageText(s: number): string {
 export function buildLines(shown: Shown, w: number, rowsMax: number): Line[] {
   const { views, ownId } = shown
   const head: Line[] = []
+  if (shown.recap) head.push({ text: fit(`recap: ${shown.recap}`, w), dim: true })
 
   const found = views ? findOwn(views, ownId) : null
   if (found) {
