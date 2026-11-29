@@ -1,7 +1,9 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
-import { CRIT_AT, WARN_AT, contextRow, contextText, levelFor, tokens, withContext } from './context'
+import { CRIT_AT, WARN_AT, contextLine, contextRow, contextText, levelFor, tokens } from './context'
+import { buildLines } from './layout'
+import { parseViews } from './views'
 
 const PLUGIN = 'fafo-pane'
 const NOW_S = 1_000_000
@@ -144,12 +146,40 @@ test('over the window still reports, past 100 percent at crit', () => {
   expect(r?.level).toBe('crit')
 })
 
-test('withContext inserts under the title and leaves lines alone with no row', () => {
-  const base = [{ text: 'title' }, { text: 'next' }]
-  expect(withContext(base, null, 40)).toBe(base)
-  const out = withContext(base, contextRow(breakdown(124_000, 200_000)), 40)
-  expect(out.map(l => l.text)).toEqual(['title', 'context 62% (124k of 200k)', 'next'])
-  expect(base).toHaveLength(2)
+function shownViews() {
+  const parsed = parseViews(JSON.stringify(doc))
+  if (!parsed.ok) throw new Error('fixture does not parse')
+  return parsed.views
+}
+
+test('contextLine carries the level color and null gives no line', () => {
+  expect(contextLine(null)).toBeNull()
+  expect(contextLine(contextRow(breakdown(10_000, 200_000))!)).toEqual({ text: 'context 5% (10k of 200k)', color: undefined })
+  expect(contextLine(contextRow(breakdown(130_000, 200_000))!)?.color).toBe('warning')
+  expect(contextLine(contextRow(breakdown(180_000, 200_000))!)?.color).toBe('error')
+})
+
+test('row order is recap, then context, then the banner; context leads when there is no recap', () => {
+  const ctx = contextLine(contextRow(breakdown(124_000, 200_000)))
+  const base = { views: shownViews(), ownId: OWN, nowMs: NOW_S * 1000, goodAtMs: NOW_S * 1000, note: null }
+  const both = buildLines({ ...base, recap: 'fix the thing', context: ctx }, 80, 40).map(l => l.text)
+  expect(both[0]).toBe('recap: fix the thing')
+  expect(both[1]).toBe('context 62% (124k of 200k)')
+  expect(both[2]).toMatch(/^you are here/)
+  const alone = buildLines({ ...base, context: ctx }, 80, 40).map(l => l.text)
+  expect(alone[0]).toBe('context 62% (124k of 200k)')
+  expect(alone[1]).toMatch(/^you are here/)
+  const none = buildLines({ ...base }, 80, 40).map(l => l.text)
+  expect(none.some(t => t.startsWith('context'))).toBe(false)
+})
+
+test('the context row counts against the row budget at every budget', () => {
+  const ctx = contextLine(contextRow(breakdown(124_000, 200_000)))
+  const base = { views: shownViews(), ownId: OWN, nowMs: NOW_S * 1000, goodAtMs: NOW_S * 1000, note: null }
+  for (let rows = 3; rows <= 12; rows++) {
+    const out = buildLines({ ...base, recap: 'x', context: ctx }, 80, rows)
+    expect(out.length).toBeLessThanOrEqual(rows)
+  }
 })
 
 // engine
@@ -159,8 +189,8 @@ test('row shows at session.start in the level color', async ($, on) => {
   const { calls } = await boot($, on, usage)
   expect(calls.args).toEqual([{ breakdown: 'summary' }])
   const t = await rows($)
-  expect(t[0]).toMatch(/^you are here/)
-  expect(t[1]).toBe('context 62% (124k of 200k)')
+  expect(t[0]).toBe('context 62% (124k of 200k)')
+  expect(t[1]).toMatch(/^you are here/)
 })
 
 test('turn.complete refreshes the row, crit adds compact soon', async ($, on) => {
@@ -170,7 +200,19 @@ test('turn.complete refreshes the row, crit adds compact soon', async ($, on) =>
   await $.turn.complete({ answer: 'ok', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
   await clock.settle()
   expect(calls.usage).toBe(2)
-  expect((await rows($))[1]).toBe('context 90% (180k of 200k) compact soon')
+  expect((await rows($))[0]).toBe('context 90% (180k of 200k) compact soon')
+})
+
+test('a subagent turn.complete does not refresh the context', async ($, on) => {
+  const usage = { current: { value: usageOf(breakdown(124_000, 200_000)) } as Usage }
+  const { clock, calls } = await boot($, on, usage)
+  const before = calls.usage
+  await $.turn.complete({ answer: 'ok', durationMs: 1, isAborted: false, turnId: 't9', agentId: 'sub-1', reason: 'answer' } as never)
+  await clock.settle()
+  expect(calls.usage).toBe(before)
+  await $.turn.complete({ answer: 'ok', durationMs: 1, isAborted: false, turnId: 't10', reason: 'answer' } as never)
+  await clock.settle()
+  expect(calls.usage).toBe(before + 1)
 })
 
 test('a failing call shows no row and does not break the pane', async ($, on) => {
@@ -190,7 +232,7 @@ test('a missing window shows no row', async ($, on) => {
 test('a later failure removes a row shown before', async ($, on) => {
   const usage = { current: { value: usageOf(breakdown(124_000, 200_000)) } as Usage }
   const { clock } = await boot($, on, usage)
-  expect((await rows($))[1]).toBe('context 62% (124k of 200k)')
+  expect((await rows($))[0]).toBe('context 62% (124k of 200k)')
   usage.current = { deny: 'gone' }
   await $.turn.complete({ answer: 'ok', durationMs: 1, isAborted: false, turnId: 't2', reason: 'answer' } as never)
   await clock.settle()

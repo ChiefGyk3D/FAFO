@@ -1,11 +1,12 @@
 import type { EngineInterface, Register } from 'claude-code'
 
-import { contextRow, withContext } from './context'
+import { contextLine, contextRow } from './context'
 import type { ContextRow } from './context'
 import { ALL_HOTKEY, buildLines } from './layout'
 import { FILE_NAME, isAllowedPath, underHome } from './path'
 import type { Shown } from './layout'
-import { MAX_BYTES, clean, parseViews } from './views'
+import { RECAP_ROWS, boundedForRedact, lastPrompt, oneLine } from './recap'
+import { MAX_BYTES, clean, findOwn, parseViews } from './views'
 import type { Views } from './views'
 
 const PANE = 'fafo'
@@ -29,6 +30,10 @@ const state: {
   // Projects the person opened or closed with the header Button. They win over the default (only
   // the project of the own session starts open) and last until the session ends.
   expanded: Set<string>
+  // The last prompt of this chat, redacted and shortened. Memory only: never written or sent.
+  recap: string | null
+  // True when the transcript could not be read; the recap then falls back to the collector task.
+  recapFailed: boolean
   collapsed: Set<string>
   // The person pressed the all Button: draw every row and let the pane scroll.
   showAll: boolean
@@ -45,6 +50,8 @@ const state: {
   note: null,
   configured: '',
   expanded: new Set<string>(),
+  recap: null,
+  recapFailed: false,
   collapsed: new Set<string>(),
   showAll: false,
   context: null,
@@ -165,6 +172,45 @@ async function refreshContext($: EngineInterface): Promise<void> {
   }
 }
 
+// Shows `prompt` (typed text, not yet masked) as the recap; null clears it. Redaction comes
+// first and a failure clears the recap, so older text never stays and raw text never shows.
+async function setRecap($: EngineInterface, prompt: string | null): Promise<void> {
+  if (prompt === null) {
+    state.recap = null
+    return
+  }
+  try {
+    const masked = await $.session.redact(boundedForRedact(prompt))
+    state.recap = typeof masked === 'string' && masked !== '' ? oneLine(masked) : null
+    state.recapFailed = state.recap === null
+  } catch {
+    state.recap = null
+    state.recapFailed = true
+  }
+}
+
+// Backup source: this chat's own transcript, read locally. Never throws.
+async function recapFromTranscript($: EngineInterface): Promise<void> {
+  try {
+    const rows = await $.session.messages({ last: RECAP_ROWS })
+    if (!Array.isArray(rows)) {
+      state.recapFailed = true
+      return
+    }
+    state.recapFailed = false
+    await setRecap($, lastPrompt(rows))
+  } catch {
+    state.recapFailed = true
+  }
+}
+
+function recapText(): string | null {
+  if (state.recap) return state.recap
+  if (!state.recapFailed || !state.last) return null
+  const task = findOwn(state.last, state.ownId)?.task
+  return task ? oneLine(task) : null
+}
+
 function start($: EngineInterface): void {
   if (state.timer) return
   state.timer = $.clock.every(EVERY_MS, () => {
@@ -187,14 +233,15 @@ export const register: Register = (on, options) => {
     } catch {
       state.ownId = null
     }
+    state.recap = null
+    state.recapFailed = false
+    // a resumed chat already has a transcript
+    await recapFromTranscript($)
+    // the task fallback is for a turn's read; at start the banner already shows the task
+    state.recapFailed = false
     await $.command.register({ name: 'fafo', description: 'Show or hide the FAFO pane' })
     await $.ui.open({ id: PANE, title: 'FAFO' })
     start($)
-    await refreshContext($)
-    return next(e)
-  })
-
-  on('turn.complete', async ($, e, next) => {
     await refreshContext($)
     return next(e)
   })
@@ -212,10 +259,49 @@ export const register: Register = (on, options) => {
     return { text: 'FAFO pane opened.' }
   })
 
+  // The typed prompt is the primary source. Observe only: the event passes down unchanged.
+  on('prompt.submit', async ($, e, next) => {
+    try {
+      if (e.isMeta !== true && e.command === undefined && e.text.trim() !== '') {
+        state.ownId = await $.session.id().catch(() => state.ownId)
+        await setRecap($, e.text)
+        $.ui.invalidate('ui.render')
+      }
+    } catch {
+      state.recap = null
+    }
+    return next(e)
+  })
+
+  // /clear ends the session with reason clear and fires no session.start: drop the old recap.
+  on('session.end', async ($, e, next) => {
+    if (e.reason === 'clear') {
+      state.recap = null
+      state.recapFailed = false
+      $.ui.invalidate('ui.render')
+    }
+    return next(e)
+  })
+
+  // Backup: a turn that ended with no recap yet (nothing typed here, a chat that was resumed).
+  // Subagent turns (agentId set) are not a new turn of this chat: no context read for them.
+  on('turn.complete', async ($, e, next) => {
+    if (e.agentId === undefined) await refreshContext($)
+    if (e.agentId === undefined && state.recap === null) {
+      await recapFromTranscript($)
+      $.ui.invalidate('ui.render')
+    }
+    return next(e)
+  })
+
   on('ui.close', { id: PANE }, async ($, e, next) => {
     const closed = await next(e)
     stop()
     return closed
+  }).catch(() => {
+    // the close failed below: still stop the refresh timer so the pane state stays consistent
+    stop()
+    return undefined
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
@@ -227,18 +313,19 @@ export const register: Register = (on, options) => {
     const w = Math.max(10, Math.min(...cols, 240))
     const rawRows = props.scroll?.bodyRows ?? (e.viewport?.rows ?? 30) - 4
     const rows = Math.max(3, Math.min(Number.isFinite(rawRows) ? rawRows : 30, 400))
-    const base = buildLines({
+    const ctx = state.context !== null && state.context.id === state.ownId ? state.context.row : null
+    const lines = buildLines({
         views: state.last,
         ownId: state.ownId,
         nowMs: state.nowMs,
         goodAtMs: state.goodAtMs,
         note: state.note,
         expanded: state.expanded,
+        recap: recapText(),
+        context: contextLine(ctx),
         collapsed: state.collapsed,
         showAll: state.showAll,
       }, w, rows)
-    const ctx = state.context !== null && state.context.id === state.ownId ? state.context.row : null
-    const lines = withContext(base, ctx, w)
 
     return (
       <Box flexDirection="column">

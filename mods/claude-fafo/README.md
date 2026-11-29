@@ -37,6 +37,14 @@ This matches the collector's default. If you pointed the collector somewhere els
 
 ## What it shows
 
+- A dimmed `recap: <text>` row above everything: the last prompt you typed in this chat, one line
+  of at most about 100 characters with an ellipsis. The mod takes the prompt you type
+  (`prompt.submit`; command and meta prompts are skipped) and, as a backup for a resumed chat, reads
+  its own chat locally (`$.session.messages`) at start; a `/clear` resets it. It masks credentials with `$.session.redact`, then
+  strips escapes and control characters. The text stays in the mod's memory and on screen: it is
+  never written to disk, never sent anywhere and never added to `views.json`. Subagent turns do
+  not change it. If this chat has no prompt yet, there is no row; if the chat cannot be read, the
+  row shows the collector's `task` for this session, else nothing.
 - Top line: `you are here: <name> | <project> | <task> | pid <pid> | <state>`, found by the
   session id from `$.session.id()` in `sessions` (then `session_index`). No match shows
   exactly `unknown session`, or `unknown session (index truncated, N hidden)` when the file says its session index was cut.
@@ -60,7 +68,7 @@ This matches the collector's default. If you pointed the collector somewhere els
   as a plain `not in the file` note, because the pane cannot reveal what it was never given. A `views.json` without `projects` draws the flat list with each
   session's commands under it, as before. Then unattached groups, then LLM (one block per server, labeled with its name when there are several; a server that stopped answering is dimmed with its last good age), runners and quota (one line per row, colored by the `level` the collector writes: plain below 60 percent used, warning from 60, error from 85; a row with no level is dimmed) when there is room. Stale rows are
   dimmed with an age tag.
-- Context row: under the title, `context 62% (124k of 200k)` shows how full this chat's context window is, in the same
+- Context row: under the recap row (or first, with no recap), `context 62% (124k of 200k)` shows how full this chat's context window is, in the same
   colors as the quota rows (plain below 60 percent, warning from 60, error from 85). From 85 percent it adds `compact soon`.
   It never suggests clearing. The figures come from one `$.session.usage({ breakdown: 'summary' })` call (used tokens over
   the compaction window), refreshed at `session.start` and `turn.complete`. The call estimates locally: no network, no

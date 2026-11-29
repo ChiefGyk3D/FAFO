@@ -2,8 +2,8 @@
 // The numbers come from `$.session.usage({ breakdown: 'summary' })`, `context.breakdown`:
 // `totalTokens` over `rawMaxTokens` (the compaction window). Same 60 and 85 thresholds as the
 // quota rows. The row never hints at clearing: compact is the only advice.
-import { fit } from './layout'
-import type { Line } from './layout'
+
+export type ContextLine = { text: string; color?: string }
 
 export type ContextLevel = 'ok' | 'warn' | 'crit'
 
@@ -58,11 +58,8 @@ export function contextText(r: ContextRow): string {
   return r.level === 'crit' ? `${base} compact soon` : base
 }
 
-// Puts the context row right under the title (first line), cut to the width like every row.
-// A later recap row goes between the title and this one by the caller's order.
-export function withContext(lines: Line[], row: ContextRow | null, w: number, at = 1): Line[] {
-  if (row === null) return lines
-  const text = contextText(row)
-  const line: Line = { text: fit(text, w), color: COLOR[row.level] }
-  return [...lines.slice(0, at), line, ...lines.slice(at)]
+// The pane line for a row (text and theme color, cut to the width by buildLines), or null.
+// layout.ts draws it right after the recap row and before the banner, inside the row budget.
+export function contextLine(row: ContextRow | null): ContextLine | null {
+  return row === null ? null : { text: contextText(row), color: COLOR[row.level] }
 }
