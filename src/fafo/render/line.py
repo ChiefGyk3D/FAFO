@@ -1,14 +1,17 @@
 """`fafo line`: a one-line summary for a status bar, built from one snapshot.
 
-Pure: no I/O, no clock, no subprocess. Segments carry only fixed labels and counts (never
-snapshot text), so nothing a hostile process or session name holds can reach the line. Each
+Pure: no I/O, no clock, no subprocess. Segments carry only fixed labels and counts, plus the
+down hint's source names (which pass through sanitize_text), so nothing a hostile process or
+session name holds can reach the line. Each
 segment still goes through sanitize_text, the same function the table uses, before the
 command's own color codes are added.
 
 Order: cl (Claude sessions busy/total), cx (Codex processes active/total), ol (Ollama busy
 requests/loaded models), gm (Gemini processes active), rn (runners busy/total), cp (Copilot
 cloud runs running). A segment shows only while something is busy, or while its source is down
-(then it ends in `!`). Everything idle prints an empty line.
+(then it ends in `!`). When a source is down, one more segment carries the shared hint from
+render/view.py (`down: ollama, last ok 3m`); its source names are scrubbed and it is cut to the
+width. Everything idle and ok prints an empty line.
 """
 
 from __future__ import annotations
@@ -18,6 +21,7 @@ import math
 from ..activity import counts as activity_counts
 from ..model import Snapshot
 from ..redact import sanitize_text
+from .view import down_hint
 
 ACTIVE_CPU = 1.0  # percent: a Codex or Gemini process at or above this counts as active (Codex: only
 # when its activity word is unknown; Gemini: always)
@@ -119,4 +123,13 @@ def render_line(
     age = now - snap.taken if snap is not None and math.isfinite(snap.taken) else None
     if snap is None or age is None or age > stale_after or age < -MAX_FUTURE_S:
         return "" if quiet else NO_COLLECTOR_MARK[: max(0, width)]
-    return _fit(_segments(snap), width, color)
+    # the hint is the one helper the table and TUI use; it is placed first and the counts get
+    # what is left, so a narrow line drops counts, never the hint
+    hint = down_hint(snap.health, now, cap=max(0, width), llms=snap.llms, runners=snap.runners)
+    if not hint:
+        return _fit(_segments(snap), width, color)
+    room = width - len(hint) - len(SEP)
+    head = _fit(_segments(snap), room, color) if room > 0 else ""
+    if head in ("", ELLIPSIS):
+        return _paint(hint, "down", color)
+    return head + SEP + _paint(hint, "down", color)

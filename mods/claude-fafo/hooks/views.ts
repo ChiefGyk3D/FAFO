@@ -126,9 +126,31 @@ export type Runner = {
   stale: boolean
 }
 
+// Quota level written by the collector (view.quota_level): absent when the percent is unknown.
+export type QuotaLevel = 'ok' | 'warn' | 'crit'
+export type QuotaRow = { text: string; level: QuotaLevel | null; stale: boolean }
+
+const LEVEL_RANK: Record<QuotaLevel, number> = { ok: 0, warn: 1, crit: 2 }
+
+// Only the three known words count; any other value (a hostile file) is an unknown level.
+export function levelOf(value: unknown): QuotaLevel | null {
+  return value === 'ok' || value === 'warn' || value === 'crit' ? value : null
+}
+
+// The worst level over the row's windows; the row's own level when it lists none.
+function rowLevel(q: Record<string, unknown>): QuotaLevel | null {
+  const levels = rows(q.windows, MAX_LIST).flatMap(w => {
+    const l = levelOf(w.level)
+    return l ? [l] : []
+  })
+  if (levels.length === 0) return levelOf(q.level)
+  return levels.reduce((a, b) => (LEVEL_RANK[b] > LEVEL_RANK[a] ? b : a))
+}
+
 export type Views = {
   generated: number | null
   status: string
+  hint: string // the down hint built in the collector's views; '' when no source is down
   health: Source[]
   host: string[]
   sessions: Sess[]
@@ -138,6 +160,7 @@ export type Views = {
   llms: Llm[]
   runners: Runner[]
   quota: string[]
+  quotaRows: QuotaRow[]
   index: IndexRow[]
   indexTruncated: boolean
   indexHidden: number
@@ -228,6 +251,7 @@ export function parseViews(text: string): ParseResult {
   const views: Views = {
     generated: num(top.generated),
     status: clean(top.status, 16),
+    hint: clean(top.hint, 100),
     health: rows(top.health, MAX_LIST).map(o => ({
       name: clean(o.name, 24),
       status: clean(o.status, 16),
@@ -260,6 +284,13 @@ export function parseViews(text: string): ParseResult {
     quota: rows(top.quota, MAX_LIST)
       .map(q => `${clean(q.name, 24)} ${clean(q.text, 60)}`.trim())
       .filter(s => s !== ''),
+    quotaRows: rows(top.quota, MAX_LIST)
+      .map(q => ({
+        text: `${clean(q.name, 24)} ${clean(q.text, 60)}`.trim(),
+        level: rowLevel(q),
+        stale: q.stale === true,
+      }))
+      .filter(r => r.text !== ''),
     indexTruncated: top.session_index_truncated === true,
     indexHidden: Math.max(
       0,

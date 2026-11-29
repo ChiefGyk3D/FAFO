@@ -176,8 +176,12 @@ loaded models; queued plus in-flight requests, shown as `99+` above 99), `gm 1` 
 total), `cp 1` (Copilot cloud runs running). A source that is down (its health status is
 `down`, an Ollama server is unreachable, or a runner is down) gets a trailing `!` (`ol!`), even
 when idle. A stale source (for example a collector timeout) gets no `!`: with `--color` it is
-dimmed while busy, and it is omitted while idle. When everything is idle the line is empty
-(just a newline).
+dimmed while busy, and it is omitted while idle. When a source's health status is `down`, one more
+segment names it and its last good age (`down: ollama, last ok 3m`); an unreachable Ollama server
+or a down runner counts too, even while its source health is only stale. The table, the TUI status line
+and the Claude pane show the same text, built by one shared helper from the snapshot's status and
+age fields; the pane gets it as an additive `hint` key in `views.json`. Nothing is printed for it
+while every source is ok. When everything is idle and ok the line is empty (just a newline).
 
 Options: `--width N`, `--color`, `--quiet`, `--stale-after SECONDS` (and `--snapshot`, `--config`).
 
@@ -236,6 +240,8 @@ FAFO needs no config file. Without one, five local sources are enabled: `host`, 
 `codex`, `gemini` and `codex_quota`. `ollama`, `runners`, `copilot`, `codex_jobs`, `ledger` and `claude_quota` are off until configured. To change
 anything, copy `config.example.toml` somewhere and pass it with `--config PATH` to `run`,
 `doctor` or any render command; FAFO does not search for a config file on its own.
+
+Quota levels: a window's percent used is `ok` below 60, `warn` from 60 to under 85 and `crit` from 85. The Quota page and the Claude pane color rows by their worst window (default text, yellow, red in the dark theme; stale rows stay dimmed). A window with no known percent has no level and no color. The thresholds are constants in `render/view.py`, not settings.
 
 Claude quota (`[sources.claude_quota]`, off until configured): shows the 5-hour and weekly usage
 windows (used percent, time to reset) in the QUOTA block. It reads `usage_cache`, a JSON file that

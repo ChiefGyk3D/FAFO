@@ -197,6 +197,8 @@ def format_table(views: Views, width: int = 100) -> str:
     if views.health:
         strip = "  ".join(f"{s.name} {s.status} {s.age}" for s in views.health)
         lines.append(f"sources: {strip}")
+    if views.hint:
+        lines.append(views.hint)
     if views.message:
         lines.append(views.message)
     if views.banner is not None:
