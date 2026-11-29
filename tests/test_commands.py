@@ -522,6 +522,13 @@ def test_unit_no_secrets_no_home_no_em_dash():
     assert "token_file" in text
 
 
+def test_unit_states_the_five_default_sources():
+    # codex_quota is on by default (2026-11-28), so an unconfigured unit runs five local sources.
+    text = UNIT.read_text(encoding="utf-8")
+    assert "runs its five local sources with defaults" in text
+    assert "four local sources" not in text  # negative case: the stale wording must not return
+
+
 def test_unit_guard_bites():
     bad = "Environment=GH_TOKEN=ghp_" + "a" * 30
     assert re.search(r"(?i)token|[A-Za-z0-9]{24,}", bad)
