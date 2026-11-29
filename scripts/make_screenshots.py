@@ -16,6 +16,7 @@ Writes, in dark colors only:
     line.svg    `fafo line` output
     tui.svg     the Textual TUI Sessions page, via Textual's own SVG export
     fixture     the synthetic snapshot as JSON (strict, version 2), deterministic
+    manifest.json   with --png: SHA-256 of each SVG and its PNG, checked by tests/test_screenshots_png.py
 
 With --png each SVG is also converted to PNG when chromium is installed (headless); the SVG stays
 the source. Without chromium, --png is skipped with a note.
@@ -169,6 +170,32 @@ def to_png(svg: Path) -> bool:
     return True
 
 
+def write_manifest(out: Path) -> None:
+    """Record the SHA-256 of each SVG and the PNG made from it, plus the PNG size.
+
+    tests/test_screenshots_png.py compares these with the files, so a PNG cannot change (or outlive an
+    edited SVG) without the scanned SVG source being the one it was rendered from.
+    """
+    import hashlib
+    import json
+    import struct
+
+    entries = {}
+    for svg in sorted(out.glob("*.svg")):
+        png = svg.with_suffix(".png")
+        if not png.is_file():
+            continue
+        data = png.read_bytes()
+        width, height = struct.unpack(">II", data[16:24])
+        entries[svg.stem] = {
+            "svg_sha256": hashlib.sha256(svg.read_bytes()).hexdigest(),
+            "png_sha256": hashlib.sha256(data).hexdigest(),
+            "width": width,
+            "height": height,
+        }
+    (out / "manifest.json").write_text(json.dumps(entries, indent=2, sort_keys=True) + "\n", "utf-8")
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--out", type=Path, default=ROOT / "docs" / "images")
@@ -199,6 +226,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.png:
         for name in ("table", "line", "tui"):
             to_png((args.out / f"{name}.svg").resolve())
+        write_manifest(args.out)
     print(f"wrote {args.out} and {args.fixture}")
     return 0
 
