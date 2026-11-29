@@ -1322,3 +1322,13 @@ test('a child process of the claude agent that no program rule matches is labele
   expect(kindLabel(kid('mystery --flag'))).toBe('helper')
   expect(kindLabel(kid('node x.js'))).toBe('node')
 })
+
+test('a child with an empty cmd and agent other never renders the word other (#178)', async ($, on) => {
+  const kid = { pid: 4321, agent: 'other', cmd: '', cpu: '1%', rss: '1M', stale: false, age: '' }
+  await load($, on, views({ unattached: [{ name: 'other', procs: [kid], sessions: [], hidden: 0 }] }))
+  const ui = await draw($, 120)
+  const all = await rawLines(ui)
+  expect(all.some(t => /\bother\b/i.test(t))).toBe(false)
+  expect(all.some(t => t.includes('4321'))).toBe(true)
+  await ui.unmount()
+})
