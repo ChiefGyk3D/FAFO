@@ -35,6 +35,13 @@ fafo line       # one short line for a status bar or shell prompt (empty when id
 ```
 
 The design used flags such as `--table`; the commands above are subcommands instead.
+
+The table starts with a header line whose host figures (load, cpu, mem, gpu) are labeled
+`[machine]`, then a `TOTAL` line: Claude processes and their CPU, Codex processes marked active
+and idle by the CPU sample, Ollama loaded models and in-flight calls, and Gemini processes. Each
+segment is dropped whole from the end when the terminal is too narrow, so the line never cuts a
+word. The quota section is labeled `[account]` because the usage it shows belongs to the account,
+not to this machine. Without a snapshot there is no `TOTAL` line. Text only, no color codes.
 Every render command takes `--snapshot PATH` and `--config PATH`. The snapshot path is
 `--snapshot`, else `snapshot_path` from the config, else `$XDG_RUNTIME_DIR/fafo/snapshot.json`
 (or `~/.local/state/fafo/snapshot.json` when `XDG_RUNTIME_DIR` is unset). With no collector
@@ -226,7 +233,7 @@ behavior tests run locally with `claude plugin test mods/claude-fafo`.
 ### Configuration
 
 FAFO needs no config file. Without one, four local sources are enabled: `host`, `claude`,
-`codex` and `gemini`. `ollama`, `runners`, `copilot` and `codex_jobs` are off until configured. To change
+`codex` and `gemini`. `ollama`, `runners`, `copilot`, `codex_jobs` and `ledger` are off until configured. To change
 anything, copy `config.example.toml` somewhere and pass it with `--config PATH` to `run`,
 `doctor` or any render command; FAFO does not search for a config file on its own.
 
@@ -274,6 +281,18 @@ is counted as unreadable, and each folder the budget does not reach counts as no
 Job titles can contain your prompt text, so they are hidden unless `show_titles = true`; titles
 are never logged. The snapshot gains an optional `jobs` key, present only when this source ran,
 so snapshots without it are unchanged.
+
+A JSONL call ledger (`[sources.ledger]`): a file with one JSON object per line, reporting the
+entries dated today (local date), the age of the newest entry, and calls in flight. `ledger_path`
+is required and has no default. Only four keys are ever read from a row: `type`, `call_id`, `ts`
+and `job`. `ts` is an ISO-style timestamp (naive means local time); a row whose timestamp does not
+parse, or lies more than 60 seconds in the future, is counted as invalid. A call is in flight when
+a `call_start` row dated today has no `call_end` row with the same `call_id`. The last 2000 lines
+are read, from at most 1 MiB at the end of the file; a line over 4096 bytes is invalid and never
+parsed. `job` labels are cut to 40 characters and credential-masked; prompt text is never read.
+A missing file means nothing recorded. The file is opened without following links and must be a
+regular file you own, not group or world writable; anything else is refused and the source reports
+absent. The snapshot gains an optional `ledger` key, present only when this source ran.
 
 Shown titles are free text and masking is best effort. It covers token shapes, `key=value` and
 flag-value forms (`--token value`, including values split by tabs, newlines or other control

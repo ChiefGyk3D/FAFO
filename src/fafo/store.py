@@ -32,8 +32,10 @@ from .model import (
     SNAPSHOT_VERSION,
     ActivityState,
     Inflight,
+    InflightCall,
     JobRow,
     JobSummary,
+    LedgerSummary,
     LlmServer,
     LoadedModel,
     Proc,
@@ -113,6 +115,8 @@ def write_snapshot(
     _omit_default_source(plain)
     if plain.get("jobs") is None:
         plain.pop("jobs", None)  # additive key: absent unless a jobs source ran
+    if plain.get("ledger") is None:
+        plain.pop("ledger", None)  # additive key: absent unless a ledger source ran
     _omit_unknown_activity(plain)
     plain["llm"] = plain["llms"][0] if plain["llms"] else None  # first server, for older readers
     payload = _encode(plain)
@@ -340,6 +344,41 @@ _JOB_COUNTS = {"running": _int, "done": _int, "failed": _int, "hidden": _int, "i
                "unread": _int}
 
 
+_MAX_LEDGER_INFLIGHT = 32
+_LEDGER_COUNTS = {"entries_today": _int, "in_flight": _int, "invalid": _int}
+
+
+def _opt_float_checked(v):
+    if v is not None:
+        _float(v)
+
+
+def _ledger(data) -> LedgerSummary:
+    """The optional ledger section. Counts must be non-negative ints; the newest age is a finite
+    number or null; each in-flight row holds a string job and a finite age. Anything else refuses
+    the file."""
+    if type(data) is not dict or set(data) != {"entries_today", "newest_age", "in_flight",
+                                                "inflight", "invalid"}:
+        raise TypeError("bad ledger section")
+    for name, check in _LEDGER_COUNTS.items():
+        check(data[name])
+    _opt_float_checked(data["newest_age"])
+    rows = data["inflight"]
+    if type(rows) is not list or len(rows) > _MAX_LEDGER_INFLIGHT:
+        raise TypeError("bad ledger rows")
+    calls = []
+    for r in rows:
+        if type(r) is not dict or set(r) != {"job", "age"}:
+            raise TypeError("bad ledger row")
+        _str(r["job"])
+        _float(r["age"])
+        calls.append(InflightCall(job=r["job"], age=float(r["age"])))
+    return LedgerSummary(
+        entries_today=data["entries_today"], newest_age=data["newest_age"],
+        in_flight=data["in_flight"], inflight=calls, invalid=data["invalid"],
+    )
+
+
 def _jobs(data, tally) -> JobSummary:
     """The optional jobs section. Rows with a bad state are refused with the file (no identity
     to drop by); a bad count is repaired to 0 like any typed number."""
@@ -557,6 +596,8 @@ def _snapshot(doc, tally) -> Snapshot:
     want = {f.name for f in fields(Snapshot)} | {"llm"}
     if "jobs" not in doc:
         want.discard("jobs")  # omitted when no jobs source ran
+    if "ledger" not in doc:
+        want.discard("ledger")  # omitted when no ledger source ran
     if old:
         want -= {"llms"}
     if set(doc) != want:
@@ -579,6 +620,7 @@ def _snapshot(doc, tally) -> Snapshot:
         quota=doc["quota"],
         health=_list(SourceHealth, doc["health"], tally),
         jobs=_jobs(doc["jobs"], tally) if "jobs" in doc else None,
+        ledger=_ledger(doc["ledger"]) if "ledger" in doc else None,
     )
 
 

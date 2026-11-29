@@ -267,6 +267,19 @@ class QuotaLine:
 
 
 @dataclass
+class TotalsView:
+    """Counts for the table's TOTAL line, summed over the snapshot (never over the screen)."""
+
+    claude_procs: int = 0
+    claude_cpu: str = UNKNOWN
+    codex_active: int = 0
+    codex_idle: int = 0
+    ollama_loaded: int = 0
+    ollama_inflight: int = 0
+    gemini_procs: int = 0
+
+
+@dataclass
 class Banner:
     text: str
     session: SessionNode | None = None
@@ -290,6 +303,7 @@ class Views:
     quota: list[QuotaLine] = field(default_factory=list)
     banner: Banner | None = None
     jobs: JobsView | None = None
+    totals: TotalsView | None = None  # None without a snapshot
 
 
 def _snapshot_status(
@@ -612,6 +626,7 @@ def build_views(
 
     host = _host_view(snap.host)
     jobs = _jobs_view(snap.jobs) if snap.jobs is not None else None
+    totals = _totals_view(snap, snap.llms)  # all servers: TOTAL is summed over the snapshot
     return Views(
         status=status,
         age_s=age,
@@ -629,6 +644,23 @@ def build_views(
         quota=_quota_lines(snap.quota),
         banner=_banner(current, current_session_id),
         jobs=jobs,
+        totals=totals,
+    )
+
+
+def _totals_view(snap: Snapshot, llms: list[LlmServer]) -> TotalsView:
+    """Procs and CPU by agent, Codex worker activity, and the local servers' loaded models and
+    in-flight calls. Unknown activity is counted as neither active nor idle."""
+    claude = [p for p in snap.procs if p.agent == "claude"]
+    cpu = [c for p in claude if (c := _num(p.cpu)) is not None and c >= 0]
+    return TotalsView(
+        claude_procs=len(claude),
+        claude_cpu=pct_text(sum(cpu)) if cpu else pct_text(0.0),
+        codex_active=sum(1 for p in snap.procs if p.agent == "codex" and p.activity == "active"),
+        codex_idle=sum(1 for p in snap.procs if p.agent == "codex" and p.activity == "idle"),
+        ollama_loaded=sum(len(s.models) for s in llms),
+        ollama_inflight=sum(len(s.inflight) for s in llms),
+        gemini_procs=sum(1 for p in snap.procs if p.agent == "gemini"),
     )
 
 

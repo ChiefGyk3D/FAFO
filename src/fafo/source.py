@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from typing import Protocol
 
 from .config import SourceCfg
-from .model import JobSummary, LlmServer, Proc, Runner, Session, Status
+from .model import JobSummary, LedgerSummary, LlmServer, Proc, Runner, Session, Status
 
 
 @dataclass(frozen=True)
@@ -32,6 +32,7 @@ class SourceResult:
     host: dict = field(default_factory=dict)
     quota: dict = field(default_factory=dict)
     jobs: JobSummary | None = None
+    ledger: LedgerSummary | None = None
     status: Status | None = None
 
 
