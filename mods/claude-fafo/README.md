@@ -66,8 +66,8 @@ This matches the collector's default. If you pointed the collector somewhere els
   id, then its pid in a project's list; with no match, the project with the most busy sessions);
   every other project starts collapsed. What you open or close wins over that default and lasts for
   the session; it lives in the mod only. The pane always draws every row and the engine scrolls the tree
-  (wheel, or PgUp/PgDn and the arrows while the pane has the keys), so no row is out of reach; a dim hint
-  row under `SESSIONS` names the keys. Sessions the collector left out of `views.json` show
+  (wheel, or PgUp/PgDn and the arrows while the pane has the keys; only Tab walks the project headers), so no row is out of reach; a dim hint
+  row under `SESSIONS` names the keys (`Tab: next project | Enter: open or fold | arrows, PgUp/PgDn: scroll`). Sessions the collector left out of `views.json` show
   as a plain `not in the file` note, because the pane cannot reveal what it was never given. A `views.json` without `projects` draws the flat list with each
   session's commands under it, as before. Then unattached groups, then LLM (one block per server, labeled with its name when there are several; a server that stopped answering is dimmed with its last good age), and runners when there is room. Quota moved up under the context row: one `QUOTA` line per row, colored by the `level` the collector writes (plain below 60 percent used, warning from 60, error from 85; a row with no level is dimmed). Stale rows are
   dimmed with an age tag.
@@ -88,7 +88,7 @@ This matches the collector's default. If you pointed the collector somewhere els
 The pane is operable by keyboard through the mod API: the project headers are Buttons.
 Give the pane the keys with the engine's focus chord or a click (`ctrl+x tab` in the terminal), or
 by running `/fafo` to open it (that open asks for the focus). Then Tab walks the buttons, Enter
-presses the one under the ring (open or fold a project), and PgUp/PgDn, Home/End, the arrows and the
+presses the one under the ring (open or fold a project), and PgUp/PgDn, Home/End, the arrows (which scroll, they do not move the ring) and the
 wheel scroll the whole pane, which is always drawn in full. The ring starts on the header of the current project (`autoFocus`). The mod cannot move
 the focus into an open pane by itself: `$.ui.focus` works only while the pane already holds the
 keys, and `ui.open({ focus })` is a request the surface refuses while text is in the composer. A
