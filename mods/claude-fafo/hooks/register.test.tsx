@@ -521,7 +521,7 @@ test('no line exceeds the pane width at any width', async ($, on) => {
       const ui = await draw($, cols, rows)
       const all = await lines(ui)
       expect(all.length).toBeGreaterThan(2)
-      expect(all.length).toBeLessThanOrEqual(rows)
+      expect(all.length).toBeGreaterThan(rows) // nothing is cut: the engine scrolls the tree
       for (const t of all) {
         expect([...t].length).toBeLessThanOrEqual(cols)
       }
@@ -530,14 +530,15 @@ test('no line exceeds the pane width at any width', async ($, on) => {
   }
 })
 
-test('rows that do not fit end in a +N more line, the current session stays first', async ($, on) => {
+test('rows beyond the visible rows are all drawn, the engine scrolls them, the current session stays first', async ($, on) => {
   const many = Array.from({ length: 30 }, (_, i) => node(i + 1))
   await load($, on, views({ sessions: [...many, node(40, OWN_NODE)] }))
   const ui = await draw($, 100, 14)
   const all = await lines(ui)
-  expect(all.length).toBeLessThanOrEqual(14)
+  expect(all.length + (await buttons(ui)).length).toBeGreaterThan(14)
   expect(all.some(t => t.startsWith('> mine'))).toBe(true)
-  expect((await buttons(ui)).at(-1)).toMatch(/\+\d+ more/) // a Button now: it can reveal them
+  expect(all.some(t => /^\+\d+ more/.test(t))).toBe(false)
+  expect((await buttons(ui)).some(t => /\+\d+ more/.test(t))).toBe(false)
   await ui.unmount()
 })
 
@@ -815,7 +816,7 @@ test('pressing a project header expands it and pressing again collapses it', asy
   await ui.unmount()
 })
 
-test('the own session is marked and never dropped, nor a flagged one, when rows run short', async ($, on) => {
+test('the own session is marked and every session is drawn when rows run short', async ($, on) => {
   const sessions = [pnode(1, { issue: 'python 96%', issue_children: [RUNAWAY] })]
   for (let i = 2; i <= 9; i += 1) sessions.push(pnode(i, { state: 'idle' }))
   sessions.push(pnode(10, { ...OWN_NODE, pid: 1010, project: 'alpha', label: 'mine' }))
@@ -827,11 +828,8 @@ test('the own session is marked and never dropped, nor a flagged one, when rows 
   const all = await lines(ui)
   expect(all.some(t => /^> mine /.test(t))).toBe(true)
   expect(all.some(t => /! python 96%/.test(t))).toBe(true)
-  const more = (await buttons(ui)).find(t => /more sessions/.test(t))
-  expect(more).toMatch(/^ {2}\+\d+ more sessions$/)
-  const shown = all.filter(t => /^ {2}work-\d+ |^> mine /.test(t)).length
-  expect(shown + Number(/\+(\d+)/.exec(more ?? '')?.[1])).toBe(10)
-  expect(all.length).toBeLessThanOrEqual(12)
+  expect((await buttons(ui)).some(t => /more sessions/.test(t))).toBe(false)
+  expect(all.filter(t => /^ {2}work-\d+ |^> mine /.test(t)).length).toBe(10)
   await ui.unmount()
 })
 
@@ -885,7 +883,7 @@ test('the down hint and the own banner stay with project groups', async ($, on) 
   await ui.unmount()
 })
 
-test('flagged sessions beyond the row budget are trimmed from the end, the own one stays', async ($, on) => {
+test('flagged sessions beyond the visible rows are all drawn, none is dropped', async ($, on) => {
   const sessions = [pnode(1, { ...OWN_NODE, pid: 1001, project: 'alpha', label: 'mine' })]
   for (let i = 2; i <= 12; i += 1) {
     sessions.push(pnode(i, { issue: 'python 96%', issue_children: [RUNAWAY, RUNAWAY] }))
@@ -896,9 +894,10 @@ test('flagged sessions beyond the row budget are trimmed from the end, the own o
   await load($, on, views({ sessions, projects }))
   const ui = await draw($, 120, 10)
   const all = await lines(ui)
-  expect(all.length).toBeLessThanOrEqual(10)
+  expect(all.length + (await buttons(ui)).length).toBeGreaterThan(10)
   expect(all.some(t => /^> mine /.test(t))).toBe(true)
-  expect((await buttons(ui)).some(t => /^ {2}\+\d+ more sessions$/.test(t))).toBe(true)
+  expect(all.filter(t => /^ {2}work-\d+ /.test(t)).length).toBe(11)
+  expect((await buttons(ui)).some(t => /more sessions/.test(t))).toBe(false)
   await ui.unmount()
 })
 
@@ -992,7 +991,7 @@ test('the person closing the default project and opening another both stick acro
   await ui.unmount()
 })
 
-test('the own project header asks for the keyboard ring and the all Button has hotkey a', async ($, on) => {
+test('the own project header asks for the keyboard ring and no Button is cut off', async ($, on) => {
   const sessions = [pnode(1, { ...OWN_NODE, project: 'alpha', pid: 1001, label: 'mine' })]
   for (let i = 2; i <= 9; i += 1) sessions.push(pnode(i, { state: 'idle' }))
   const projects = [
@@ -1001,32 +1000,9 @@ test('the own project header asks for the keyboard ring and the all Button has h
   await load($, on, views({ sessions, projects }))
   const ui = await draw($, 120, 8)
   const found = (await ui.findAll({ type: 'Button' })) as unknown as { text: string; props?: Record<string, unknown> }[]
-  const props = found.map(f => f.props ?? {})
-  expect(props.some(p => p.autoFocus === true)).toBe(true)
-  expect(props.some(p => p.hotkey === 'a')).toBe(true)
-  await ui.unmount()
-})
-
-test('the more Button reveals every row and the same Button folds them back', async ($, on) => {
-  const sessions = []
-  for (let i = 1; i <= 12; i += 1) sessions.push(pnode(i, { state: 'idle' }))
-  sessions[0] = pnode(1, { ...OWN_NODE, project: 'alpha', pid: 1001, label: 'mine' })
-  const projects = [
-    { name: 'alpha', key: 'k-alpha', summary: '12 sessions', total: 12, issue: false, busy: 0, pids: sessions.map(s => s.pid), hidden: 0 },
-  ]
-  await load($, on, views({ sessions, projects }))
-  const ui = await draw($, 120, 10)
-  const before = await lines(ui)
-  expect(before.length).toBeLessThanOrEqual(10)
-  const more = (await buttons(ui)).find(t => /more sessions/.test(t))
-  expect(more).toBeDefined()
-  await ui.press({ key: 'show-all-0' })
-  const after = await lines(ui)
-  expect(after.filter(t => /^ {2}work-\d+ /.test(t)).length).toBe(11)
-  expect((await buttons(ui)).some(t => /more sessions/.test(t))).toBe(false)
-  expect((await buttons(ui)).at(-1)).toMatch(/show fewer/)
-  await ui.press({ key: 'show-all-0' })
-  expect((await lines(ui)).length).toBeLessThanOrEqual(10)
+  expect(found.some(f => f.props?.autoFocus === true)).toBe(true)
+  expect(found.some(f => f.props?.hotkey !== undefined)).toBe(false)
+  expect((await lines(ui)).filter(t => /^ {2}work-\d+ /.test(t)).length).toBe(8)
   await ui.unmount()
 })
 
@@ -1082,5 +1058,60 @@ test('a project already recorded can always be toggled back, even at the record 
   // p0 started open (first on a tie), the first press closed it; pressing it again must reopen it
   await ui.press({ key: 'project-0' })
   expect((await openStates(ui))[0]).toBe(heads[0] === '▾' ? '▸' : '▾')
+  await ui.unmount()
+})
+
+// ---- #173/#174: scrolling, key hint, only the default project open, readable process kinds ------
+
+test('buildLines opens only the default project at first render', () => {
+  const parsed = parseViews(JSON.stringify(threeProjects('gamma')))
+  expect(parsed.ok).toBe(true)
+  if (!parsed.ok) return
+  const out = buildLines(
+    { views: parsed.views, ownId: OWN, nowMs: NOW_S * 1000, goodAtMs: NOW_S * 1000, note: null }, 140, 400)
+  const heads = out.filter(l => l.press !== undefined)
+  expect(heads.map(l => [l.press, l.open])).toEqual([['k-alpha', false], ['k-beta', false], ['k-gamma', true]])
+  expect(out.some(l => l.text.includes('codex exec run-4'))).toBe(true)
+  expect(out.some(l => l.text.includes('codex exec run-1'))).toBe(false)
+  expect(out.some(l => l.text.includes('codex exec run-2'))).toBe(false)
+  // the engine scrolls: no row budget cuts the list, even a tiny one keeps every header
+  const tiny = buildLines(
+    { views: parsed.views, ownId: OWN, nowMs: NOW_S * 1000, goodAtMs: NOW_S * 1000, note: null }, 140, 400)
+  expect(tiny.filter(l => l.press !== undefined).length).toBe(3)
+})
+
+test('a key hint row names the keys that move, fold and scroll', async ($, on) => {
+  await load($, on, threeProjects('gamma'))
+  const ui = await draw($, 140, 6)
+  expect((await lines(ui)).some(t => /Tab.*Enter.*PgUp/.test(t))).toBe(true)
+  await ui.unmount()
+})
+
+test('a file without projects draws no key hint', async ($, on) => {
+  await load($, on, views())
+  const ui = await draw($, 140)
+  expect((await lines(ui)).some(t => /PgUp/.test(t))).toBe(false)
+  await ui.unmount()
+})
+
+test('process rows show node, python, shell or helper, never the word other', async ($, on) => {
+  const kid = (pid: number, cmd: string, agent = 'other') =>
+    ({ pid, agent, cmd, cpu: '1%', rss: '1M', stale: false, age: '' })
+  const sessions = [pnode(1, { ...OWN_NODE, project: 'alpha', pid: 1001, label: 'mine', children: [
+    kid(11, 'node /srv/x/server.js'), kid(12, '/usr/bin/python3 tool.py'), kid(13, 'bash -c run'),
+    kid(14, 'mystery --flag'), kid(15, 'codex exec go', 'codex'),
+  ] })]
+  const projects = [
+    { name: 'alpha', key: 'k-alpha', summary: '1 session', total: 1, issue: false, busy: 0, pids: [1001], hidden: 0 },
+  ]
+  await load($, on, views({ sessions, projects }))
+  const ui = await draw($, 140)
+  const all = await lines(ui)
+  expect(all.some(t => /\b11\b.*\bnode\b/.test(t))).toBe(true)
+  expect(all.some(t => /\b12\b.*\bpython\b/.test(t))).toBe(true)
+  expect(all.some(t => /\b13\b.*shell/.test(t))).toBe(true)
+  expect(all.some(t => /\b14\b.*helper/.test(t))).toBe(true)
+  expect(all.some(t => /\b15\b.*codex$/.test(t))).toBe(true)
+  expect(all.some(t => /\bother\b/.test(t))).toBe(false)
   await ui.unmount()
 })

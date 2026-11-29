@@ -2,7 +2,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import { contextLine, contextRow } from './context'
 import type { ContextRow } from './context'
-import { ALL_HOTKEY, buildLines } from './layout'
+import { buildLines } from './layout'
 import { FILE_NAME, isAllowedPath, underHome } from './path'
 import type { Shown } from './layout'
 import { RECAP_ROWS, boundedForRedact, lastPrompt, oneLine } from './recap'
@@ -35,8 +35,6 @@ const state: {
   // True when the transcript could not be read; the recap then falls back to the collector task.
   recapFailed: boolean
   collapsed: Set<string>
-  // The person pressed the all Button: draw every row and let the pane scroll.
-  showAll: boolean
   // Context fill of this chat's own session, with the session id it was read for; null when the
   // last read failed. The row is drawn only while the id is still the pane's own.
   context: { id: string; row: ContextRow } | null
@@ -53,7 +51,6 @@ const state: {
   recap: null,
   recapFailed: false,
   collapsed: new Set<string>(),
-  showAll: false,
   context: null,
 }
 
@@ -306,13 +303,11 @@ export const register: Register = (on, options) => {
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text, Button } = $.ui.resolve(e)
-    const props = e.props as { bodyColumns?: number; scroll?: { bodyRows?: number } }
+    const props = e.props as { bodyColumns?: number }
     const cols = [props.bodyColumns, e.viewport?.columns].filter(
       (n): n is number => typeof n === 'number' && Number.isFinite(n) && n > 0,
     )
     const w = Math.max(10, Math.min(...cols, 240))
-    const rawRows = props.scroll?.bodyRows ?? (e.viewport?.rows ?? 30) - 4
-    const rows = Math.max(3, Math.min(Number.isFinite(rawRows) ? rawRows : 30, 400))
     const ctx = state.context !== null && state.context.id === state.ownId ? state.context.row : null
     const lines = buildLines({
         views: state.last,
@@ -324,25 +319,12 @@ export const register: Register = (on, options) => {
         recap: recapText(),
         context: contextLine(ctx),
         collapsed: state.collapsed,
-        showAll: state.showAll,
-      }, w, rows)
+      }, w, Number.MAX_SAFE_INTEGER)
 
     return (
       <Box flexDirection="column">
         {lines.map((line, i) =>
-          line.all === true ? (
-            <Button
-              key={`show-all-${lines.slice(0, i).filter(l => l.all === true).length}`}
-              plain
-              hotkey={lines.slice(0, i).some(l => l.all === true) ? undefined : ALL_HOTKEY}
-              onPress={() => {
-                state.showAll = !state.showAll
-                $.ui.invalidate('ui.render')
-              }}
-            >
-              {line.text}
-            </Button>
-          ) : line.press !== undefined ? (
+          line.press !== undefined ? (
             <Button
               key={`project-${lines.slice(0, i).filter(l => l.press !== undefined).length}`}
               plain

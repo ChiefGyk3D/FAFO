@@ -61,10 +61,9 @@ This matches the collector's default. If you pointed the collector somewhere els
   press it again to collapse. Only the project of the current session starts open (found by its session
   id, then its pid in a project's list; with no match, the project with the most busy sessions);
   every other project starts collapsed. What you open or close wins over that default and lasts for
-  the session; it lives in the mod only. When rows run short,
-  plain session lines are dropped from the end first (never a header, the current session or a flagged one)
-  and a `+N more sessions` Button says how many; press it, or the key `a`, to draw every row (the pane
-  scrolls) and press `show fewer rows` to fold back. Sessions the collector left out of `views.json` show
+  the session; it lives in the mod only. The pane always draws every row and the engine scrolls the tree
+  (wheel, or PgUp/PgDn and the arrows while the pane has the keys), so no row is out of reach; a dim hint
+  row under `SESSIONS` names the keys. Sessions the collector left out of `views.json` show
   as a plain `not in the file` note, because the pane cannot reveal what it was never given. A `views.json` without `projects` draws the flat list with each
   session's commands under it, as before. Then unattached groups, then LLM (one block per server, labeled with its name when there are several; a server that stopped answering is dimmed with its last good age), runners and quota (one line per row, colored by the `level` the collector writes: plain below 60 percent used, warning from 60, error from 85; a row with no level is dimmed) when there is room. Stale rows are
   dimmed with an age tag.
@@ -73,16 +72,18 @@ This matches the collector's default. If you pointed the collector somewhere els
   It never suggests clearing. The figures come from one `$.session.usage({ breakdown: 'summary' })` call (used tokens over
   the compaction window), refreshed at `session.start` and `turn.complete`. The call estimates locally: no network, no
   file written, nothing from `views.json`. If the call fails or the window is unknown, the row is left out.
-- Columns are dropped by priority as the pane narrows, text is cut with an ellipsis, and a
-  `+N more` line shows rows that do not fit. Nothing is wider than the pane.
+- Process rows end in a kind word: `node`, `python`, `shell` or `helper` (from the program, since the
+  collector labels only claude, codex and gemini and sends `other` for the rest); `codex` and `gemini` stay.
+- Columns are dropped by priority as the pane narrows and text is cut with an ellipsis. Nothing is wider
+  than the pane.
 
 ## Keyboard
 
-The pane is operable by keyboard through the mod API: the headers and the `+N more` line are Buttons.
+The pane is operable by keyboard through the mod API: the project headers are Buttons.
 Give the pane the keys with the engine's focus chord or a click (`ctrl+x tab` in the terminal), or
 by running `/fafo` to open it (that open asks for the focus). Then Tab walks the buttons, Enter
-presses the one under the ring, `a` presses the show-all Button, and the arrows scroll when every
-row is shown. The ring starts on the header of the current project (`autoFocus`). The mod cannot move
+presses the one under the ring (open or fold a project), and PgUp/PgDn, Home/End, the arrows and the
+wheel scroll the whole pane, which is always drawn in full. The ring starts on the header of the current project (`autoFocus`). The mod cannot move
 the focus into an open pane by itself: `$.ui.focus` works only while the pane already holds the
 keys, and `ui.open({ focus })` is a request the surface refuses while text is in the composer. A
 pane opened at session start therefore does not take the keys (it would steal the prompt); that is
