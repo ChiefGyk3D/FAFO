@@ -9,6 +9,8 @@ release may change behavior, and the notes say so.
 
 ### Fixed
 
+- Unattached process rows in the table fill the ELAPSED column from the process start time (a row
+  with no usable start shows `?`); the column is left out when no row in the block has a value.
 - `fafo doctor` counts quota, jobs and ledger rows in its summary (counts only), so a source that
   returns only those rows no longer prints `no rows`.
 - `codex_quota` tries the 8 newest rollout files, newest first, until one has a rate-limit record,
