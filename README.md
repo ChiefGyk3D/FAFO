@@ -241,6 +241,8 @@ FAFO needs no config file. Without one, five local sources are enabled: `host`, 
 anything, copy `config.example.toml` somewhere and pass it with `--config PATH` to `run`,
 `doctor` or any render command; FAFO does not search for a config file on its own.
 
+Quota levels: a window's percent used is `ok` below 60, `warn` from 60 to under 85 and `crit` from 85. The Quota page and the Claude pane color rows by their worst window (default text, yellow, red in the dark theme; stale rows stay dimmed). A window with no known percent has no level and no color. The thresholds are constants in `render/view.py`, not settings.
+
 Claude quota (`[sources.claude_quota]`, off until configured): shows the 5-hour and weekly usage
 windows (used percent, time to reset) in the QUOTA block. It reads `usage_cache`, a JSON file that
 another tool writes; FAFO never writes it and never contacts Claude. The file must be a regular file

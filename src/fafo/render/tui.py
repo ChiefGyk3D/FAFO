@@ -268,6 +268,8 @@ RUNNER_COLS = [
     Col("MEM", 5, 9, right=True),
     Col("DISK", 5, 10, right=True),
 ]
+# Quota level to a PALETTE name (dark theme: text colors only, no fills). Unknown level: dimmed, as the pane does.
+QUOTA_COLORS = {"ok": "fg", "warn": "waiting", "crit": "down"}
 QUOTA_COLS = [Col("NAME", 24, 1), Col("USAGE", 16, 2, flex=True)]
 
 
@@ -453,8 +455,8 @@ def build_quota_page(views: Views, needle: str) -> Page:
 
     def cells(it: Item) -> tuple[str, dict[str, Cell], bool]:
         q = it.a
-        c = "stale" if q.stale else "fg"
-        return " ", {"NAME": (q.name, c), "USAGE": (q.text, c)}, False
+        c = "stale" if q.stale else QUOTA_COLORS.get(q.level, "stale")
+        return " ", {"NAME": (q.name, "stale" if q.stale else "fg"), "USAGE": (q.text, c)}, False
 
     return Page(QUOTA_COLS, items, cells, "no quota data")
 

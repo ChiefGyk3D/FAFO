@@ -44,7 +44,7 @@ This matches the collector's default. If you pointed the collector somewhere els
   it reads `down: <source>, last ok <age>` (from the `hint` key of `views.json`); nothing shows while
   every source is ok.
 - Sessions, the current one first and marked `>`, each with its commands indented under it,
-  then unattached groups, then LLM (one block per server, labeled with its name when there are several; a server that stopped answering is dimmed with its last good age), runners and quota when there is room. Stale rows are
+  then unattached groups, then LLM (one block per server, labeled with its name when there are several; a server that stopped answering is dimmed with its last good age), runners and quota (one line per row, colored by the `level` the collector writes: plain below 60 percent used, warning from 60, error from 85; a row with no level is dimmed) when there is room. Stale rows are
   dimmed with an age tag.
 - Columns are dropped by priority as the pane narrows, text is cut with an ellipsis, and a
   `+N more` line shows rows that do not fit. Nothing is wider than the pane.
