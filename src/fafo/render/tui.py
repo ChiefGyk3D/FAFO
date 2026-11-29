@@ -44,6 +44,7 @@ from .view import (
     age_text,
     helper_summary,
     read_views,
+    runner_facts,
 )
 
 log = logging.getLogger(__name__)
@@ -427,12 +428,17 @@ def build_llm_page(views: Views, needle: str) -> Page:
 
 
 def build_runners_page(views: Views, needle: str) -> Page:
-    items = [
-        Item("runner", ("r", r.name, i), r)
-        for i, r in enumerate(views.runners)
-        if not needle
-        or any(needle in f.lower() for f in (r.name, r.state, r.repo, r.workflow, r.job))
-    ]
+    items: list[Item] = []
+    for i, r in enumerate(views.runners):
+        if needle and not any(
+            needle in f.lower() for f in (r.name, r.state, r.repo, r.workflow, r.job)
+        ):
+            continue
+        items.append(Item("runner", ("r", r.name, i), r))
+        facts = runner_facts(r)  # a line under the row, only when a second-alias fact is known
+        if facts:
+            items.append(Item("line", ("l", "runner-facts", i), f"  {r.name}: {facts}",
+                              "stale" if r.stale else "fg"))
     if views.runners_hidden and not needle:
         items.append(Item("more", ("m", "runners"), f"+{views.runners_hidden} more runners not shown"))
 

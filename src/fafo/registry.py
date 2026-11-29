@@ -173,9 +173,14 @@ def _runners(scfg: SourceCfg, cfg: Config, env: Mapping[str, str]) -> Source:
         if "ssh" in h:
             kp = h.get("key_path")
             ssh = SshHost(alias=h["ssh"], key_path=os.path.expanduser(kp) if kp else None)
+        status = SshHost(alias=h["status_alias"]) if "status_alias" in h else None
         hosts.append(
             RunnerHost(
-                name=h["name"], ssh=ssh, repos=h.get("repos"), keepawake=bool(h.get("keepawake"))
+                name=h["name"],
+                ssh=ssh,
+                repos=h.get("repos"),
+                keepawake=bool(h.get("keepawake")),
+                status=status,
             )
         )
     gh, token_env = _client(scfg, env)

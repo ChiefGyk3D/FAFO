@@ -16,6 +16,7 @@ from .view import (
     Views,
     age_text,
     helper_summary,
+    runner_facts,
     snapshot_status,
 )
 
@@ -265,6 +266,10 @@ def format_table(views: Views, width: int = 100) -> str:
         if views.runners_hidden:
             items.append(f"  +{views.runners_hidden} more runners")
         lines += _grid(_R_HEAD, items, _R_PRIO, {"JOB", "REPO", "WORKFLOW"}, width)
+        for r in views.runners:  # second-alias facts, one line per runner, only when known
+            facts = runner_facts(r)
+            if facts:
+                lines.append(f"  {r.name}: {facts}")
 
     if views.jobs is not None:
         j = views.jobs
