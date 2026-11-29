@@ -453,7 +453,8 @@ def build_quota_page(views: Views, needle: str) -> Page:
 
     def cells(it: Item) -> tuple[str, dict[str, Cell], bool]:
         q = it.a
-        return " ", {"NAME": (q.name, "fg"), "USAGE": (q.text, "fg")}, False
+        c = "stale" if q.stale else "fg"
+        return " ", {"NAME": (q.name, c), "USAGE": (q.text, c)}, False
 
     return Page(QUOTA_COLS, items, cells, "no quota data")
 

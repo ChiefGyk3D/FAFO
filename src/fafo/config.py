@@ -14,8 +14,19 @@ from . import activity
 from .redact import ARGS_MODES, _secret_name
 from .repospec import valid_repo
 
-SOURCE_NAMES = ("host", "claude", "codex", "gemini", "copilot", "ollama", "runners", "codex_quota",
-                "codex_jobs", "ledger")
+SOURCE_NAMES = (
+    "host",
+    "claude",
+    "claude_quota",
+    "codex",
+    "gemini",
+    "copilot",
+    "ollama",
+    "runners",
+    "codex_quota",
+    "codex_jobs",
+    "ledger",
+)
 # Sources that need no options are on by default; the rest need a table in the file.
 # codex_quota is on by default (owner decision 2026-11-28): it reads only rate-limit numbers, and
 # an absent Codex home is reported as absent. Opt out with [sources.codex_quota] enabled = false.
@@ -49,6 +60,7 @@ SECRET_WORDS = ("token", "password", "secret", "key")
 # Source-specific option keys, per source. Anything else is an unknown key.
 OPTION_KEYS: dict[str, frozenset[str]] = {
     "claude": frozenset({"sessions_dir", "task_labels"}),
+    "claude_quota": frozenset({"usage_cache"}),
     "codex": frozenset({"active_cpu_pct"}),
     "codex_quota": frozenset({"codex_home", "stale_after_s"}),
     "ollama": frozenset({"url", "admission_log", "servers"}),
@@ -294,7 +306,7 @@ def _parse_options(source: str, body: dict) -> dict[str, Any]:
             if type(v) is not bool:
                 raise _bad(n, "must be true or false")
             out[k] = v
-        elif k in ("sessions_dir", "admission_log", "jobs_dir", "ledger_path", "codex_home"):
+        elif k in ("sessions_dir", "admission_log", "usage_cache", "jobs_dir", "ledger_path", "codex_home"):
             out[k] = _opt_path(v, n)
         elif k == "stale_after_s":
             out[k] = _positive_number(v, n)

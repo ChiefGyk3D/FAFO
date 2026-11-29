@@ -39,6 +39,7 @@ release may change behavior, and the notes say so.
 
 ### Changed
 
+- Masker: wider invisible-character set, bounded sanitize_text input, narrower dash rule, exact cap handling.
 - README: the Codex SessionStart hook registration format is now cited to the official Codex hooks
   page (`https://developers.openai.com/codex/hooks`, read 2026-11-28) instead of inferred. The example
   uses one matcher group per value (`startup`, `resume`). The caveats that remain unverified are
@@ -52,6 +53,7 @@ release may change behavior, and the notes say so.
 - The existing `codex_quota` source is on by default (owner decision 2026-11-28), with an opt-out:
   set `enabled = false` in `[sources.codex_quota]`. It reads only rate-limit numbers, never
   transcript text, and an absent Codex home is reported as `absent`, not as an error.
+- Dependencies: setuptools pin updated.
 
 ## [0.1.0]
 
