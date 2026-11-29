@@ -50,6 +50,12 @@ def lines(app):
     return app.dump().splitlines()
 
 
+def show_all(app):
+    """The helper rows live under an expanded project (`e`); these tests expand every project."""
+    app.state.expand_all = True
+    app._rebuild()
+
+
 def select(app, kind, key0):
     for i, it in enumerate(app.page.items):
         if it.kind == kind and it.key[1] == key0:
@@ -68,10 +74,12 @@ def test_summary_row_shown_and_helpers_hidden_by_default(tmp_path):
         async with app.run_test(size=(144, 40)) as pilot:
             await wait_read(pilot, app)
             text = "\n".join(lines(app))
-            assert "+3 helpers (sleep x3)" in text
-            assert "+1 helpers (sleep x1)" in text
+            assert "sleep 5" not in text and "4 helpers" in text  # collapsed: a count only
+            show_all(app)  # an expanded project lists every process, folded helpers included
+            text = "\n".join(lines(app))
+            assert "+3 helpers (sleep x3)" in text and "+1 helpers (sleep x1)" in text
             assert "pytest -q" in text and "make" in text
-            assert "sleep 5" not in text
+            assert text.count("sleep 5") == 4
 
     asyncio.run(go())
 
@@ -84,23 +92,24 @@ def test_enter_and_x_toggle_expansion_per_session(tmp_path):
         app = FafoApp(path, refresh_s=0.25)
         async with app.run_test(size=(144, 40)) as pilot:
             await wait_read(pilot, app)
+            show_all(app)
+            assert "\n".join(lines(app)).count("sleep 5") == 4  # shown by the expanded project
             select(app, "helpers", SID_A)
             await pilot.press("enter")
             await pilot.pause(0.1)
             assert app.view_idx == tui.V_SESSIONS  # Enter did not open the drill-in
             text = "\n".join(lines(app))
-            assert text.count("sleep 5") == 3  # session A only; B still collapsed
+            assert text.count("sleep 5") == 1  # session A's folded helpers hidden; B still shown
             assert "+1 helpers (sleep x1)" in text
-            # x toggles it back, from the summary row
             select(app, "helpers", SID_A)
             await pilot.press("x")
             await pilot.pause(0.1)
-            assert "sleep 5" not in "\n".join(lines(app))
-            # x on the session row toggles that session's helpers
+            assert "\n".join(lines(app)).count("sleep 5") == 4
+            # x on the session row hides that session's folded helpers
             select(app, "sess", SID_B)
             await pilot.press("x")
             await pilot.pause(0.1)
-            assert "\n".join(lines(app)).count("sleep 5") == 1
+            assert "\n".join(lines(app)).count("sleep 5") == 3
             assert SID_B in app.state.expanded and SID_A not in app.state.expanded
 
     asyncio.run(go())
@@ -203,7 +212,7 @@ def test_hidden_helpers_are_counted_in_process_page_and_drill_in(tmp_path):
             app.state.toggle_expanded(SID_A)
             for page in (
                 tui.build_procs_page(app.views, "", app.state.expanded),
-                tui.build_sessions_page(app.views, set(), "", app.state.expanded),
+                tui.build_sessions_page(app.views, set(), "", set(), expand_all=True),
             ):
                 texts = [str(i.a) for i in page.items if i.kind == "more"]
                 assert "+44 more helpers not shown" in texts
@@ -241,6 +250,7 @@ def test_helper_rows_in_the_running_pane_fit_the_width(tmp_path, size):
         app = FafoApp(path, refresh_s=0.25)
         async with app.run_test(size=size) as pilot:
             await wait_read(pilot, app)
+            show_all(app)
             text = lines(app)
             assert any("helpers" in ln for ln in text)
             assert max(len(ln) for ln in text) <= size[0]

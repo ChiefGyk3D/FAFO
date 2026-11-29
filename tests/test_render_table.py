@@ -117,19 +117,21 @@ def test_hostile_input_never_reaches_output():
     assert all(len(line) <= 100 for line in out.splitlines())
 
 
-def test_narrow_width_drops_low_priority_columns_keeps_project_and_state():
+def test_narrow_width_drops_low_priority_columns_keeps_name_and_state():
     out = format_table(views(), 60)
-    head = next(line for line in out.splitlines() if "PROJECT" in line)
-    assert "STATE" in head
-    assert "RSS" not in head and "BRANCH" not in head
+    lines = out.splitlines()
+    block = lines[lines.index("SESSIONS") + 1: lines.index("UNATTACHED")]
+    row = next(line for line in block if "src-1" in line)
+    assert "busy" in row and "src-1" in row
+    assert "532M" not in row and "wt-482" not in row  # memory and branch columns are dropped
 
 
 def test_current_session_marked_with_star_and_banner():
     out = format_table(views(current_session_id=SID_B), 100)
     lines = out.splitlines()
     assert lines[3].startswith("you are here: src-2")  # line 2 is the TOTAL line
-    marked = [line for line in lines if line.startswith("* ")]
-    assert len(marked) == 1 and "beta-service" in marked[0]
+    marked = [line for line in lines if line.lstrip().startswith("> ")]
+    assert len(marked) == 1 and "src-2" in marked[0]
 
 
 def test_unknown_session_banner_in_table():
@@ -138,9 +140,10 @@ def test_unknown_session_banner_in_table():
 
 
 def test_children_indented_under_owner_and_groups_listed():
-    out = format_table(views(), 144)
+    assert "pytest -q" not in format_table(views(), 144)  # collapsed by default
+    out = format_table(views(), 144, expand=True)
     lines = out.splitlines()
-    i = next(n for n, line in enumerate(lines) if "reach-alpha" in line)
+    i = next(n for n, line in enumerate(lines) if "src-1" in line and "busy" in line)
     assert "pytest -q" in lines[i + 1] and "git log" in lines[i + 2]
     assert "UNATTACHED" in out
     for name in ("codex (1)", "gemini (1)", "copilot cloud (1)"):

@@ -25,6 +25,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
+from ..attribution import MAX_NAME
 from ..config import load_config
 from ..model import Session
 from ..redact import sanitize_text
@@ -76,6 +77,16 @@ def session_arg(text: str) -> str:
     if text == "auto" or SESSION_ID_RE.fullmatch(text):
         return text
     raise argparse.ArgumentTypeError("invalid session id (allowed: A-Z a-z 0-9 . _ : -, 1-128)")
+
+
+def project_arg(text: str) -> str:
+    """A project to expand: its stable key or full name. Printable text, no leading dash, at most
+    MAX_NAME (100, the project value limit) characters; never used as a path."""
+    if not text.strip() or len(text) > MAX_NAME or text.startswith("-") or not text.isprintable():
+        raise argparse.ArgumentTypeError(
+            f"project must be 1 to {MAX_NAME} printable characters and not start with a dash"
+        )
+    return text
 
 
 def width_arg(text: str) -> int:
@@ -199,7 +210,8 @@ def _cmd_table(args: argparse.Namespace) -> int:
     sid = _current_id(args.session, snap)
     views = build_views(snap, _now(), current_session_id=sid, helpers=_helper_policy(args))
     width = args.width if args.width is not None else default_width()
-    _emit(_clean(format_table(views, width)))
+    shown = format_table(views, width, expand=args.expand, project=args.project)
+    _emit(_clean(shown))
     return EXIT_OK
 
 
@@ -277,6 +289,14 @@ def add_render_commands(subparsers: Any) -> None:
     t.add_argument(
         "--width", type=width_arg, default=None, metavar="N",
         help=f"line width {MIN_WIDTH} to {MAX_WIDTH} (default: terminal width, {DEFAULT_MIN_WIDTH} to {MAX_WIDTH})",
+    )
+    t.add_argument(
+        "--expand", action="store_true",
+        help="show every process of every session (default: only a process over a limit)",
+    )
+    t.add_argument(
+        "--project", type=project_arg, default=None, metavar="NAME",
+        help="show every process of one project: its stable key, its full name, or its displayed name",
     )
     t.set_defaults(handler=_cmd_table)
 

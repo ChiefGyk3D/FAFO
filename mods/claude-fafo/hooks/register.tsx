@@ -24,6 +24,8 @@ const state: {
   nowMs: number
   note: string | null
   configured: string
+  // Projects the person opened with the header Button; empty means every project is collapsed.
+  expanded: Set<string>
 } = {
   ownId: null,
   timer: null,
@@ -33,6 +35,14 @@ const state: {
   nowMs: 0,
   note: null,
   configured: '',
+  expanded: new Set<string>(),
+}
+
+const MAX_EXPANDED = 200
+
+function toggleProject(name: string): void {
+  if (state.expanded.has(name)) state.expanded.delete(name)
+  else if (state.expanded.size < MAX_EXPANDED) state.expanded.add(name)
 }
 
 type Resolved = { path: string } | { refused: true } | { unset: true }
@@ -163,7 +173,7 @@ export const register: Register = (on, options) => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text } = $.ui.resolve(e)
+    const { Box, Text, Button } = $.ui.resolve(e)
     const props = e.props as { bodyColumns?: number; scroll?: { bodyRows?: number } }
     const cols = [props.bodyColumns, e.viewport?.columns].filter(
       (n): n is number => typeof n === 'number' && Number.isFinite(n) && n > 0,
@@ -177,11 +187,24 @@ export const register: Register = (on, options) => {
         nowMs: state.nowMs,
         goodAtMs: state.goodAtMs,
         note: state.note,
+        expanded: state.expanded,
       }, w, rows)
 
     return (
       <Box flexDirection="column">
-        {lines.map(line => (
+        {lines.map((line, i) =>
+          line.press !== undefined ? (
+            <Button
+              key={`project-${lines.slice(0, i).filter(l => l.press !== undefined).length}`}
+              plain
+              onPress={() => {
+                toggleProject(line.press ?? '')
+                $.ui.invalidate('ui.render')
+              }}
+            >
+              {line.text}
+            </Button>
+          ) : (
           <Text
             color={line.color}
             dimColor={line.dim === true}
@@ -190,7 +213,8 @@ export const register: Register = (on, options) => {
           >
             {line.text}
           </Text>
-        ))}
+          ),
+        )}
       </Box>
     )
   })

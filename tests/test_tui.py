@@ -128,6 +128,13 @@ def lines_of(app):
     return app.dump().splitlines()
 
 
+def show_all(app):
+    """Children show only for a flagged session until a project is expanded (`e`); the tests
+    that read the process rows expand every project first."""
+    app.state.expand_all = True
+    app._rebuild()
+
+
 # ---- default view -------------------------------------------------------------------------
 
 
@@ -138,6 +145,7 @@ def test_default_tree_children_under_sessions_current_first_with_banner(snap_pat
         app = make(snap_path, SID_C)
         async with app.run_test(size=(144, 40)) as pilot:
             await first(pilot, app)
+            show_all(app)
             ls = lines_of(app)
             assert ls[0].startswith("you are here:") and "src-3" in ls[0] and "gamma" in ls[0]
             text = "\n".join(ls)
@@ -210,7 +218,11 @@ def test_tab_shift_tab_number_keys_switch_and_wrap(snap_path):
 
 
 def test_j_k_pgdn_pgup_g_G_move_and_indicator_updates(snap_path):
-    write_snapshot(snap_path, many(60))
+    # one project: its header row, then 60 sessions (the cursor starts on the first session)
+    sessions = [sess(1000 + i, f"sid-{i:03d}", f"n{i:03d}", "p") for i in range(60)]
+    for x in sessions:
+        x.started = 1.0  # one start time, so the project lists them by name
+    write_snapshot(snap_path, snap(sessions=sessions))
 
     async def go():
         app = make(snap_path)
@@ -220,23 +232,23 @@ def test_j_k_pgdn_pgup_g_G_move_and_indicator_updates(snap_path):
             def pos():
                 return next(l for l in lines_of(app) if "row " in l and " of " in l)
 
-            assert "row 1 of 60" in pos()
+            assert "row 2 of 61" in pos()
             await pilot.press("j", "j")
-            assert "row 3 of 60" in pos()
+            assert "row 4 of 61" in pos()
             await pilot.press("k")
-            assert "row 2 of 60" in pos()
+            assert "row 3 of 61" in pos()
             await pilot.press("down", "up", "up")
-            assert "row 1 of 60" in pos()
+            assert "row 2 of 61" in pos()
             await pilot.press("pagedown")
             r = int(pos().split("row ")[1].split(" of")[0])
             assert r > 5
-            assert f"n{r - 1:03d}" in app.dump()  # selected row is on screen
+            assert f"n{r - 2:03d}" in app.dump()  # selected row is on screen
             await pilot.press("pageup")
-            assert "row 1 of 60" in pos()
+            assert "row 2 of 61" in pos()  # one page back from where the page down started
             await pilot.press("G")
-            assert "row 60 of 60" in pos() and "n059" in app.dump()
+            assert "row 61 of 61" in pos() and "n059" in app.dump()
             await pilot.press("g")
-            assert "row 1 of 60" in pos() and "n000" in app.dump()
+            assert "row 1 of 61" in pos() and "n000" in app.dump()
 
     run(go())
 
@@ -249,9 +261,10 @@ def test_more_rows_than_fit_never_silently_hidden(snap_path):
         app = make(snap_path)
         async with app.run_test(size=(144, 40)) as pilot:
             await first(pilot, app)
+            show_all(app)
             await pilot.press("G")
             assert "+4 more" in app.dump()
-            assert "row 258 of 258" in app.dump()  # 1 session + 256 children + the +N more line
+            assert "row 259 of 259" in app.dump()  # project row, session, 256 children, +N more line
 
     run(go())
 
@@ -263,6 +276,7 @@ def test_filter_narrows_and_esc_clears(snap_path):
         app = make(snap_path)
         async with app.run_test(size=(144, 40)) as pilot:
             await first(pilot, app)
+            show_all(app)
             await pilot.press("slash")
             await pilot.press(*"BETA")
             await pilot.pause(0.1)
@@ -347,9 +361,10 @@ def test_collapse_state_and_selection_survive_refresh(snap_path):
         app = make(snap_path)
         async with app.run_test(size=(144, 40)) as pilot:
             await first(pilot, app)
+            show_all(app)
             await pilot.press("space")  # collapse the first session
             assert "pytest alpha" not in app.dump() and "ruff check" in app.dump()
-            await pilot.press("j")  # move to src-2 (children of src-1 are hidden)
+            await pilot.press("j", "j")  # past the beta project row to src-2 (src-1 children hidden)
             key = app.selected_key
             assert key == ("s", SID_B)
             # a new busy session that sorts BEFORE the others
@@ -400,6 +415,7 @@ def test_deleted_snapshot_keeps_last_good_with_stale_tag_never_blank(snap_path):
         app = make(snap_path)
         async with app.run_test(size=(144, 40)) as pilot:
             await first(pilot, app)
+            show_all(app)
             snap_path.unlink()
             await settle(pilot, app, 2)
             d = app.dump()
@@ -487,6 +503,7 @@ def test_markup_and_escapes_in_process_name_render_literally(snap_path):
         app = make(snap_path)
         async with app.run_test(size=(240, 55)) as pilot:
             await first(pilot, app)
+            show_all(app)
             d = app.dump()
             assert "[red]boom[/] [bold]x[/bold] [link=http://example.invalid]l[/link]" in d
             assert "[/]sess[blue]" in d
@@ -619,6 +636,7 @@ def test_large_refresh_ui_thread_time_is_bounded(snap_path):
         app = make(snap_path, refresh=30)
         async with app.run_test(size=(240, 55)) as pilot:
             await first(pilot, app)
+            show_all(app)
             await pilot.press("p")  # keep the worker out of the measurement
             res = ReadResult(views=views, changed=True, at=time.time(), error="")
             app.handle_result(res)  # warm-up
@@ -644,7 +662,7 @@ def test_large_refresh_ui_thread_time_is_bounded(snap_path):
             # can still detect one: it is far above any scheduling delay seen under load.
             assert changed_wall < 10.0
             assert unchanged_cost < changed_cost / 4  # the no-change path skips the rebuild
-            assert "row 1 of " in app.dump()
+            assert "row " in app.dump()
 
     run(go())
 

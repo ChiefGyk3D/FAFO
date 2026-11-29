@@ -8,6 +8,7 @@ touches the filesystem, through store.read_snapshot.
 
 from __future__ import annotations
 
+import hashlib
 import math
 from collections import Counter
 from collections.abc import Sequence
@@ -47,6 +48,11 @@ LEVEL_OK, LEVEL_WARN, LEVEL_CRIT = "ok", "warn", "crit"
 _LEVEL_RANK = {LEVEL_OK: 0, LEVEL_WARN: 1, LEVEL_CRIT: 2}
 
 HOT_CPU = 5.0  # percent: a boring process at or above this stays visible
+# A session has an ISSUE when one of its processes reaches either limit (module constants, never
+# user input). Only flagged sessions show child lines while the Sessions block is collapsed.
+CHILD_CPU_ISSUE_PCT = 50.0  # percent of one core
+CHILD_MEM_ISSUE_MB = 1024
+MAX_ISSUE_CHILDREN = 8  # offending child rows kept per session; the flag counts the rest
 MAX_HELPER_NAMES = 3
 
 UNKNOWN = "?"
@@ -159,6 +165,18 @@ def pct_text(v: object) -> str:
     return f"{n:.0f}%"
 
 
+def child_issue(cpu: object, rss: object) -> str:
+    """The ONE issue rule: "" for a healthy process, else why it is flagged, such as
+    `cpu 96%` or `mem 1.5G` (both, space separated). Unknown or invalid numbers never flag."""
+    c, r = _num(cpu), _num(rss)
+    parts = []
+    if c is not None and c >= CHILD_CPU_ISSUE_PCT:
+        parts.append(f"cpu {pct_text(c)}")
+    if r is not None and r >= CHILD_MEM_ISSUE_MB * 1024 * 1024:
+        parts.append(f"mem {size_text(r)}")
+    return " ".join(parts)
+
+
 def _metric(v: float, fmt: str) -> str:
     """Runner metrics: negative (unknown, -1.0) shows as ?."""
     n = _num(v)
@@ -192,6 +210,7 @@ class ProcNode:
     stale: bool = False
     age: str = ""
     activity: str = "unknown"  # active, idle or unknown (CPU time over recent samples)
+    reason: str = ""  # child_issue text when this process is over a limit, else ""
     # Time since the process started; set for unattached rows only, "" unknown. It ticks every
     # second, so it stays out of equality: the TUI compares views to skip rebuilds.
     elapsed: str = field(default="", compare=False)
@@ -247,6 +266,30 @@ class SessionNode:
     helpers_hidden: int = 0
     project_source: str = "live"
     activity: str = "unknown"
+    # Collapsed Sessions block (additive; the pane tolerates files without them):
+    label: str = ""  # name for display; the pid is added in parentheses when two names match
+    cpu_total: str = ""  # cpu of the session plus all its processes
+    rss_total: str = ""  # memory of the session plus all its processes
+    issue: str = ""  # `python 96%`: worst offending child (+N for more); "" = no issue
+    issue_children: list[ProcNode] = field(default_factory=list)  # only the offenders
+    # Processes of the session that are not listed while collapsed: `5 helpers`, or `+4 helpers`
+    # when offenders are listed; "" when there is nothing hidden.
+    helper_text: str = ""
+
+
+@dataclass
+class ProjectGroup:
+    """One project's sessions in display order. `pids` lists the shown sessions (see
+    project_sessions); counts and `summary` cover every session of the project."""
+
+    name: str
+    summary: str  # `7 sessions: 2 busy, 4 idle, 1 unknown`
+    total: int
+    key: str = ""  # stable id of the project (a hash of the full name); `name` is capped for display
+    issue: bool = False  # any session of the project has an issue
+    busy: int = 0
+    pids: list[int] = field(default_factory=list)
+    hidden: int = 0  # sessions of this project past the display cap
 
 
 @dataclass
@@ -367,6 +410,7 @@ class Views:
     host: HostView = field(default_factory=HostView)
     sessions: list[SessionNode] = field(default_factory=list)
     sessions_hidden: int = 0
+    projects: list[ProjectGroup] = field(default_factory=list)  # collapsed Sessions block order
     unattached: list[Group] = field(default_factory=list)
     llm: LlmView | None = None  # the first server, kept for older readers
     llms: list[LlmView] = field(default_factory=list)
@@ -436,6 +480,7 @@ def _proc_node(p: Proc, all_stale: bool, snap_age: str, now: float | None = None
         stale=all_stale,
         age=snap_age if all_stale else "",
         activity=clean_activity(p.activity),
+        reason=child_issue(p.cpu, p.rss),
         elapsed=elapsed,
     )
 
@@ -492,7 +537,12 @@ def _split_helpers(procs: list[Proc], policy: HelperPolicy) -> tuple[list[Proc],
     keep: set[int] = set()
     for p in procs:
         cpu = _num(p.cpu)
-        if _exe(p.cmd) not in policy.boring or cpu is None or cpu >= HOT_CPU:
+        if (
+            _exe(p.cmd) not in policy.boring
+            or cpu is None
+            or cpu >= HOT_CPU
+            or child_issue(p.cpu, p.rss)
+        ):
             keep.add(p.pid)
     for pid in list(keep):
         cur = by_pid[pid].ppid
@@ -513,6 +563,128 @@ def _sort_key(n: SessionNode) -> tuple:
         n.name.lower(),
         n.pid,
     )
+
+
+_SUMMARY_STATES = ("busy", "waiting", "idle")
+
+
+def _state_word(state: str) -> str:
+    word = state.strip().lower()
+    return word if word in _SUMMARY_STATES else "unknown"
+
+
+def _project_summary(nodes: list[SessionNode]) -> str:
+    """`7 sessions: 2 busy, 4 idle, 1 unknown`; a lone session reads `1 session: idle`."""
+    counts = Counter(_state_word(n.state) for n in nodes)
+    total = len(nodes)
+    if total == 1:
+        return f"1 session: {next(iter(counts))}"
+    parts = [f"{counts[w]} {w}" for w in (*_SUMMARY_STATES, "unknown") if counts[w]]
+    return f"{total} sessions: {', '.join(parts)}"
+
+
+def _known(v: object) -> float:
+    n = _num(v)
+    return n if n is not None and n >= 0 else 0.0
+
+
+def _session_totals(s: Session, procs: list[Proc]) -> tuple[str, str]:
+    """cpu and memory of the session process plus every process it owns (known values only)."""
+    cpu_ok = [n for v in (s.cpu, *(p.cpu for p in procs)) if (n := _num(v)) is not None and n >= 0]
+    rss_ok = [n for v in (s.rss, *(p.rss for p in procs)) if (n := _num(v)) is not None and n >= 0]
+    cpu = pct_text(sum(cpu_ok)) if cpu_ok else UNKNOWN
+    rss = size_text(sum(rss_ok)) if rss_ok else UNKNOWN
+    return cpu, rss
+
+
+def _offenders(procs: list[Proc]) -> list[Proc]:
+    bad = [p for p in procs if child_issue(p.cpu, p.rss)]
+    return sorted(bad, key=lambda p: (-_known(p.cpu), -_known(p.rss), p.pid))
+
+
+def _flag_text(bad: list[Proc]) -> str:
+    """`python 96%` for the worst offender, `+N` when more processes are over a limit."""
+    if not bad:
+        return ""
+    worst = bad[0]
+    reason = child_issue(worst.cpu, worst.rss).split()
+    text = f"{_s(_exe(worst.cmd) or 'process', _CAP_NAME)} {reason[1]}"
+    return text + (f" +{len(bad) - 1}" if len(bad) > 1 else "")
+
+
+def _label_names(nodes: list[SessionNode]) -> None:
+    """Display label: the name, with the pid in parentheses when two sessions share it."""
+    count = Counter(n.name or "-" for n in nodes)
+    for n in nodes:
+        base = n.name or "-"
+        n.label = f"{base} ({n.pid})" if count[base] > 1 else base
+
+
+def _recent_key(s: Session) -> float:
+    return -s.started if s.started > 0 else math.inf  # youngest first, unknown last
+
+
+def _within_project_key(pair: tuple[Session, SessionNode]) -> tuple:
+    s, n = pair
+    return (_STATE_RANK.get(n.state, 3), _recent_key(s), n.name.lower(), n.pid)
+
+
+def project_id(source: str, value: str) -> str:
+    """Stable id of a project: a SHA-256 prefix of its source and full (uncapped) value."""
+    return hashlib.sha256(f"{source}\0{value}".encode("utf-8", "replace")).hexdigest()[:12]
+
+
+def _project_groups(
+    nodes: list[tuple[Session, SessionNode]], shown: set[int]
+) -> list[ProjectGroup]:
+    """Projects with an issue first, then those with a busy session, then by name; inside a
+    project busy sessions first, then the most recently started. Counts cover every session."""
+    by_project: dict[tuple[str, str], list[tuple[Session, SessionNode]]] = {}
+    for pair in nodes:  # the full project value groups; the capped label is display only
+        by_project.setdefault((pair[0].project.value, pair[0].project_source), []).append(pair)
+    keyed = []
+    for (value, source), members in by_project.items():
+        name = members[0][1].project
+        members.sort(key=_within_project_key)
+        mnodes = [n for _, n in members]
+        issue = any(n.issue for n in mnodes)
+        busy = sum(_state_word(n.state) == "busy" for n in mnodes)
+        pids = [n.pid for n in mnodes if n.pid in shown]
+        group = ProjectGroup(
+            name=name,
+            summary=_project_summary(mnodes),
+            total=len(mnodes),
+            key=project_id(source, value),
+            issue=issue,
+            busy=busy,
+            pids=pids,
+            hidden=len(mnodes) - len(pids),
+        )
+        rank = 0 if issue else 1 if busy else 2
+        keyed.append(((rank, not any(n.is_current for n in mnodes), name.lower()), group))
+    return [g for _, g in sorted(keyed, key=lambda kg: kg[0])]
+
+
+def project_sessions(views: Views, group: ProjectGroup) -> list[SessionNode]:
+    """The shown sessions of a group, in the group's order."""
+    by_pid = {n.pid: n for n in views.sessions}
+    return [by_pid[p] for p in group.pids if p in by_pid]
+
+
+def shown_children(node: SessionNode, expand: bool) -> list[ProcNode]:
+    """THE collapsed-by-default decision, for every surface: only the offending children
+    unless the surface expands the session's project; expanded is every process, the folded
+    helpers included (each list is capped, the counts say what is past the cap)."""
+    return [*node.children, *node.helpers] if expand else node.issue_children
+
+
+def _cap_sessions(ordered: list[SessionNode]) -> list[SessionNode]:
+    """At most MAX_SESSIONS rows; the current session and flagged sessions are kept first."""
+    if len(ordered) <= MAX_SESSIONS:
+        return ordered
+    ranked = sorted(range(len(ordered)), key=lambda i: (not ordered[i].is_current, not ordered[i].issue, i))
+    keep = set(ranked[:MAX_SESSIONS])
+    return [n for i, n in enumerate(ordered) if i in keep]
 
 
 def _left_text(seconds: float) -> str:
@@ -777,8 +949,22 @@ def build_views(
         else:
             orphans.append(p)
 
+    for s, node in nodes:
+        mine = owned.get(node.pid, [])
+        node.cpu_total, node.rss_total = _session_totals(s, mine)
+        bad = _offenders(mine)
+        node.issue = _flag_text(bad)
+        node.issue_children = [
+            _proc_node(p, all_stale, snap_age) for p in bad[:MAX_ISSUE_CHILDREN]
+        ]
+        hidden = len(mine) - len(node.issue_children)
+        if hidden > 0:
+            node.helper_text = f"{'+' if node.issue_children else ''}{hidden} helpers"
+    _label_names([n for _, n in nodes])
+
     ordered = sorted((n for _, n in nodes), key=_sort_key)
-    shown = ordered[:MAX_SESSIONS]
+    shown = _cap_sessions(ordered)
+    projects = _project_groups(nodes, {n.pid for n in shown})
     for node in shown:
         procs = sorted(owned.get(node.pid, []), key=lambda p: p.pid)
         visible, folded = _split_helpers(procs, policy)
@@ -847,7 +1033,8 @@ def build_views(
         health=health,
         host=host,
         sessions=shown,
-        sessions_hidden=max(0, len(ordered) - MAX_SESSIONS),
+        sessions_hidden=len(ordered) - len(shown),
+        projects=projects,
         unattached=unattached,
         llm=llms[0] if llms else None,
         llms=llms,

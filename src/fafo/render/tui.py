@@ -43,8 +43,10 @@ from .view import (
     Views,
     age_text,
     helper_summary,
+    project_sessions,
     read_views,
     runner_facts,
+    shown_children,
 )
 
 log = logging.getLogger(__name__)
@@ -80,11 +82,11 @@ REFRESH_MAX = 30.0
 
 KEYS_LONG = (
     "q quit  Tab/S-Tab view  1-6 jump  j/k move  PgUp/PgDn page  g/G ends  "
-    "/ filter  Enter open  Esc back  Space fold  x helpers  p pause"
+    "/ filter  Enter open  Esc back  Space fold  e expand  x helpers  p pause"
 )
 KEYS_MID = (
     "q quit  Tab view  1-6 jump  j/k move  g/G ends  / filter  Enter open  Esc back  "
-    "x helpers  p pause"
+    "e expand  x helpers  p pause"
 )
 KEYS_SHORT = "q quit  Tab view  / filter  Enter open  Esc back  p pause"
 
@@ -203,17 +205,21 @@ def _session_cells(node: SessionNode, twisty: str, kids: int) -> dict[str, Cell]
     state = f"{node.state} ~{node.age}" if node.stale and node.age else node.state
     c_state = "stale" if dim else state_color(node.state)
     c_main = "stale" if dim else "fg"
+    flag = "! " if node.issue else ""
+    c_name = "cur" if node.is_current else "down" if node.issue and not dim else c_main
+    task = f"! {node.issue}  {node.task}" if node.issue else node.task
     return {
-        "NAME": (f"{twisty}{_label(node)}{count}", "cur" if node.is_current else c_main),
+        "NAME": (f"{twisty}{flag}{node.label or _label(node)}{count}", c_name),
         "PID": (str(node.pid), c_main),
         "AGENT": (node.agent, c_main),
         "STATE": (state, c_state),
         "PROJECT": (node.project, c_main),
-        "TASK": (node.task, c_main),
+        "TASK": (task, "down" if node.issue and not dim else c_main),
         "BRANCH": (node.branch, "stale" if dim else "idle"),
         "ELAPSED": (node.elapsed, c_main),
-        "CPU": (node.cpu, c_main),
-        "MEM": (node.rss, c_main),
+        "CPU": (node.cpu_total or node.cpu, c_main),
+        "MEM": (node.rss_total or node.rss, c_main),
+        "HELPERS": (node.helper_text, c_main),
     }
 
 
@@ -223,7 +229,7 @@ def _proc_cells(p: ProcNode, owner: str = "") -> dict[str, Cell]:
         "NAME": ("   └─", "stale"),
         "PID": (str(p.pid), c),
         "AGENT": (p.agent, c),
-        "TASK": (p.cmd, c),
+        "TASK": (f"{p.cmd}  <- {p.reason}" if p.reason else p.cmd, "down" if p.reason else c),
         "CMD": (p.cmd, c),
         "SESSION": (owner or "-", c),
         "CPU": (p.cpu, c),
@@ -242,6 +248,7 @@ SESSION_COLS = [
     Col("ELAPSED", 8, 7, right=True),
     Col("CPU", 5, 8, right=True),
     Col("MEM", 6, 9, right=True),
+    Col("HELPERS", 11, 11, right=True),
 ]
 PROC_COLS = [
     Col("PID", 8, 1),
@@ -283,31 +290,50 @@ def _helper_text(node: SessionNode, open_: bool) -> str:
     return f"{text} (shown, x hides)" if open_ else f"{text} (x shows)"
 
 
+def project_key(key: str) -> tuple:
+    """Fold key of a project header: a tuple, so it cannot equal a session id or a group name
+    (those are strings)."""
+    return ("project", key)
+
+
 def build_sessions_page(
-    views: Views, collapsed: set, needle: str, expanded: frozenset | set = frozenset()
+    views: Views, collapsed: set, needle: str, expanded: frozenset | set = frozenset(),
+    expand_projects: frozenset | set = frozenset(), expand_all: bool = False,
 ) -> Page:
+    """Sessions grouped by project. Children show only for a session with an issue, unless the
+    project (or all) is expanded with `e`; the decision is view.shown_children."""
     items: list[Item] = []
     add = items.append
-    for node in views.sessions:
-        if not _matches(node, needle):
+    for g in views.projects:
+        members = [n for n in project_sessions(views, g) if _matches(n, needle)]
+        if needle and not members:
             continue
-        sid = node.session_id
-        open_ = sid not in collapsed
-        add(Item("sess", ("s", sid), node, open_))
-        if open_:
-            for ch in node.children:
+        pkey = project_key(g.key)
+        p_open = pkey not in collapsed
+        flag = "  !" if g.issue else ""
+        add(Item("head", ("p", pkey), f"{g.name}  {g.summary}{flag}", p_open))
+        if not p_open:
+            continue
+        exp = expand_all or g.key in expand_projects
+        for node in members:
+            sid = node.session_id
+            open_ = sid not in collapsed
+            add(Item("sess", ("s", sid), node, open_))
+            if not open_:
+                continue
+            # an expanded project lists every process; x on a session hides its folded helpers
+            helpers_on = exp and sid not in expanded
+            rows = shown_children(node, True) if helpers_on else (
+                node.children if exp else shown_children(node, False))
+            for ch in rows:
                 add(Item("child", ("c", sid, ch.pid), ch, node))
-            if node.children_hidden:
+            if exp and node.children_hidden:
                 add(Item("more", ("m", sid), f"+{node.children_hidden} more not shown", node))
-            if node.collapsed:
-                shown = sid in expanded
-                add(Item("helpers", ("h", sid), _helper_text(node, shown), node))
-                if shown:
-                    for ch in node.helpers:
-                        add(Item("child", ("c", sid, ch.pid), ch, node))
-                    if node.helpers_hidden:
-                        add(Item("more", ("mh", sid), f"+{node.helpers_hidden} more helpers not shown",
-                                 node))
+            if exp and node.collapsed:
+                add(Item("helpers", ("h", sid), _helper_text(node, helpers_on), node))
+                if helpers_on and node.helpers_hidden:
+                    add(Item("more", ("mh", sid), f"+{node.helpers_hidden} more helpers not shown",
+                             node))
     if views.sessions_hidden and not needle:
         add(Item("more", ("m", "sessions"), f"+{views.sessions_hidden} more sessions not shown"))
     for g in views.unattached:
@@ -573,6 +599,15 @@ class UiState:
     needle: str = ""
     # session ids whose helper rows are shown; insertion ordered, bounded by MAX_EXPANDED
     expanded: dict = field(default_factory=dict)
+    # projects whose children are all shown (`e`); expand_all is the same for every project
+    expand_projects: set = field(default_factory=set)
+    expand_all: bool = False
+
+    def toggle_project(self, name: str) -> None:
+        if name in self.expand_projects:
+            self.expand_projects.discard(name)
+        elif len(self.expand_projects) < MAX_EXPANDED:
+            self.expand_projects.add(name)
 
     def toggle_expanded(self, sid: str) -> None:
         if sid in self.expanded:
@@ -619,6 +654,7 @@ class FafoApp(App[int]):
         Binding("enter", "open", "open", show=False),
         Binding("escape", "back", "back", show=False),
         Binding("space", "toggle", "fold", show=False),
+        Binding("e", "project_expand", "expand project", show=False),
         Binding("x", "helpers", "helpers", show=False),
         Binding("right", "expand(1)", "expand", show=False),
         Binding("left", "expand(0)", "collapse", show=False),
@@ -796,7 +832,10 @@ class FafoApp(App[int]):
         needle = self.state.needle
         i = self.view_idx
         if i == V_SESSIONS:
-            return build_sessions_page(v, self.state.collapsed, needle, self.state.expanded)
+            return build_sessions_page(
+                v, self.state.collapsed, needle, self.state.expanded,
+                self.state.expand_projects, self.state.expand_all,
+            )
         if i == V_PROCS:
             return build_procs_page(v, needle, self.state.expanded)
         if i == V_LLM:
@@ -828,6 +867,9 @@ class FafoApp(App[int]):
                     break
         if idx is None:
             idx = min(self.sel_idx, len(items) - 1) if items else 0
+            if self.sel_key is None and self.view_idx == V_SESSIONS:
+                # first start: the cursor begins on a session, not on a project header
+                idx = next((n for n, it in enumerate(items) if it.kind != "head"), idx)
         self.page = page
         self.sel_idx = max(0, idx)
         self.sel_key = items[self.sel_idx].key if items else None
@@ -1225,6 +1267,29 @@ class FafoApp(App[int]):
                 node = next((n for n in self.views.sessions if n.session_id == it.key[1]), None)
             if node is not None and node.collapsed:
                 self._toggle_helpers(node.session_id)
+        self._safe_call(go)
+
+    def action_project_expand(self) -> None:
+        """`e`: show every process of the project under the cursor (again: back to issue-only);
+        with the cursor on no project (or no cursor), the same for all projects."""
+        def go() -> None:
+            if self.view_idx != V_SESSIONS:
+                return
+            name = None
+            if self.page.items:
+                it = self.page.items[self.sel_idx]
+                by_pid = {p: g.key for g in self.views.projects for p in g.pids}
+                if it.kind == "head" and it.key[0] == "p":
+                    name = it.key[1][1]
+                elif it.kind in ("sess", "child", "more", "helpers"):
+                    owner = it.a if it.kind == "sess" else it.b
+                    if isinstance(owner, SessionNode):
+                        name = by_pid.get(owner.pid)
+            if name is None:
+                self.state.expand_all = not self.state.expand_all
+            else:
+                self.state.toggle_project(name)
+            self._rebuild()
         self._safe_call(go)
 
     def action_toggle(self) -> None:

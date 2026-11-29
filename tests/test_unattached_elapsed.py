@@ -51,7 +51,7 @@ def test_mixed_group_keeps_column_and_marks_unknown_rows():
 
 
 def test_sessions_block_unchanged_by_the_unattached_fill():
-    out = format_table(build_views(_snap([proc(101, 100), _p(500, NOW - 60)], [sess(100, "s1", "n", "p")]), NOW), 144)
+    out = format_table(build_views(_snap([proc(101, 100), _p(500, NOW - 60)], [sess(100, "s1", "n", "p")]), NOW), 144, expand=True)
     sessions_block = out[: out.index("UNATTACHED")]
     child = next(line for line in sessions_block.splitlines() if "git status" in line)
     assert "1m00s" not in child

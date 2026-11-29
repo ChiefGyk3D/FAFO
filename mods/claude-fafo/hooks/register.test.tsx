@@ -150,6 +150,12 @@ async function lines(ui: { findAll: (q: { type: string }) => Promise<{ text: str
   return found.map(f => f.text)
 }
 
+// The project headers are Buttons, drawn apart from the Text rows.
+async function buttons(ui: { findAll: (q: { type: string }) => Promise<{ text: string }[]> }) {
+  const found = await ui.findAll({ type: 'Button' })
+  return found.map(f => f.text)
+}
+
 async function draw($: Engine, cols: number, rows = 40) {
   return $.ui.mount({
     plugin: PLUGIN,
@@ -723,4 +729,193 @@ test('a child row from the export never sets the header provider color', () => {
     age: '',
   }
   expect(headerColor([node(2, { session_id: 'sid-2', children: [child] })])).toBeUndefined()
+})
+
+// ---- project groups: collapsed Sessions block ---------------------------------------------
+
+function pnode(n: number, extra: Record<string, unknown> = {}) {
+  return node(n, {
+    project: 'alpha',
+    label: `work-${n}`,
+    cpu_total: '3%',
+    rss_total: '410M',
+    issue: '',
+    issue_children: [],
+    collapsed: 5,
+    collapsed_names: ['sleep x5'],
+    helper_text: '5 helpers',
+    ...extra,
+  })
+}
+
+const RUNAWAY = {
+  pid: 9001,
+  agent: 'claude',
+  cmd: 'python /work/example/loop.py',
+  cpu: '96%',
+  rss: '51M',
+  stale: false,
+  age: '',
+  reason: 'cpu 96%',
+}
+
+function pviews(over: Record<string, unknown> = {}) {
+  const sessions = [
+    pnode(1, { state: 'busy', issue: 'python 96%', issue_children: [RUNAWAY] }),
+    pnode(2, { state: 'idle' }),
+    pnode(3, { state: 'idle' }),
+    pnode(4, { project: 'beta', state: 'idle' }),
+  ]
+  return views({
+    sessions,
+    projects: [
+      { name: 'alpha', summary: '3 sessions: 1 busy, 2 idle', total: 3, issue: true, pids: [1001, 1002, 1003], hidden: 0 },
+      { name: 'beta', summary: '1 session: idle', total: 1, issue: false, pids: [1004], hidden: 0 },
+    ],
+    ...over,
+  })
+}
+
+test('project headers, one line per session, and only the offending child', async ($, on) => {
+  await load($, on, pviews())
+  const ui = await draw($, 140)
+  const all = await lines(ui)
+  expect(await buttons(ui)).toEqual([
+    '▸ alpha  3 sessions: 1 busy, 2 idle  !',
+    '▸ beta  1 session: idle',
+  ])
+  const at = all.findIndex(t => /^ {2}work-1 /.test(t))
+  expect(all[at]).toMatch(/^ {2}work-1 .*! python 96%.*5 helpers/)
+  expect(all[at + 1]).toBe('      python  pid 9001  96%  51M  <- cpu 96%')
+  expect(all[at + 2]).toMatch(/^ {2}work-2 /)
+  expect(all.some(t => t.includes('codex exec run'))).toBe(false)
+  await ui.unmount()
+})
+
+test('pressing a project header expands it and pressing again collapses it', async ($, on) => {
+  await load($, on, pviews())
+  const ui = await draw($, 140)
+  expect((await lines(ui)).some(t => t.includes('codex exec run-2'))).toBe(false)
+  await ui.press({ key: 'project-0' })
+  const open = await lines(ui)
+  expect((await buttons(ui))[0]).toMatch(/^▾ alpha/)
+  expect((await buttons(ui))[1]).toMatch(/^▸ beta/)
+  expect(open.some(t => t.includes('codex exec run-2'))).toBe(true)
+  expect(open.some(t => t.includes('codex exec run-4'))).toBe(false) // beta stays collapsed
+  expect(open.some(t => t === '    +5 helpers (sleep x5)')).toBe(true)
+  await ui.press({ key: 'project-0' })
+  expect((await lines(ui)).some(t => t.includes('codex exec run-2'))).toBe(false)
+  await ui.unmount()
+})
+
+test('the own session is marked and never dropped, nor a flagged one, when rows run short', async ($, on) => {
+  const sessions = [pnode(1, { issue: 'python 96%', issue_children: [RUNAWAY] })]
+  for (let i = 2; i <= 9; i += 1) sessions.push(pnode(i, { state: 'idle' }))
+  sessions.push(pnode(10, { ...OWN_NODE, pid: 1010, project: 'alpha', label: 'mine' }))
+  const projects = [
+    { name: 'alpha', summary: '10 sessions', total: 10, issue: true, pids: [1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1010], hidden: 0 },
+  ]
+  await load($, on, views({ sessions, projects }))
+  const ui = await draw($, 120, 12)
+  const all = await lines(ui)
+  expect(all.some(t => /^> mine /.test(t))).toBe(true)
+  expect(all.some(t => /! python 96%/.test(t))).toBe(true)
+  const more = all.find(t => /more sessions/.test(t))
+  expect(more).toMatch(/^ {2}\+\d+ more sessions$/)
+  const shown = all.filter(t => /^ {2}work-\d+ |^> mine /.test(t)).length
+  expect(shown + Number(/\+(\d+)/.exec(more ?? '')?.[1])).toBe(10)
+  expect(all.length).toBeLessThanOrEqual(12)
+  await ui.unmount()
+})
+
+test('a file without projects draws the flat list with its children as before', async ($, on) => {
+  await load($, on, views({ sessions: [node(1), node(2)] }))
+  const ui = await draw($, 120)
+  const all = await lines(ui)
+  expect(all.some(t => /^ {4}codex exec run-1/.test(t))).toBe(true)
+  expect(all.some(t => t.startsWith('▸') || t.startsWith('▾'))).toBe(false)
+  await ui.unmount()
+})
+
+test('project fields from a hostile file are scrubbed and capped', async ($, on) => {
+  const evil = ESC + '[31mred' + ESC + ']0;pwn' + BEL + 'x'
+  const sessions = [
+    pnode(1, { issue: evil, label: evil, issue_children: [{ ...RUNAWAY, cmd: evil, reason: evil }] }),
+    pnode(2, { issue_children: 'nope', cpu_total: 5, rss_total: null }),
+  ]
+  const projects = [
+    { name: evil, summary: evil + 'y'.repeat(500), total: 'many', issue: 'yes', pids: [1001, 'x', null, 1002, 99999], hidden: -3 },
+    'not an object',
+  ]
+  await load($, on, views({ sessions, projects }))
+  const ui = await draw($, 100)
+  const all = await lines(ui)
+  const text = all.join('\n')
+  expect(text).not.toContain(ESC)
+  expect(text).not.toContain(BEL)
+  expect(all.every(t => t.length <= 100)).toBe(true)
+  await ui.unmount()
+})
+
+test('no project line exceeds the pane width at any width', async ($, on) => {
+  await load($, on, pviews())
+  for (const w of [20, 40, 60, 80, 120, 200]) {
+    const ui = await draw($, w)
+    const all = await lines(ui)
+    expect(all.every(t => t.length <= w)).toBe(true)
+    expect(all.some(t => t.includes('python'))).toBe(true)
+    await ui.unmount()
+  }
+})
+
+test('the down hint and the own banner stay with project groups', async ($, on) => {
+  await load($, on, pviews({ hint: 'down: ollama, last ok 3m', sessions: [pnode(1, OWN_NODE), pnode(2)] }))
+  const ui = await draw($, 120)
+  const all = await lines(ui)
+  expect(all[0]).toBe(OWN_BANNER)
+  expect(all[1]).toBe('down: ollama, last ok 3m')
+  expect(all.some(t => /^ {2}work-2 /.test(t) && !t.includes('!'))).toBe(true)
+  await ui.unmount()
+})
+
+test('flagged sessions beyond the row budget are trimmed from the end, the own one stays', async ($, on) => {
+  const sessions = [pnode(1, { ...OWN_NODE, pid: 1001, project: 'alpha', label: 'mine' })]
+  for (let i = 2; i <= 12; i += 1) {
+    sessions.push(pnode(i, { issue: 'python 96%', issue_children: [RUNAWAY, RUNAWAY] }))
+  }
+  const projects = [
+    { name: 'alpha', summary: '12 sessions', total: 12, issue: true, busy: 0, pids: sessions.map(s => s.pid), hidden: 0 },
+  ]
+  await load($, on, views({ sessions, projects }))
+  const ui = await draw($, 120, 8)
+  const all = await lines(ui)
+  expect(all.length).toBeLessThanOrEqual(8)
+  expect(all.some(t => /^> mine /.test(t))).toBe(true)
+  expect(all.some(t => /^ {2}\+\d+ more sessions$/.test(t))).toBe(true)
+  await ui.unmount()
+})
+
+test('the project busy count is kept when the file is parsed', () => {
+  const parsed = parseViews(JSON.stringify(pviews({
+    projects: [{ name: 'alpha', summary: 's', total: 3, issue: false, busy: 2, pids: [1001], hidden: 0 }],
+  })))
+  expect(parsed.ok && parsed.views.projects?.[0]?.busy).toBe(2)
+})
+
+test('two projects that share a displayed name expand on their own', async ($, on) => {
+  const sessions = [pnode(1, { project: 'same' }), pnode(2, { project: 'same' })]
+  const projects = [
+    { name: 'same', key: 'aaaa11112222', summary: '1 session: idle', total: 1, issue: false, busy: 0, pids: [1001], hidden: 0 },
+    { name: 'same', key: 'bbbb11112222', summary: '1 session: idle', total: 1, issue: false, busy: 0, pids: [1002], hidden: 0 },
+  ]
+  await load($, on, views({ sessions, projects }))
+  const ui = await draw($, 140)
+  await ui.press({ key: 'project-0' })
+  const heads = await buttons(ui)
+  expect(heads[0]).toMatch(/^▾ same/)
+  expect(heads[1]).toMatch(/^▸ same/)
+  const all = await lines(ui)
+  expect(all.some(t => t.includes('codex exec run-1'))).toBe(true)
+  expect(all.some(t => t.includes('codex exec run-2'))).toBe(false)
+  await ui.unmount()
 })

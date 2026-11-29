@@ -142,9 +142,12 @@ def test_bounded_sizes_with_count_exact():
 
 
 def test_table_prints_summary_row():
-    out = format_table(build_views(mixed_21(), NOW), 120)
+    out = format_table(build_views(mixed_21(), NOW), 120, expand=True)
     assert "+16 helpers (sleep x6, bash x4, cat x3)" in out
-    assert "sleep 1" not in out
+    collapsed = format_table(build_views(mixed_21(), NOW), 120)
+    assert "+16 helpers (" not in collapsed and "  21 helpers" in collapsed  # 16 folded plus 5 listed, all hidden
+    assert out.count("sleep 1") == 6  # expanded (6 of the 16 folded are sleeps): the folded helpers are listed too
+    assert "sleep 1" not in collapsed
     assert "pytest -q" in out
 
 

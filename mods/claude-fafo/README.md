@@ -43,8 +43,17 @@ This matches the collector's default. If you pointed the collector somewhere els
 - A health line (per source status and age), then host load. When a source is down, one line above
   it reads `down: <source>, last ok <age>` (from the `hint` key of `views.json`); nothing shows while
   every source is ok.
-- Sessions, the current one first and marked `>`, each with its commands indented under it,
-  then unattached groups, then LLM (one block per server, labeled with its name when there are several; a server that stopped answering is dimmed with its last good age), runners and quota (one line per row, colored by the `level` the collector writes: plain below 60 percent used, warning from 60, error from 85; a row with no level is dimmed) when there is room. Stale rows are
+- Sessions grouped by project. Each project has a header button (`▸ name  7 sessions: 2 busy, 4 idle, 1 unknown`,
+  with a trailing `!` when a session has an issue) and one line per session: the current one marked `>`,
+  name (the pid in parentheses when two share a name), state, task, age, CPU and memory totals and a helper
+  count. Commands are hidden unless a session has an issue (a process at 50 percent CPU or 1024 MB or more):
+  the line then shows `! <program> <cpu or mem>` and only the offending command is listed under it, with the
+  reason. Press a project header (click, or Enter under the focus) to list the commands of that project (folded
+  helper programs stay one summary line, because `views.json` leaves their rows out) and
+  press it again to collapse; this state lives in the mod only and starts collapsed. When rows run short,
+  plain session lines are dropped from the end first (never a header, the current session or a flagged one)
+  and `+N more sessions` says how many. A `views.json` without `projects` draws the flat list with each
+  session's commands under it, as before. Then unattached groups, then LLM (one block per server, labeled with its name when there are several; a server that stopped answering is dimmed with its last good age), runners and quota (one line per row, colored by the `level` the collector writes: plain below 60 percent used, warning from 60, error from 85; a row with no level is dimmed) when there is room. Stale rows are
   dimmed with an age tag.
 - Columns are dropped by priority as the pane narrows, text is cut with an ellipsis, and a
   `+N more` line shows rows that do not fit. Nothing is wider than the pane.
