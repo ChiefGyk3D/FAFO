@@ -311,6 +311,8 @@ class Collector:
             snap.quota.update(res.quota)
             if res.jobs is not None:
                 snap.jobs = res.jobs
+            if res.ledger is not None:
+                snap.ledger = res.ledger
         del snap.llms[MAX_LLM_SERVERS:]
         return snap
 

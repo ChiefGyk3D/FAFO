@@ -264,6 +264,20 @@ class JobsView:
 class QuotaLine:
     name: str
     text: str
+    stale: bool = False  # any window in the row is stale: the page dims it
+
+
+@dataclass
+class TotalsView:
+    """Counts for the table's TOTAL line, summed over the snapshot (never over the screen)."""
+
+    claude_procs: int = 0
+    claude_cpu: str = UNKNOWN
+    codex_active: int = 0
+    codex_idle: int = 0
+    ollama_loaded: int = 0
+    ollama_inflight: int = 0
+    gemini_procs: int = 0
 
 
 @dataclass
@@ -290,6 +304,7 @@ class Views:
     quota: list[QuotaLine] = field(default_factory=list)
     banner: Banner | None = None
     jobs: JobsView | None = None
+    totals: TotalsView | None = None  # None without a snapshot
 
 
 def _snapshot_status(
@@ -422,11 +437,41 @@ def _sort_key(n: SessionNode) -> tuple:
     )
 
 
-def _quota_lines(quota: dict) -> list[QuotaLine]:
+def _left_text(seconds: float) -> str:
+    n = int(seconds)
+    if n >= 2 * 86400:
+        return f"{n // 86400}d"
+    if n >= 3600:
+        return f"{n // 3600}h{(n % 3600) // 60:02d}m"
+    return f"{max(n, 0) // 60}m"
+
+
+def _window_text(w: dict, now: float) -> str:
+    """One quota window {used_pct, resets_in_s, as_of, stale}: "41% resets 2h10m stale 2h"."""
+    used = _num(w.get("used_pct"))
+    text = f"{used:.0f}%" if used is not None else UNKNOWN
+    left = _num(w.get("resets_in_s"))
+    if left is not None and left > 0:
+        text += f" resets {_left_text(left)}"
+    if w.get("stale") is True:
+        as_of = _num(w.get("as_of"))
+        text += f" stale {age_text(now - as_of if as_of is not None else None)}"
+    return text
+
+
+def _row_stale(val: object) -> bool:
+    if not isinstance(val, dict):
+        return False
+    return any(isinstance(w, dict) and w.get("stale") is True for w in val.values())
+
+
+def _quota_lines(quota: dict, now: float = 0.0) -> list[QuotaLine]:
     def fmt(v: object) -> str:
         n = _num(v)
         if n is not None:
             return f"{n:g}"
+        if isinstance(v, dict) and "used_pct" in v:
+            return _window_text(v, now)
         return _s(v, 40)
 
     out: list[QuotaLine] = []
@@ -437,7 +482,7 @@ def _quota_lines(quota: dict) -> list[QuotaLine]:
             text = "  ".join(parts)
         else:
             text = fmt(val)
-        out.append(QuotaLine(_s(key, 32), text))
+        out.append(QuotaLine(_s(key, 32), text, _row_stale(val)))
     return out
 
 
@@ -612,6 +657,7 @@ def build_views(
 
     host = _host_view(snap.host)
     jobs = _jobs_view(snap.jobs) if snap.jobs is not None else None
+    totals = _totals_view(snap, snap.llms)  # all servers: TOTAL is summed over the snapshot
     return Views(
         status=status,
         age_s=age,
@@ -626,9 +672,26 @@ def build_views(
         llms_hidden=max(0, len(snap.llms) - len(llms)),
         runners=runners,
         runners_hidden=max(0, len(snap.runners) - MAX_RUNNERS),
-        quota=_quota_lines(snap.quota),
+        quota=_quota_lines(snap.quota, now),
         banner=_banner(current, current_session_id),
         jobs=jobs,
+        totals=totals,
+    )
+
+
+def _totals_view(snap: Snapshot, llms: list[LlmServer]) -> TotalsView:
+    """Procs and CPU by agent, Codex worker activity, and the local servers' loaded models and
+    in-flight calls. Unknown activity is counted as neither active nor idle."""
+    claude = [p for p in snap.procs if p.agent == "claude"]
+    cpu = [c for p in claude if (c := _num(p.cpu)) is not None and c >= 0]
+    return TotalsView(
+        claude_procs=len(claude),
+        claude_cpu=pct_text(sum(cpu)) if cpu else pct_text(0.0),
+        codex_active=sum(1 for p in snap.procs if p.agent == "codex" and p.activity == "active"),
+        codex_idle=sum(1 for p in snap.procs if p.agent == "codex" and p.activity == "idle"),
+        ollama_loaded=sum(len(s.models) for s in llms),
+        ollama_inflight=sum(len(s.inflight) for s in llms),
+        gemini_procs=sum(1 for p in snap.procs if p.agent == "gemini"),
     )
 
 

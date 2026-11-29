@@ -9,6 +9,20 @@ release may change behavior, and the notes say so.
 
 ### Added
 
+- `ledger` source (`[sources.ledger]`, off by default, `ledger_path` required): reads a JSONL call
+  ledger and reports the entries dated today, the age of the newest entry, and calls in flight.
+  The file is opened without following links and must be a regular file you own, not group or
+  world writable. Only `type`, `call_id`, `ts` and `job` are read from each row. The snapshot gains
+  an optional `ledger` key, present only when the source ran.
+- `fafo table` prints a `TOTAL` line under the header (Claude processes and CPU, Codex active and
+  idle, Ollama loaded models and in-flight calls, Gemini processes), and labels the host figures
+  `[machine]` and the quota section `[account]`. Segments that do not fit the width are dropped whole.
+  The Claude pane's `views.json` gains the same counts as an additive `totals` key (absent without a snapshot).
+- Runner keep-awake facts, opt-in per runner host with `keepawake = true` (needs `ssh`): the
+  live logind `HandleLidSwitch` value, the Wi-Fi power save state and the `ActiveState` of the
+  `ra-runner-egress.service` unit. One fixed read-only ssh call, validated shapes, `unknown` when
+  unreadable. Carried on each runner row in the snapshot as `lid`, `wifi` and `egress`. Older
+  snapshots still read (as not checked). An older reader refuses a snapshot with these fields.
 - `fafo events`, a quiet change monitor. It prints one line per session that appears or goes
   idle, per source that goes down or recovers, and per quota threshold (60 or 85 percent)
   crossed upward. It prints nothing when nothing changes, is capped at 6 lines a minute, reads
@@ -19,11 +33,21 @@ release may change behavior, and the notes say so.
 
 ### Changed
 
+- Masker: wider invisible-character set, bounded sanitize_text input, narrower dash rule, exact cap handling.
+- README: the Codex SessionStart hook registration format is now cited to the official Codex hooks
+  page (`https://developers.openai.com/codex/hooks`, read 2026-11-28) instead of inferred. The example
+  uses one matcher group per value (`startup`, `resume`). The caveats that remain unverified are
+  stated: whether `command` runs as a shell string, the hook's environment and parent process, and
+  an open upstream report that a trusted SessionStart hook may not run in the desktop app.
 - `--session auto` falls back to the newest Claude session in the snapshot when no process
   ancestor matches. Display only: it marks that session as yours and triggers nothing.
 - `fafo line` counts Codex workers by their activity field (`active` or `idle`, from
   CPU time over recent samples). A worker with no activity reading yet still uses the
   1% CPU rule, so `cx` counts are unchanged until a reading exists.
+- The existing `codex_quota` source is on by default (owner decision 2026-11-28), with an opt-out:
+  set `enabled = false` in `[sources.codex_quota]`. It reads only rate-limit numbers, never
+  transcript text, and an absent Codex home is reported as `absent`, not as an error.
+- Dependencies: setuptools pin updated.
 
 ## [0.1.0]
 
