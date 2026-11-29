@@ -115,3 +115,13 @@ def test_keys_line_mentions_expand():
     from fafo.render import tui
 
     assert "e expand" in tui.KEYS_LONG and "e expand" in tui.KEYS_MID
+
+
+def test_session_row_carries_the_hidden_count():
+    from fafo.render.tui import SESSION_COLS, _session_cells
+
+    views = build_views(snapshot(), time.time())
+    by = {n.pid: n for n in views.sessions}
+    assert any(c.head == "HELPERS" for c in SESSION_COLS)
+    assert _session_cells(by[200], "", 0)["HELPERS"][0] == "1 helpers"
+    assert _session_cells(by[100], "", 0)["HELPERS"][0] == "+1 helpers"

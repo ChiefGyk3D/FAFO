@@ -189,7 +189,7 @@ def _line_row(n: SessionNode) -> _Row:
             n.elapsed,
             f"cpu {n.cpu_total}",
             n.rss_total,
-            f"{n.collapsed} helpers" if n.collapsed else "",
+            n.helper_text,
         ],
         prefix=_MARK_HERE if n.is_current else _MARK_NONE,
     )

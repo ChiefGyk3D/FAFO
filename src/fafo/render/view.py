@@ -271,6 +271,9 @@ class SessionNode:
     rss_total: str = ""  # memory of the session plus all its processes
     issue: str = ""  # `python 96%`: worst offending child (+N for more); "" = no issue
     issue_children: list[ProcNode] = field(default_factory=list)  # only the offenders
+    # Processes of the session that are not listed while collapsed: `5 helpers`, or `+4 helpers`
+    # when offenders are listed; "" when there is nothing hidden.
+    helper_text: str = ""
 
 
 @dataclass
@@ -944,6 +947,9 @@ def build_views(
         node.issue_children = [
             _proc_node(p, all_stale, snap_age) for p in bad[:MAX_ISSUE_CHILDREN]
         ]
+        hidden = len(mine) - len(node.issue_children)
+        if hidden > 0:
+            node.helper_text = f"{'+' if node.issue_children else ''}{hidden} helpers"
     _label_names([n for _, n in nodes])
 
     ordered = sorted((n for _, n in nodes), key=_sort_key)

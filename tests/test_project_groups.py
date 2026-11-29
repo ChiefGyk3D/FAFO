@@ -353,3 +353,48 @@ def test_cap_keeps_a_flagged_session_that_sorts_last(monkeypatch):
     shown = [pid for g in v.projects for pid in g.pids]
     assert sorted(shown) == sorted(n.pid for n in v.sessions)
     assert sum(g.hidden for g in v.projects) == 8
+
+
+# ---- hidden-process count on the session line --------------------------------------------------
+
+
+def test_helper_text_counts_the_children_that_are_not_shown():
+    v = views_for()
+    by = {n.pid: n for n in v.sessions}
+    assert by[102].helper_text == f"{5 + 102 % 21} helpers"  # nothing flagged: all hidden
+    # the flagged session hides every child except the offender: the rest read `+N helpers`
+    own_kids = 5 + 103 % 21 + 2
+    assert by[103].helper_text == f"+{own_kids - 1} helpers"
+
+
+def test_non_boring_children_count_too_and_no_children_prints_nothing():
+    snap = busy_snapshot()
+    snap.procs = [p for p in snap.procs if p.session_pid != 301]
+    snap.procs += [proc(9300 + i, 202, "make -j", cpu=10.0) for i in range(3)]  # not boring
+    v = views_for(snap)
+    by = {n.pid: n for n in v.sessions}
+    assert by[301].helper_text == ""
+    assert by[202].helper_text == f"{5 + 202 % 21 + 3} helpers"
+    block = session_block(table(v, 200))
+    assert next(ln for ln in block if "gamma-02" in ln).rstrip().endswith("90M")
+
+
+def test_flagged_session_shows_marker_only_offenders_and_the_rest_as_a_count():
+    snap = busy_snapshot()
+    snap.procs.append(proc(9400, 202, "node big.js", cpu=70.0, rss=1100 * MB))
+    snap.procs.append(proc(9401, 202, "rustc", cpu=55.0, rss=10 * MB))
+    v = views_for(snap)
+    block = session_block(table(v, 200))
+    line = next(ln for ln in block if "beta-2" in ln)
+    assert "! node 70%" in line and "+1" in line and "+" in line.split("helpers")[0][-4:]
+    kids = [ln for ln in block if "pid 9400" in ln or "pid 9401" in ln]
+    assert len(kids) == 2 and all("<-" in k for k in kids)
+    assert not any("ruff" in ln or "pid 10" in ln for ln in block)
+    assert any("mem 1.1G" in k for k in kids)
+
+
+def test_the_count_is_dropped_before_the_task_text_is_cut():
+    text = table(views_for(), 70)
+    block = session_block(text)
+    line = next(ln for ln in block if "alpha-8e" in ln)
+    assert "helpers" not in line and "Bash: cd" in line

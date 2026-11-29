@@ -743,6 +743,7 @@ function pnode(n: number, extra: Record<string, unknown> = {}) {
     issue_children: [],
     collapsed: 5,
     collapsed_names: ['sleep x5'],
+    helper_text: '5 helpers',
     ...extra,
   })
 }

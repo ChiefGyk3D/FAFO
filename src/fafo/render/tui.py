@@ -219,6 +219,7 @@ def _session_cells(node: SessionNode, twisty: str, kids: int) -> dict[str, Cell]
         "ELAPSED": (node.elapsed, c_main),
         "CPU": (node.cpu_total or node.cpu, c_main),
         "MEM": (node.rss_total or node.rss, c_main),
+        "HELPERS": (node.helper_text, c_main),
     }
 
 
@@ -247,6 +248,7 @@ SESSION_COLS = [
     Col("ELAPSED", 8, 7, right=True),
     Col("CPU", 5, 8, right=True),
     Col("MEM", 6, 9, right=True),
+    Col("HELPERS", 11, 11, right=True),
 ]
 PROC_COLS = [
     Col("PID", 8, 1),

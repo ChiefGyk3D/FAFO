@@ -105,6 +105,7 @@ export type Sess = {
   rssTotal: string
   issue: string
   issueChildren: Child[]
+  helperText: string
 }
 
 // One project's sessions, in display order, written by the collector (view.project groups).
@@ -252,6 +253,7 @@ function sess(o: Record<string, unknown>): Sess {
     rssTotal: clean(o.rss_total, 12),
     issue: clean(o.issue, 80),
     issueChildren: rows(o.issue_children, MAX_ISSUE_CHILDREN).map(child),
+    helperText: clean(o.helper_text, 24),
   }
 }
 

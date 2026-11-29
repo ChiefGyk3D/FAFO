@@ -207,7 +207,7 @@ function lineCell(s: Sess, mark: string): Record<string, string> {
     elapsed: s.elapsed,
     cpu: s.cpuTotal ? `cpu ${s.cpuTotal}` : '',
     rss: s.rssTotal,
-    helpers: s.collapsed > 0 ? `${s.collapsed} helpers` : '',
+    helpers: s.helperText,
   }
 }
 
