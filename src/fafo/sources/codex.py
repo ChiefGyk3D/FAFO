@@ -134,7 +134,7 @@ def _read_here_file(dfd: int, name: str, strict: bool = False, cache: dict | Non
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode) or st.st_uid != _euid():
             return None
-        if not here_bits_ok(st, strict, cache=cache) or st.st_size > MAX_HERE_BYTES:
+        if not here_bits_ok(st, strict, cache=cache, fd=fd) or st.st_size > MAX_HERE_BYTES:
             return None
         data = _read_capped(fd)
     except OSError:
@@ -153,9 +153,9 @@ def read_here_dir(
     (a directory owned by this user with no other-user access; group access only on a private
     group, see filemodes); `<pid>.json` is opened relative to it, no-follow, and checked on its
     own descriptor, with the group checks run again for each file. Group access is accepted only
-    when the group is provably private to this user (see filemodes); `strict_file_modes = true`
-    (`strict=True` here) refuses any group bit. The directory is never listed,
-    so the number of stale files costs nothing. At most MAX_HERE_FILES pids are tried.
+    when the checks listed in filemodes pass (a private group, no extended ACL, Linux only);
+    `strict_file_modes = true` (`strict=True` here) refuses any group bit. The directory is never
+    listed, so the number of stale files costs nothing. At most MAX_HERE_FILES pids are tried.
     Read-only: nothing is deleted.
     """
     if directory is None:
@@ -175,7 +175,7 @@ def read_here_dir(
         if (
             not stat.S_ISDIR(st.st_mode)
             or st.st_uid != _euid()
-            or not here_bits_ok(st, strict, cache=cache)
+            or not here_bits_ok(st, strict, cache=cache, fd=dfd)
         ):
             return []
         out: list[HereRecord] = []

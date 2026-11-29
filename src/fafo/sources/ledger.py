@@ -15,8 +15,9 @@ A line longer than MAX_LINE bytes is invalid and is never parsed. Nothing read i
 
 File handling. A missing file means nothing is recorded (status ok, zero counts). A file that is a
 symlink, not a regular file, not owned by this user, or world writable is refused (group write
-is accepted only on a private group, see filemodes; `strict_file_modes = true` refuses any
-group-writable file): the source reports absent with no ledger. The file is opened no-follow and judged on the descriptor.
+is accepted only when the checks listed in filemodes pass: a private group and no extended ACL,
+Linux only; `strict_file_modes = true` refuses any group-writable file): the source reports
+absent with no ledger. The file is opened no-follow and judged on the descriptor.
 """
 
 from __future__ import annotations
@@ -77,9 +78,11 @@ class Refused(OSError):
 
 
 def _open_ledger(path: str, strict: bool = False) -> int | None:
-    """Descriptor of a regular file owned by this user, not world writable (group write only on a
-    private group; `strict_file_modes` (the `strict` argument) refuses any group write); None when missing. Raises Refused when refused (a symlink, a directory, a bad
-    owner or mode, or a group that cannot be shown private)."""
+    """Descriptor of a regular file owned by this user and not world writable; None when missing.
+    Group write is accepted only when the checks listed in filemodes pass (a private group, no
+    extended ACL, Linux only); `strict_file_modes` (the `strict` argument) refuses any group
+    write. Raises Refused (a fixed reason word) for a symlink, a directory, a bad owner or mode,
+    or a group check that fails."""
     try:
         fd = os.open(path, _OPEN_FLAGS)
     except FileNotFoundError:
@@ -90,7 +93,7 @@ def _open_ledger(path: str, strict: bool = False) -> int | None:
             raise Refused("type")
         if st.st_uid != os.geteuid():
             raise Refused("owner")
-        reason = write_mode_reason(st, strict)
+        reason = write_mode_reason(st, strict, fd=fd)
         if reason is not None:
             raise Refused(reason)
     except BaseException:

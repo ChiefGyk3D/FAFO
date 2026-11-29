@@ -3,46 +3,56 @@
 Only for files that hold no secret (Codex job files, the call ledger, the `here` records). The
 token file, the snapshot and the usage cache never use this module.
 
-A file with the group-write bit is accepted only when ALL of these hold; anything else, any lookup
-error, any ambiguity, and any database that cannot be read within the bounds below refuses:
+What is checked. A file with the group-write bit (for the `here` records: any group bit) is
+accepted only when every one of these holds:
 
-* the file belongs to this user, its gid is the effective gid, and that gid is this user's
-  primary group;
-* the direct record for the gid has the same name as the login name (the user-private-group
-  convention) and lists no member but this user;
-* enumerating every group record finds exactly one record with that gid, with the same name and
+* the file belongs to this user and the other-write bit is not set;
+* its gid is an exact int, equal to the effective gid and to this user's primary gid;
+* the direct group record for that gid has the same name as the login name and no member other
+  than this user;
+* enumerating all group records finds exactly one record with that gid, again with that name and
   no other member;
-* no passwd entry other than this user has that primary gid;
-* the other-write bit is not set.
+* no passwd entry other than this user has that gid as primary group;
+* on Linux, the open descriptor carries no extended POSIX access ACL (the xattr
+  `system.posix_acl_access`). A missing attribute or a filesystem without ACL support counts as
+  no ACL; any other error refuses. On a platform where the check cannot be made, the group-write
+  relaxation is not available and the strict rule applies. A default ACL on a directory only
+  affects files created later and is not read.
 
-Completeness of a directory-service enumeration cannot be proven, so the rule is deliberately
-conservative: a setup it cannot vouch for keeps the strict rule, and `strict_file_modes = true`
-remains the opt-out.
+A lookup error, a database larger than the cap, or a decision over its deadline refuses. A file
+that the strict rule accepts (no group write) never needs this module's proof.
+
+Limit. Completeness of a directory-service enumeration cannot be established from here: a
+directory service that answers direct lookups but omits accounts from an enumeration is not
+covered. `strict_file_modes = true` covers that case and is the opt-out.
 
 Bounds (what each one limits, exactly):
 
-* MAX_DB_RECORDS: the total number of records the passwd database returns, and separately the
-  group database returns; a larger answer refuses. The database call itself returns the whole
-  answer first and cannot be interrupted, so this bounds the work after it, not the call.
-* DECISION_BUDGET_S: seconds on a monotonic clock for one whole decision, checked between steps
-  and per record; a decision that runs over refuses.
+* MAX_DB_RECORDS: the number of records one database answer may hold (checked separately for the
+  group and passwd databases); a larger answer refuses.
+* DECISION_BUDGET_S: seconds on a monotonic clock for one whole decision. The clock is read after
+  every database call and once more before an accepting return. The database calls themselves
+  cannot be interrupted, so the bound is on the decision, not on a single call.
 
-`cache` is a plain dict the caller creates for one collect pass. It keeps only the result of the
-passwd scan (the expensive step) and refusals. A positive decision is never reused: the group
-records are read again on every open, because membership can change.
+`cache` is a plain dict the caller creates for one collect pass. It holds refusals only (by gid).
+No positive decision is kept: the group records, the passwd entries and the ACL are read again on
+every open, because membership and ACLs can change.
 """
 
 from __future__ import annotations
 
+import errno
 import grp
 import os
 import pwd
 import stat
+import sys
 import time
 
 MAX_DB_RECORDS = 20000
 DECISION_BUDGET_S = 0.5
 
+ACL_XATTR = "system.posix_acl_access"
 REASON_MODE = "mode"
 REASON_GROUP = "group_lookup"
 
@@ -70,6 +80,19 @@ class _SystemDb:
     def all_passwd(self) -> list[tuple[int, int]]:
         return [(p.pw_uid, p.pw_gid) for p in pwd.getpwall()]
 
+    def acl_checkable(self) -> bool:
+        return sys.platform.startswith("linux") and hasattr(os, "getxattr")
+
+    def has_extended_acl(self, fd: int) -> bool:
+        """True when the descriptor has an access ACL attribute; OSError for any other failure."""
+        try:
+            os.getxattr(fd, ACL_XATTR)
+        except OSError as exc:
+            if exc.errno in (errno.ENODATA, errno.ENOTSUP, errno.EOPNOTSUPP):
+                return False
+            raise
+        return True
+
 
 SYSTEM_DB = _SystemDb()
 
@@ -82,50 +105,43 @@ def _only_me(members, login: str) -> bool:
     return all(m == login for m in members)
 
 
-def _prove(gid: int, db, cache: dict, clock) -> bool:
+def _prove(gid: int, fd, db, cache: dict, clock) -> bool:
     deadline = clock() + DECISION_BUDGET_S
 
-    def tick() -> None:
-        if clock() > deadline:
+    def call(fn, *args):
+        result = fn(*args)
+        if clock() > deadline:  # read after every database call
             raise _Refuse
+        return result
 
-    if gid != db.egid() or db.primary_gid() != gid:
+    if fd is None or not call(db.acl_checkable):
         return False
-    login = db.login_name()
-    name, members = db.group_record(gid)
+    if gid != call(db.egid) or call(db.primary_gid) != gid:
+        return False
+    login = call(db.login_name)
+    name, members = call(db.group_record, gid)
     if name != login or not _only_me(members, login):
         return False
-    tick()
-    groups = db.all_groups()
+    groups = call(db.all_groups)
     if len(groups) > MAX_DB_RECORDS:
         return False
-    same = []
-    for g_gid, g_name, g_members in groups:
-        tick()
-        if g_gid == gid:
-            same.append((g_name, g_members))
+    same = [(n, m) for g, n, m in groups if g == gid]
     if len(same) != 1 or same[0][0] != login or not _only_me(same[0][1], login):
         return False
-    key = ("passwd", gid)
-    if key not in cache:
-        cache[key] = _passwd_clear(gid, db, tick)
-    return cache[key]
-
-
-def _passwd_clear(gid: int, db, tick) -> bool:
-    entries = db.all_passwd()
+    entries = call(db.all_passwd)
     if len(entries) > MAX_DB_RECORDS:
         return False
-    euid = db.euid()
-    for uid, pw_gid in entries:
-        tick()
-        if pw_gid == gid and uid != euid:
-            return False
+    euid = call(db.euid)
+    if any(pw_gid == gid and uid != euid for uid, pw_gid in entries):
+        return False
+    if call(db.has_extended_acl, fd):
+        return False
+    call(lambda: None)  # the clock, once more before accepting
     return True
 
 
-def private_group_ok(st, db=None, cache: dict | None = None, clock=time.monotonic) -> bool:
-    """True only when the stat result's group is provably private to this user."""
+def private_group_ok(st, db=None, cache: dict | None = None, clock=time.monotonic, fd=None) -> bool:
+    """True when the descriptor's group passes every check listed in the module docstring."""
     if cache is None:
         cache = {}
     try:
@@ -137,7 +153,7 @@ def private_group_ok(st, db=None, cache: dict | None = None, clock=time.monotoni
             return False
         if cache.get(("deny", gid)):
             return False
-        ok = _prove(gid, db, cache, clock)
+        ok = _prove(gid, fd, db, cache, clock)
     except (_Refuse, OSError, KeyError, ValueError, TypeError, AttributeError):  # fail closed
         ok = False
     if not ok:
@@ -148,7 +164,7 @@ def private_group_ok(st, db=None, cache: dict | None = None, clock=time.monotoni
     return ok
 
 
-def write_mode_reason(st, strict=False, db=None, cache=None, clock=time.monotonic) -> str | None:
+def write_mode_reason(st, strict=False, db=None, cache=None, clock=time.monotonic, fd=None) -> str | None:
     """None when the write bits are acceptable, else a fixed reason word (mode or group_lookup)."""
     mode = stat.S_IMODE(st.st_mode)
     if mode & stat.S_IWOTH:
@@ -157,10 +173,10 @@ def write_mode_reason(st, strict=False, db=None, cache=None, clock=time.monotoni
         return None
     if strict:
         return REASON_MODE
-    return None if private_group_ok(st, db, cache, clock) else REASON_GROUP
+    return None if private_group_ok(st, db, cache, clock, fd) else REASON_GROUP
 
 
-def here_mode_reason(st, strict=False, db=None, cache=None, clock=time.monotonic) -> str | None:
+def here_mode_reason(st, strict=False, db=None, cache=None, clock=time.monotonic, fd=None) -> str | None:
     """As write_mode_reason for the `here` records: any other-user bit refuses, group bits need a
     private group."""
     mode = stat.S_IMODE(st.st_mode)
@@ -170,12 +186,12 @@ def here_mode_reason(st, strict=False, db=None, cache=None, clock=time.monotonic
         return None
     if strict:
         return REASON_MODE
-    return None if private_group_ok(st, db, cache, clock) else REASON_GROUP
+    return None if private_group_ok(st, db, cache, clock, fd) else REASON_GROUP
 
 
-def write_bits_ok(st, strict=False, db=None, cache=None, clock=time.monotonic) -> bool:
-    return write_mode_reason(st, strict, db, cache, clock) is None
+def write_bits_ok(st, strict=False, db=None, cache=None, clock=time.monotonic, fd=None) -> bool:
+    return write_mode_reason(st, strict, db, cache, clock, fd) is None
 
 
-def here_bits_ok(st, strict=False, db=None, cache=None, clock=time.monotonic) -> bool:
-    return here_mode_reason(st, strict, db, cache, clock) is None
+def here_bits_ok(st, strict=False, db=None, cache=None, clock=time.monotonic, fd=None) -> bool:
+    return here_mode_reason(st, strict, db, cache, clock, fd) is None

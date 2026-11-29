@@ -7,6 +7,7 @@ results and a patched os.fstat only; no file is created with group or other bits
 
 from __future__ import annotations
 
+import errno
 import os
 import re
 import stat
@@ -40,6 +41,10 @@ class FakeDb:
         self.passwd = [(EUID, EGID)]
         self.boom = False
         self.group_calls = 0
+        self.passwd_calls = 0
+        self.acl = False  # an extended ACL on the descriptor
+        self.acl_error = None  # an OSError raised by the ACL probe
+        self.checkable = True
 
     def euid(self):
         return EUID
@@ -63,7 +68,16 @@ class FakeDb:
         return list(self.groups)
 
     def all_passwd(self):
+        self.passwd_calls += 1
         return list(self.passwd)
+
+    def acl_checkable(self):
+        return self.checkable
+
+    def has_extended_acl(self, fd):
+        if self.acl_error is not None:
+            raise self.acl_error
+        return self.acl
 
 
 def st(mode, uid=EUID, gid=EGID):
@@ -71,7 +85,7 @@ def st(mode, uid=EUID, gid=EGID):
 
 
 def ok(db=None, cache=None, clock=None, **kw):
-    args = {"db": db or FakeDb(), "cache": cache}
+    args = {"db": db or FakeDb(), "cache": cache, "fd": 3}
     if clock is not None:
         args["clock"] = clock
     return private_group_ok(st(0o664, **kw), **args)
@@ -135,7 +149,7 @@ def test_gid_that_is_primary_but_not_the_effective_gid_refused():
     db.direct = (ME, [])
     db.groups = [(other, ME, [])]
     db.passwd = [(EUID, other)]
-    assert private_group_ok(st(0o664, gid=other), db) is False
+    assert private_group_ok(st(0o664, gid=other), db, fd=3) is False
 
 
 def test_primary_group_mismatch_refused():
@@ -157,16 +171,16 @@ def test_own_passwd_entries_do_not_count():
 
 
 def test_world_writable_refused():
-    assert private_group_ok(st(0o666), FakeDb()) is False
-    assert private_group_ok(st(0o662), FakeDb()) is False
+    assert private_group_ok(st(0o666), FakeDb(), fd=3) is False
+    assert private_group_ok(st(0o662), FakeDb(), fd=3) is False
 
 
 def test_gid_not_egid_refused():
-    assert private_group_ok(st(0o664, gid=EGID + 1), FakeDb()) is False
+    assert private_group_ok(st(0o664, gid=EGID + 1), FakeDb(), fd=3) is False
 
 
 def test_owner_not_euid_refused():
-    assert private_group_ok(st(0o664, uid=EUID + 1), FakeDb()) is False
+    assert private_group_ok(st(0o664, uid=EUID + 1), FakeDb(), fd=3) is False
 
 
 @pytest.mark.parametrize("bad", [True, str(EGID), float(EGID), None])
@@ -174,7 +188,7 @@ def test_non_int_gid_refused(bad):
     db = FakeDb()
     s = st(0o664)
     s.st_gid = bad
-    assert private_group_ok(s, db) is False
+    assert private_group_ok(s, db, fd=3) is False
 
 
 def test_bool_gid_refused_even_when_it_equals_egid(monkeypatch):
@@ -185,7 +199,7 @@ def test_bool_gid_refused_even_when_it_equals_egid(monkeypatch):
     db.groups = [(1, ME, [])]
     s = st(0o664)
     s.st_gid = True
-    assert private_group_ok(s, db) is False
+    assert private_group_ok(s, db, fd=3) is False
 
 
 def test_lookup_exception_refuses():
@@ -232,14 +246,140 @@ def test_duplicate_record_appearing_between_opens_refuses_the_second():
     assert ok(db, cache) is False
 
 
-def test_group_records_are_read_on_every_open_but_passwd_scan_is_cached():
+def test_group_records_and_passwd_scan_are_read_again_on_every_open():
     db, cache = FakeDb(), {}
     assert ok(db, cache) is True
     assert ok(db, cache) is True
-    assert db.group_calls == 2
-    db.passwd = [(EUID, EGID), (EUID + 1, EGID)]  # the cached passwd scan is for one pass
+    assert (db.group_calls, db.passwd_calls) == (2, 2)
+
+
+def test_passwd_change_between_two_opens_refuses_the_second():
+    db, cache = FakeDb(), {}
     assert ok(db, cache) is True
-    assert ok(db, {}) is False  # a new pass scans again
+    db.passwd = [(EUID, EGID), (EUID + 1, EGID)]
+    assert ok(db, cache) is False
+
+
+def test_clock_jump_during_an_empty_passwd_answer_refuses():
+    """The last database call ends past the deadline: refuse although nothing was left to scan."""
+    db = FakeDb()
+    db.passwd = []
+    t = [0.0]
+
+    def clock():
+        return t[0]
+
+    real_all_passwd = db.all_passwd
+
+    def slow_all_passwd():
+        t[0] += filemodes.DECISION_BUDGET_S * 4
+        return real_all_passwd()
+
+    db.all_passwd = slow_all_passwd
+    assert ok(db, clock=clock) is False
+    assert ok(FakeDb(), clock=clock) is True  # the same answers with a fast clock accept
+
+
+def test_clock_jump_during_the_acl_probe_refuses():
+    db = FakeDb()
+    t = [0.0]
+    db.has_extended_acl = lambda fd: t.__setitem__(0, 10.0) or False
+    assert ok(db, clock=lambda: t[0]) is False
+
+
+def test_extended_acl_refuses():
+    db = FakeDb()
+    db.acl = True
+    assert ok(db) is False
+    assert write_bits_ok(st(0o664), False, db, fd=3) is False
+    assert here_bits_ok(st(0o660), False, db, fd=3) is False
+
+
+def test_acl_probe_error_refuses():
+    db = FakeDb()
+    db.acl_error = PermissionError(errno.EACCES, "denied")
+    assert ok(db) is False
+
+
+def test_acl_not_checkable_turns_the_relaxation_off_but_not_the_strict_cases():
+    db = FakeDb()
+    db.checkable = False
+    assert ok(db) is False
+    assert write_bits_ok(st(0o664), False, db, fd=3) is False
+    assert write_bits_ok(st(0o600), False, db, fd=3) is True
+    assert write_bits_ok(st(0o644), False, db, fd=3) is True
+    assert here_bits_ok(st(0o660), False, db, fd=3) is False
+    assert here_bits_ok(st(0o600), False, db, fd=3) is True
+
+
+def test_directories_follow_the_same_acl_rules():
+    d = SimpleNamespace(st_mode=stat.S_IFDIR | 0o770, st_uid=EUID, st_gid=EGID)
+    db = FakeDb()
+    assert here_bits_ok(d, False, db, fd=3) is True
+    db.acl = True
+    assert here_bits_ok(d, False, db, fd=3) is False
+    db.acl = False
+    db.checkable = False
+    assert here_bits_ok(d, False, db, fd=3) is False
+    d.st_mode = stat.S_IFDIR | 0o700
+    assert here_bits_ok(d, False, db, fd=3) is True
+
+
+def test_missing_descriptor_refuses_the_relaxation():
+    assert private_group_ok(st(0o664), FakeDb()) is False  # no fd given
+    assert write_bits_ok(st(0o644), False, FakeDb()) is True  # the strict case needs none
+
+
+def test_strict_rule_is_not_more_permissive():
+    db = FakeDb()
+    for mode in (0o620, 0o660, 0o664, 0o670, 0o666, 0o602):
+        assert write_bits_ok(st(mode), True, db, fd=3) is False
+    for mode in (0o660, 0o770, 0o640, 0o604, 0o606):
+        assert here_bits_ok(st(mode), True, db, fd=3) is False
+
+
+@pytest.mark.parametrize("err", [errno.ENODATA, errno.ENOTSUP, errno.EOPNOTSUPP])
+def test_real_adapter_acl_absent_or_unsupported_accepts(monkeypatch, err):
+    db = real_adapter(monkeypatch, [_user()], [_grp()])
+
+    def probe(fd, name):
+        assert name == "system.posix_acl_access"
+        raise OSError(err, "x")
+
+    monkeypatch.setattr(os, "getxattr", probe, raising=False)
+    assert db.has_extended_acl(3) is False
+    assert private_group_ok(st(0o664), db, fd=3) is True
+
+
+def test_real_adapter_acl_present_refuses(monkeypatch):
+    db = real_adapter(monkeypatch, [_user()], [_grp()])
+    monkeypatch.setattr(os, "getxattr", lambda fd, name: b"acl-bytes", raising=False)
+    assert db.has_extended_acl(3) is True
+    assert private_group_ok(st(0o664), db, fd=3) is False
+
+
+@pytest.mark.parametrize("err", [errno.EACCES, errno.EBADF, errno.EIO])
+def test_real_adapter_other_acl_errors_refuse(monkeypatch, err):
+    db = real_adapter(monkeypatch, [_user()], [_grp()])
+
+    def probe(fd, name):
+        raise OSError(err, "x")
+
+    monkeypatch.setattr(os, "getxattr", probe, raising=False)
+    assert private_group_ok(st(0o664), db, fd=3) is False
+
+
+def test_real_adapter_off_linux_or_without_getxattr_is_not_checkable(monkeypatch):
+    db = real_adapter(monkeypatch, [_user()], [_grp()])
+    monkeypatch.setattr(filemodes.sys, "platform", "linux")
+    assert db.acl_checkable() is True
+    monkeypatch.setattr(filemodes.sys, "platform", "darwin")
+    assert db.acl_checkable() is False
+    assert private_group_ok(st(0o664), db, fd=3) is False
+    monkeypatch.setattr(filemodes.sys, "platform", "linux")
+    monkeypatch.delattr(os, "getxattr")
+    assert db.acl_checkable() is False
+    assert private_group_ok(st(0o664), db, fd=3) is False
 
 
 def test_a_refusal_is_remembered_for_the_pass():
@@ -253,39 +393,39 @@ def test_a_refusal_is_remembered_for_the_pass():
 
 def test_write_bits_ok_cases():
     db = FakeDb()
-    assert write_bits_ok(st(0o644), False, db)
-    assert write_bits_ok(st(0o664), False, db)
-    assert not write_bits_ok(st(0o664), True, db)  # strict_file_modes restores the old rule
-    assert not write_bits_ok(st(0o666), False, db)
-    assert not write_bits_ok(st(0o646), False, db)
-    assert not write_bits_ok(st(0o664, gid=7), False, db)
+    assert write_bits_ok(st(0o644), False, db, fd=3)
+    assert write_bits_ok(st(0o664), False, db, fd=3)
+    assert not write_bits_ok(st(0o664), True, db, fd=3)  # strict_file_modes restores the old rule
+    assert not write_bits_ok(st(0o666), False, db, fd=3)
+    assert not write_bits_ok(st(0o646), False, db, fd=3)
+    assert not write_bits_ok(st(0o664, gid=7), False, db, fd=3)
     db.direct = (ME, ["x"])
-    assert not write_bits_ok(st(0o664), False, db)
+    assert not write_bits_ok(st(0o664), False, db, fd=3)
 
 
 def test_here_bits_ok_cases():
     db = FakeDb()
-    assert here_bits_ok(st(0o600), False, db)
-    assert here_bits_ok(st(0o600), True, db)
-    assert here_bits_ok(st(0o660), False, db)
-    assert here_bits_ok(st(0o770), False, db)
-    assert not here_bits_ok(st(0o660), True, db)
-    assert not here_bits_ok(st(0o664), False, db)  # any other-user bit is never accepted
-    assert not here_bits_ok(st(0o604), False, db)
-    assert not here_bits_ok(st(0o666), False, db)
+    assert here_bits_ok(st(0o600), False, db, fd=3)
+    assert here_bits_ok(st(0o600), True, db, fd=3)
+    assert here_bits_ok(st(0o660), False, db, fd=3)
+    assert here_bits_ok(st(0o770), False, db, fd=3)
+    assert not here_bits_ok(st(0o660), True, db, fd=3)
+    assert not here_bits_ok(st(0o664), False, db, fd=3)  # any other-user bit is never accepted
+    assert not here_bits_ok(st(0o604), False, db, fd=3)
+    assert not here_bits_ok(st(0o666), False, db, fd=3)
     db.passwd = [(EUID + 1, EGID)]
-    assert not here_bits_ok(st(0o660), False, db)
+    assert not here_bits_ok(st(0o660), False, db, fd=3)
 
 
 def test_reason_words_are_fixed():
     db = FakeDb()
-    assert write_mode_reason(st(0o644), False, db) is None
-    assert write_mode_reason(st(0o666), False, db) == "mode"
-    assert write_mode_reason(st(0o664), True, db) == "mode"
+    assert write_mode_reason(st(0o644), False, db, fd=3) is None
+    assert write_mode_reason(st(0o666), False, db, fd=3) == "mode"
+    assert write_mode_reason(st(0o664), True, db, fd=3) == "mode"
     db.direct = (ME, ["x"])
-    assert write_mode_reason(st(0o664), False, db) == "group_lookup"
-    assert here_mode_reason(st(0o664), False, db) == "mode"
-    assert here_mode_reason(st(0o660), False, db) == "group_lookup"
+    assert write_mode_reason(st(0o664), False, db, fd=3) == "group_lookup"
+    assert here_mode_reason(st(0o664), False, db, fd=3) == "mode"
+    assert here_mode_reason(st(0o660), False, db, fd=3) == "group_lookup"
 
 
 # ---- the real adapter, against fake pwd and grp modules ----
@@ -327,6 +467,10 @@ class FakeGrp:
 
 
 def real_adapter(monkeypatch, users, groups):
+    def no_acl(fd, name):
+        raise OSError(errno.ENODATA, "no data")
+
+    monkeypatch.setattr(os, "getxattr", no_acl, raising=False)
     monkeypatch.setattr(filemodes, "pwd", FakePwd(users))
     monkeypatch.setattr(filemodes, "grp", FakeGrp(groups))
     return filemodes._SystemDb()
@@ -334,28 +478,28 @@ def real_adapter(monkeypatch, users, groups):
 
 def test_real_adapter_accepts_a_private_group(monkeypatch):
     db = real_adapter(monkeypatch, [_user()], [_grp()])
-    assert private_group_ok(st(0o664), db) is True
+    assert private_group_ok(st(0o664), db, fd=3) is True
 
 
 def test_real_adapter_refuses_two_records_with_one_gid(monkeypatch):
     db = real_adapter(monkeypatch, [_user(), _user("low", EUID + 1, EGID + 1)],
                       [_grp(), _grp(name="twin", mem=["low"])])
-    assert private_group_ok(st(0o664), db) is False
+    assert private_group_ok(st(0o664), db, fd=3) is False
 
 
 def test_real_adapter_refuses_a_name_that_is_not_the_login_name(monkeypatch):
     db = real_adapter(monkeypatch, [_user()], [_grp(name="staff")])
-    assert private_group_ok(st(0o664), db) is False
+    assert private_group_ok(st(0o664), db, fd=3) is False
 
 
 def test_real_adapter_refuses_a_second_account_with_the_primary_gid(monkeypatch):
     db = real_adapter(monkeypatch, [_user(), _user("other", EUID + 1, EGID)], [_grp()])
-    assert private_group_ok(st(0o664), db) is False
+    assert private_group_ok(st(0o664), db, fd=3) is False
 
 
 def test_real_adapter_refuses_when_the_group_is_unknown(monkeypatch):
     db = real_adapter(monkeypatch, [_user()], [_grp(gid=EGID + 3)])
-    assert private_group_ok(st(0o664), db) is False  # StopIteration-free: KeyError-like miss refuses
+    assert private_group_ok(st(0o664), db, fd=3) is False  # StopIteration-free: KeyError-like miss refuses
 
 
 # ---- wiring through the real sources, with a patched os.fstat only ----
@@ -576,4 +720,93 @@ def test_docstrings_state_the_private_group_rule_and_the_opt_out():
         flat = " ".join((text or "").split())
         assert "private group" in flat, name
         assert "strict_file_modes" in flat, name
+        assert "provably" not in flat, name
+        if name != "codex.read_here_dir" and name != "ledger._open_ledger":
+            assert "ACL" in flat and "Linux" in flat, name
+        else:
+            assert "filemodes" in flat, name
         assert "no group or other access" not in flat and "not group or world writable" not in flat, name
+
+
+def test_real_descriptor_without_acl_reports_none(tmp_path):
+    p = tmp_path / "f"
+    p.write_text("x")
+    fd = os.open(str(p), os.O_RDONLY)
+    try:
+        assert filemodes.SYSTEM_DB.has_extended_acl(fd) is False
+    finally:
+        os.close(fd)
+
+
+def test_sources_pass_the_descriptor_to_the_acl_check(tmp_path, monkeypatch, private_group):
+    from fafo.sources import codex_jobs
+    from fafo.sources.ledger import Refused, _open_ledger
+
+    seen = []
+    private_group.has_extended_acl = lambda fd: seen.append(fd) or True
+    p = tmp_path / "f.json"
+    p.write_text("{}")
+    _patched_fstat(monkeypatch, 0o664)
+    with pytest.raises(Refused) as e:
+        _open_ledger(str(p))
+    assert e.value.reason == "group_lookup"
+    fd = os.open(str(p), os.O_RDONLY)
+    try:
+        with pytest.raises(codex_jobs._Bad):
+            codex_jobs._read_fd(fd)
+    finally:
+        os.close(fd)
+    assert len(seen) == 2 and all(type(x) is int for x in seen)
+
+
+def test_here_reader_passes_the_descriptor_to_the_acl_check(tmp_path, monkeypatch, private_group):
+    from fafo.sources import codex
+
+    seen = []
+    private_group.has_extended_acl = lambda fd: seen.append(fd) or True
+    monkeypatch.setattr(codex, "_euid", lambda: os.geteuid())
+    d = tmp_path / "here"
+    d.mkdir(mode=0o700)
+    (d / "41.json").write_text("{}")
+    _patched_fstat(monkeypatch, 0o770)
+    reads = []
+    monkeypatch.setattr(codex, "_read_capped", lambda fd: reads.append(1))
+    assert codex.read_here_dir(d, [41]) == [] and reads == []  # the directory has an ACL
+    assert len(seen) == 1 and type(seen[0]) is int
+    private_group.has_extended_acl = lambda fd: False
+    codex.read_here_dir(d, [41])
+    assert reads == [1]
+
+
+class CountingDb:
+    """Counts every adapter call a decision makes."""
+
+    def __init__(self, inner):
+        self._inner = inner
+        self.calls = 0
+
+    def __getattr__(self, name):
+        fn = getattr(self._inner, name)
+
+        def counted(*args):
+            self.calls += 1
+            return fn(*args)
+
+        return counted
+
+
+def test_clock_is_read_after_every_database_call_and_before_accepting():
+    """One read to set the deadline, one after each adapter call, one more before the accepting
+    return. A decision whose last read is past the deadline refuses."""
+    db, reads = CountingDb(FakeDb()), []
+    assert ok(db, clock=lambda: reads.append(1) or 0.0) is True
+    # the owner check before the decision is the one adapter call that is not followed by a read
+    assert len(reads) == 1 + (db.calls - 1) + 1
+    n = []
+    total = len(reads)
+
+    def clock():
+        n.append(1)
+        return 10.0 if len(n) == total else 0.0  # only the final read is past the deadline
+
+    assert ok(CountingDb(FakeDb()), clock=clock) is False

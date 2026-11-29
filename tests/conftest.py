@@ -213,6 +213,12 @@ class _SharedGroupDb:
     def all_passwd(self):
         return [(os.geteuid(), os.getegid())]
 
+    def acl_checkable(self):
+        return True
+
+    def has_extended_acl(self, fd):
+        return False
+
 
 @pytest.fixture
 def shared_group(monkeypatch):

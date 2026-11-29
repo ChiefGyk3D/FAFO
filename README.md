@@ -314,15 +314,17 @@ regular file you own, not world writable; anything else is refused and the sourc
 absent. The snapshot gains an optional `ledger` key, present only when this source ran.
 
 Group-writable files (Codex jobs, the ledger and the `codex-here` records): a file with the group
-write bit is accepted only when its group is provably private to you: the file is yours, the group
-is your effective and primary group and has your login name, it is the only group record with that
-number, it has no other member, and no other account has it as primary group. Anything the check
-cannot establish (a directory service that answers only some lookups, a very large database, a slow
-lookup) keeps the strict rule. This covers a umask of 0002 on a
-system that gives each user a private group. A world-writable file is always refused, and a failed
-lookup refuses. Set `strict_file_modes = true` in the source's table (`codex`, `codex_jobs` or
+write bit (for the `codex-here` records, any group bit) is accepted when all of these hold. The file
+is yours and not world writable. Its group is named like your login and is your primary and
+effective group. Exactly one group record has that number and it lists no other member. No other
+account has it as primary group. On Linux the file (or directory) has no extended ACL. Where the ACL
+cannot be checked, the old strict rule applies. A lookup error, a very large database or a slow
+lookup refuses, and the checks run again on every open. This covers a umask of 0002 on a system
+that gives each user a private group. A directory service whose enumeration is incomplete is a
+limit of this check: set `strict_file_modes = true` in the source's table (`codex`, `codex_jobs` or
 `ledger`) to refuse any group-writable file. Files that hold a secret (the token file, the
-snapshot and the usage cache) are not affected and stay strict.
+snapshot and the usage cache) are not affected and stay strict. The `llm_leases` source keeps its
+own strict rule.
 
 Local model lease state (`[sources.llm_leases]`): reads the JSON state file of a local model tool
 that rations calls with leases, and reports the leases in flight (in total and per model), the

@@ -218,8 +218,8 @@ enabled = true
 ## Job titles can hold prompt text, so they are hidden by default (counts and state only).
 ## true shows them, credential-masked and cut to 60 characters. Titles are never logged.
 # show_titles = false
-## true refuses any group-writable job file. Default false accepts group write only when the
-## group is private to you (no other member, no other account with it as primary group).
+## true refuses any group-writable job file. Default false accepts group write only on a private
+## group (no other member, no other account with it as primary group) and no extended ACL (Linux).
 # strict_file_modes = false
 #@ END example
 
@@ -233,8 +233,8 @@ enabled = true
 # enabled = true
 # interval_s = 5
 # ledger_path = "~/calls/ledger.jsonl"
-## true refuses a group-writable ledger. Default false accepts group write only when the group
-## is private to you (no other member, no other account with it as primary group).
+## true refuses a group-writable ledger. Default false accepts group write only on a private group
+## (no other member, no other account with it as primary group) and no extended ACL (Linux).
 # strict_file_modes = false
 #@ END example
 
