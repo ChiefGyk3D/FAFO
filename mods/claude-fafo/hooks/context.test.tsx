@@ -80,7 +80,8 @@ async function rows($: Engine) {
   })
   const found = await ui.findAll({ type: 'Text' })
   await ui.unmount()
-  return found.map(f => f.text)
+  // The identity and quota rows lead the head; these tests look at the rows after them.
+  return found.map(f => f.text).filter(t => !/^(THIS CHAT: |QUOTA )/.test(t))
 }
 
 // pure helper
@@ -162,11 +163,12 @@ test('contextLine carries the level color and null gives no line', () => {
 test('row order is recap, then context, then the banner; context leads when there is no recap', () => {
   const ctx = contextLine(contextRow(breakdown(124_000, 200_000)))
   const base = { views: shownViews(), ownId: OWN, nowMs: NOW_S * 1000, goodAtMs: NOW_S * 1000, note: null }
-  const both = buildLines({ ...base, recap: 'fix the thing', context: ctx }, 80, 40).map(l => l.text)
+  const skip = (l: { text: string }) => !/^(THIS CHAT: |QUOTA )/.test(l.text)
+  const both = buildLines({ ...base, recap: 'fix the thing', context: ctx }, 80, 40).filter(skip).map(l => l.text)
   expect(both[0]).toBe('recap: fix the thing')
   expect(both[1]).toBe('context 62% (124k of 200k)')
   expect(both[2]).toMatch(/^you are here/)
-  const alone = buildLines({ ...base, context: ctx }, 80, 40).map(l => l.text)
+  const alone = buildLines({ ...base, context: ctx }, 80, 40).filter(skip).map(l => l.text)
   expect(alone[0]).toBe('context 62% (124k of 200k)')
   expect(alone[1]).toMatch(/^you are here/)
   const none = buildLines({ ...base }, 80, 40).map(l => l.text)

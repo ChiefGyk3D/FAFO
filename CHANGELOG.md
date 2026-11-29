@@ -9,6 +9,9 @@ release may change behavior, and the notes say so.
 
 ### Added
 
+- Claude pane (#178): the first row is a bold `THIS CHAT: <project>`, and the project header that holds this chat
+  carries a `★`, so several open tabs can be told apart. The head order is now identity, recap, context, then the
+  AI quota rows, then the rest (the quota rows moved up from the bottom; none dropped or repeated).
 - The Claude pane shows a context row after the recap row for its own chat, `context 62% (124k of 200k)`, colored
   like the quota rows (warning from 60 percent, error from 85) with `compact soon` appended from 85. It reads
   `$.session.usage({ breakdown: 'summary' })` at `session.start` and each main-chat `turn.complete` (not subagent turns), locally, and is left out when
@@ -22,6 +25,8 @@ release may change behavior, and the notes say so.
 
 ### Changed
 
+- Claude pane (#178): an unattached group the collector calls `other`, or leaves unnamed, is headed `UNATTACHED`
+  instead of `other` or `OTHER`, and a session row no longer prints `other` as its agent.
 - Claude pane (#173, #174): the pane no longer cuts its own rows with a `+N more` Button (rows past it were
   unreachable); it draws every row and lets the engine scroll the tree. The `a` hotkey and the show-all Button
   are gone, and a dim hint row names the keys (Tab, Enter, PgUp/PgDn). Only the current project starts open,

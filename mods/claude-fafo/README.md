@@ -37,7 +37,11 @@ This matches the collector's default. If you pointed the collector somewhere els
 
 ## What it shows
 
-- A dimmed `recap: <text>` row above everything: the last prompt you typed in this chat, one line
+- First row, bold: `THIS CHAT: <project>`, the project of this chat (the same lookup that picks the open project),
+  so you can tell tabs apart at a glance. The project header in the list that holds this chat carries a `★`
+  after its fold arrow. With no match for this chat, neither shows. Then, in this order: the recap, the context
+  row, the AI quota rows (`QUOTA <name> ...`), then the rest.
+- A dimmed `recap: <text>` row under the identity row: the last prompt you typed in this chat, one line
   of at most about 100 characters with an ellipsis. The mod takes the prompt you type
   (`prompt.submit`; command and meta prompts are skipped) and, as a backup for a resumed chat, reads
   its own chat locally (`$.session.messages`) at start; a `/clear` resets it. It masks credentials with `$.session.redact`, then
@@ -65,15 +69,17 @@ This matches the collector's default. If you pointed the collector somewhere els
   (wheel, or PgUp/PgDn and the arrows while the pane has the keys), so no row is out of reach; a dim hint
   row under `SESSIONS` names the keys. Sessions the collector left out of `views.json` show
   as a plain `not in the file` note, because the pane cannot reveal what it was never given. A `views.json` without `projects` draws the flat list with each
-  session's commands under it, as before. Then unattached groups, then LLM (one block per server, labeled with its name when there are several; a server that stopped answering is dimmed with its last good age), runners and quota (one line per row, colored by the `level` the collector writes: plain below 60 percent used, warning from 60, error from 85; a row with no level is dimmed) when there is room. Stale rows are
+  session's commands under it, as before. Then unattached groups, then LLM (one block per server, labeled with its name when there are several; a server that stopped answering is dimmed with its last good age), and runners when there is room. Quota moved up under the context row: one `QUOTA` line per row, colored by the `level` the collector writes (plain below 60 percent used, warning from 60, error from 85; a row with no level is dimmed). Stale rows are
   dimmed with an age tag.
-- Context row: under the recap row (or first, with no recap), `context 62% (124k of 200k)` shows how full this chat's context window is, in the same
+- Context row: under the recap row (or under the identity row, with no recap), `context 62% (124k of 200k)` shows how full this chat's context window is, in the same
   colors as the quota rows (plain below 60 percent, warning from 60, error from 85). From 85 percent it adds `compact soon`.
   It never suggests clearing. The figures come from one `$.session.usage({ breakdown: 'summary' })` call (used tokens over
   the compaction window), refreshed at `session.start` and `turn.complete`. The call estimates locally: no network, no
   file written, nothing from `views.json`. If the call fails or the window is unknown, the row is left out.
 - Process rows end in a kind word: `node`, `python`, `shell` or `helper` (from the program, since the
   collector labels only claude, codex and gemini and sends `other` for the rest); `codex` and `gemini` stay.
+- Unattached groups the collector names `other` (or leaves unnamed) are headed `UNATTACHED`: they are processes no
+  chat owns. `codex`, `gemini` and `copilot cloud` keep their names. A session row never shows `other` as its agent.
 - Columns are dropped by priority as the pane narrows and text is cut with an ellipsis. Nothing is wider
   than the pane.
 
