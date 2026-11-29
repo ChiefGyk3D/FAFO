@@ -123,6 +123,7 @@ def _summary(res: SourceResult) -> str:
         if n:
             parts.append(f"{label}={n}")
     parts.extend(_quota_jobs_ledger_parts(res))
+    parts.extend(_lease_parts(res))
     return " ".join(parts) or "no rows"
 
 
@@ -156,6 +157,19 @@ def _quota_jobs_ledger_parts(res: SourceResult) -> list[str]:
     if ledger is not None and (ledger.entries_today or ledger.in_flight):
         parts.append(f"ledger=today:{ledger.entries_today},in_flight:{ledger.in_flight}")
     return parts
+
+
+def _lease_parts(res: SourceResult) -> list[str]:
+    """Counts only for the local model lease summary: leases in flight, and busy when non-zero."""
+    lease = res.leases
+    if lease is None or not any(
+        (lease.in_flight, lease.admit, lease.busy, lease.retry, lease.eviction)
+    ):
+        return []
+    part = f"leases={lease.in_flight} in flight"
+    if lease.busy:
+        part += f" busy={lease.busy}"
+    return [part]
 
 
 class _Probe:
