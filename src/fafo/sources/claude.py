@@ -21,12 +21,12 @@ from typing import Any, Protocol
 
 import psutil
 
-from ..attribution import GitRunner, attribute
+from ..attribution import GitRunner, attribute, attribute_from_paths
 from ..model import Proc, Session, Stamped
 from ..proccache import ProcCache
 from ..redact import mask_credentials, redact_argv, sanitize_text
 from ..source import Ctx, SourceResult
-from ..transcript import MODES, task_label
+from ..transcript import MODES, recent_paths, task_label
 
 DEFAULT_DIR = Path("~/.claude/sessions")
 MAX_FILE_BYTES = 64 * 1024
@@ -212,6 +212,9 @@ class ClaudeSource:
         cache: ProcCache | None = None,
         projects_dir: Path | str | None = None,
         task_labels: str = "activity",
+        attribution_window: int = 40,
+        attribution_min_hits: int = 3,
+        attribution_min_share: int = 70,
         args_mode: str = "allowlist",
         value_flags: frozenset[str] | None = None,
     ) -> None:
@@ -223,6 +226,11 @@ class ClaudeSource:
             Path(projects_dir).expanduser() if projects_dir is not None else self.dir.parent / "projects"
         )
         self.task_labels = task_labels if task_labels in MODES else "off"
+        # Attribution from recent activity: window in tool calls (0 turns it off), and the
+        # fewest repo-path hits and the smallest percent share a repo needs to be named.
+        self.attr_window = attribution_window
+        self.attr_min_hits = attribution_min_hits
+        self.attr_min_share = attribution_min_share
         self.show_args = set(show_args or ())
         self.procs: ProcReader = proc_reader or ProcFsReader()
         self.ps = psutil_mod
@@ -427,6 +435,17 @@ class ClaudeSource:
             return ""
         return task_label(sid, self.projects, self.task_labels, now)
 
+    def _from_activity(self, sid: str, now: float, kw: dict[str, Any]) -> str | None:
+        """Repo the session's recent tool calls dominate, or None (the folder group stays)."""
+        if self.attr_window < 1:
+            return None
+        paths = recent_paths(sid, self.projects, self.attr_window, now)
+        if not paths:
+            return None
+        return attribute_from_paths(
+            paths, min_hits=self.attr_min_hits, min_share=self.attr_min_share, **kw
+        )
+
     def _add(
         self, result: SourceResult, e: dict, live: set[int], now: float, table, tree
     ) -> None:
@@ -449,7 +468,10 @@ class ClaudeSource:
         else:
             held = self._last_repo.get(sid)
             if rule == "cwd-name":  # no repo attributed right now: only a folder name
-                if held is not None:
+                active = self._from_activity(sid, now, kw)
+                if active is not None:
+                    project, source = active, "activity"
+                elif held is not None:
                     project, source = held[0], "last"
                 else:
                     source = "folder"
