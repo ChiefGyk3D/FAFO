@@ -133,6 +133,25 @@ class JobSummary:
 
 
 @dataclass
+class InflightCall:
+    """One call started today with no end row. job is cleaned and capped; never prompt text."""
+
+    job: str
+    age: float  # seconds since the start row
+
+
+@dataclass
+class LedgerSummary:
+    """Counts from a JSONL call ledger. newest_age is None when no valid row was read."""
+
+    entries_today: int = 0  # valid rows whose timestamp is on today's local date
+    newest_age: float | None = None  # seconds since the newest valid row
+    in_flight: int = 0  # calls started today with no end row (total, before the row cap)
+    inflight: list[InflightCall] = field(default_factory=list)  # bounded
+    invalid: int = 0  # lines refused as unsafe or malformed
+
+
+@dataclass
 class SourceHealth:
     name: str
     status: Status
@@ -152,6 +171,7 @@ class Snapshot:
     quota: dict = field(default_factory=dict)
     health: list[SourceHealth] = field(default_factory=list)
     jobs: JobSummary | None = None  # Codex plugin jobs; left out of the file when None
+    ledger: LedgerSummary | None = None  # JSONL call ledger; left out of the file when None
 
     @property
     def llm(self) -> LlmServer | None:

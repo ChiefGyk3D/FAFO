@@ -9,6 +9,11 @@ release may change behavior, and the notes say so.
 
 ### Added
 
+- `ledger` source (`[sources.ledger]`, off by default, `ledger_path` required): reads a JSONL call
+  ledger and reports the entries dated today, the age of the newest entry, and calls in flight.
+  The file is opened without following links and must be a regular file you own, not group or
+  world writable. Only `type`, `call_id`, `ts` and `job` are read from each row. The snapshot gains
+  an optional `ledger` key, present only when the source ran.
 - `fafo table` prints a `TOTAL` line under the header (Claude processes and CPU, Codex active and
   idle, Ollama loaded models and in-flight calls, Gemini processes), and labels the host figures
   `[machine]` and the quota section `[account]`. Segments that do not fit the width are dropped whole.

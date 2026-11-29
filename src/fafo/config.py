@@ -14,7 +14,8 @@ from . import activity
 from .redact import ARGS_MODES, _secret_name
 from .repospec import valid_repo
 
-SOURCE_NAMES = ("host", "claude", "codex", "gemini", "copilot", "ollama", "runners", "codex_quota", "codex_jobs")
+SOURCE_NAMES = ("host", "claude", "codex", "gemini", "copilot", "ollama", "runners", "codex_quota",
+                "codex_jobs", "ledger")
 # Sources that need no options are on by default; the rest need a table in the file.
 DEFAULT_ENABLED = ("host", "claude", "codex", "gemini")
 DEFAULT_INTERVAL_S = 2.0
@@ -49,6 +50,7 @@ OPTION_KEYS: dict[str, frozenset[str]] = {
     "runners": frozenset({"repos", "token_env", "token_file", "hosts"}),
     "copilot": frozenset({"repos", "session_paths", "token_env", "token_file"}),
     "codex_jobs": frozenset({"jobs_dir", "window_minutes", "show_titles"}),
+    "ledger": frozenset({"ledger_path"}),
 }
 HOST_KEYS = frozenset({"name", "ssh", "key_path", "repos", "keepawake"})
 MAX_PATH_LEN = 4096
@@ -287,7 +289,7 @@ def _parse_options(source: str, body: dict) -> dict[str, Any]:
             if type(v) is not bool:
                 raise _bad(n, "must be true or false")
             out[k] = v
-        elif k in ("sessions_dir", "admission_log", "jobs_dir", "codex_home"):
+        elif k in ("sessions_dir", "admission_log", "jobs_dir", "ledger_path", "codex_home"):
             out[k] = _opt_path(v, n)
         elif k == "stale_after_s":
             out[k] = _positive_number(v, n)

@@ -200,6 +200,18 @@ enabled = true
 # show_titles = false
 #@ END example
 
+#@ BEGIN example
+## A JSONL call ledger: entries today, the age of the newest entry, and calls in flight. Off until
+## this table exists. ledger_path is required and has no default. It must be a regular file you
+## own, not group or world writable, and it is never created. A symlink is refused. A missing file
+## reads as nothing recorded. Only the keys type, call_id, ts and job are read from each row.
+## Counts and ages are shown; job labels are cut to 40 characters and credential-masked.
+# [sources.ledger]
+# enabled = true
+# interval_s = 5
+# ledger_path = "~/calls/ledger.jsonl"
+#@ END example
+
 # Hostnames and IPs are replaced by these aliases before anything is written.
 [aliases]
 "ai-server.example.invalid" = "ai-server"
