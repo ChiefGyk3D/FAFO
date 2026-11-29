@@ -72,8 +72,10 @@ def test_no_denylisted_text(path):
     assert scan(path.read_bytes()) == [], f"{path.name} matches the denylist"
 
 
-def test_scan_bites_on_planted_text():
-    home = Path.home().name
+def test_scan_bites_on_planted_text(monkeypatch):
+    # Independent of the machine's real home name (a CI account is the generic `runner`).
+    home = "zebulonq"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: Path("/home/zebulonq")))
     planted = [
         b"/home/someone/project",
         b"host 192.168.1.20",
