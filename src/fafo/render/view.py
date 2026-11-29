@@ -491,10 +491,47 @@ def quota_level(used_pct: object) -> str | None:
     return LEVEL_OK
 
 
+_FLAT_META = frozenset({"as_of", "stale"})
+
+
 def _row_stale(val: object) -> bool:
     if not isinstance(val, dict):
         return False
+    if _flat_stale(val):
+        return True
     return any(isinstance(w, dict) and w.get("stale") is True for w in val.values())
+
+
+def _flat_stale(val: dict) -> bool:
+    s = val.get("stale")
+    return s is True or _num(s) == 1.0
+
+
+def _quota_windows(val: object, now: float) -> list[QuotaWindowView]:
+    """Windows of one quota row, both shapes: nested {used_pct, ...} objects (the Claude
+    source) and the flat {"5h": pct, "5h_resets_in_s": s, "as_of": e, "stale": 0|1} dict (the
+    Codex source). Bookkeeping keys of the flat shape are not windows."""
+    if not isinstance(val, dict):
+        return []
+    out: list[QuotaWindowView] = []
+    flat_stale = _flat_stale(val)
+    for k in sorted(val, key=str)[:8]:
+        w = val[k]
+        if isinstance(w, dict) and "used_pct" in w:
+            out.append(
+                QuotaWindowView(
+                    _s(k, 16), _window_text(w, now),
+                    quota_level(w.get("used_pct")) or "", w.get("stale") is True,
+                )
+            )
+        elif (
+            _num(w) is not None
+            and not isinstance(w, bool)
+            and str(k) not in _FLAT_META
+            and not str(k).endswith("_resets_in_s")
+        ):
+            out.append(QuotaWindowView(_s(k, 16), f"{float(w):.0f}%", quota_level(w) or "", flat_stale))
+    return out
 
 
 def _quota_lines(quota: dict, now: float = 0.0) -> list[QuotaLine]:
@@ -514,17 +551,7 @@ def _quota_lines(quota: dict, now: float = 0.0) -> list[QuotaLine]:
             text = "  ".join(parts)
         else:
             text = fmt(val)
-        windows: list[QuotaWindowView] = []
-        if isinstance(val, dict):
-            for k in sorted(val, key=str)[:8]:
-                w = val[k]
-                if isinstance(w, dict) and "used_pct" in w:
-                    windows.append(
-                        QuotaWindowView(
-                            _s(k, 16), _window_text(w, now),
-                            quota_level(w.get("used_pct")) or "", w.get("stale") is True,
-                        )
-                    )
+        windows = _quota_windows(val, now)
         known = [w.level for w in windows if w.level]
         level = max(known, key=_LEVEL_RANK.__getitem__) if known else ""
         out.append(QuotaLine(_s(key, 32), text, _row_stale(val), level, windows))

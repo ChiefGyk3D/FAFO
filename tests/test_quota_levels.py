@@ -33,7 +33,7 @@ def test_constants_live_in_the_helper_module():
 
 
 def test_view_windows_carry_levels_and_row_takes_the_worst():
-    q = {"claude": {"5h": W(41.0), "wk": W(90.0)}, "codex": {"5h": W(None)}, "plain": {"x": 70}}
+    q = {"claude": {"5h": W(41.0), "wk": W(90.0)}, "codex": {"5h": W(None)}, "plain": "ok"}
     v = build_views(snap(quota=q), NOW)
     rows = {r.name: r for r in v.quota}
     assert [(w.name, w.level) for w in rows["claude"].windows] == [("5h", "ok"), ("wk", "crit")]
@@ -67,7 +67,31 @@ def test_tui_colors_by_level_and_stale_stays_dim():
         "c": {"5h": W(95.0)},
         "d": {"5h": W(95.0, stale=True)},
         "e": {"5h": W(None)},
+        "f": "ok",
     }
     v = build_views(snap(quota=q), NOW)
-    assert [_color(v, n) for n in "abcde"] == ["fg", "waiting", "down", "stale", "fg"]
+    assert [_color(v, n) for n in "abcdef"] == ["fg", "waiting", "down", "stale", "stale", "stale"]
     assert all(c in PALETTE for c in ("fg", "waiting", "down", "stale"))
+
+
+CODEX = {"5h": 41.0, "5h_resets_in_s": 600.0, "wk": 91.0, "wk_resets_in_s": 9000.0, "as_of": NOW, "stale": 0}
+
+
+def test_flat_codex_shape_gets_levels_and_bookkeeping_is_not_a_window():
+    v = build_views(snap(quota={"codex": CODEX}), NOW)
+    row = v.quota[0]
+    assert [(w.name, w.level) for w in row.windows] == [("5h", "ok"), ("wk", "crit")]
+    assert row.level == "crit" and not row.stale
+    doc = views_to_dict(v, generated=NOW)
+    assert [w["level"] for w in doc["quota"][0]["windows"]] == ["ok", "crit"]
+
+
+def test_flat_stale_row_is_stale_and_dimmed():
+    v = build_views(snap(quota={"codex": {**CODEX, "stale": 1}}), NOW)
+    assert v.quota[0].stale and v.quota[0].level == "crit"
+    assert _color(v, "codex") == "stale"
+
+
+def test_flat_row_without_percent_has_no_level():
+    v = build_views(snap(quota={"codex": {"as_of": NOW, "stale": 0, "5h_resets_in_s": 5.0}}), NOW)
+    assert v.quota[0].level == "" and v.quota[0].windows == []
