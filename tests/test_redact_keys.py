@@ -108,3 +108,30 @@ def test_ordinary_words_do_not_start_a_dash_led_value(text):
 def test_session_id_compounds_mask_their_values(word, form):
     out = masked_text(form.format(w=word) + CANARY, 80)
     assert "<redacted>" in out and not _leaks(out), out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "turnkey -layout",
+        "turnkeys -layout",
+        "smokey -x",
+        "pokey -x",
+        "pallbearer -x",
+        "cupbearer -x",
+        "obsession -x",
+        "possession -x",
+        "paraphrase -x",
+        "catchphrase -x",
+        "betoken -x",
+        "Turnkey -layout",
+    ],
+)
+def test_common_words_that_end_in_a_key_word_leave_a_dash_led_word_readable(text):
+    assert masked_text(text, 80) == text
+
+
+@pytest.mark.parametrize("text", ["passkey -" + CANARY, "keyphrase -" + CANARY, "xkey -" + CANARY])
+def test_credential_compounds_stay_masked_next_to_the_exemptions(text):
+    out = masked_text(text, 80)
+    assert "<redacted>" in out and not _leaks(out), out

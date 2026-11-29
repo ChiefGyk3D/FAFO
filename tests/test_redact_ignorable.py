@@ -28,8 +28,19 @@ def _leaks(out: str) -> bool:
     return bool(set(out.replace("<redacted>", "")) & set(SHORT))
 
 
-def test_the_table_is_not_empty():
+def test_every_range_outside_the_category_rules_is_in_the_production_table():
+    import unicodedata
+
+    from fafo.redact import _DEFAULT_IGNORABLE
+
     assert len(RANGES) == 17 and len(CANARIES) >= 17
+    outside = [
+        cp for lo, hi in RANGES for cp in range(lo, min(hi, lo + 4000) + 1)
+        if unicodedata.category(chr(cp)) not in ("Cc", "Cf", "Cs", "Mn", "Me")
+    ]
+    assert 0xFFF0 in outside and 0xE0000 in outside and 0x3164 in outside
+    missing = [cp for cp in outside if not any(a <= cp <= b for a, b in _DEFAULT_IGNORABLE)]
+    assert missing == [], [hex(c) for c in missing[:5]]
 
 
 @pytest.mark.parametrize("cp", CANARIES, ids=lambda cp: f"U+{cp:04X}")

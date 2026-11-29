@@ -377,8 +377,9 @@ def sanitize_text(s: str, max_len: int = 200) -> str:
     are scanned, so the work and the copy do not grow with an untrusted input. Text past that
     bound is ignored. An escape sequence that the bound cuts is removed whole: an unterminated
     sequence runs to the end of the scanned text, so no half of one stays in the output. The
-    factor leaves room for text that is mostly escape sequences and control characters to still
-    fill `max_len`; callers that need more output pass a larger `max_len`.
+    output can be shorter than `max_len`, and empty, when the scanned prefix is mostly control
+    characters and escape sequences: visible text that starts past the bound is not read.
+    Callers that need more output pass a larger `max_len`.
     """
     if max_len <= 0:
         return ""
@@ -412,18 +413,27 @@ _TAIL_PEEK = 256
 def _cap_cuts_word(text: str, bound: int) -> bool:
     """True when cutting `text` at `bound` characters cuts a word: the kept part ends in a
     non-delimiter (after escape sequences are removed) and the word goes on past the cut. A cut
-    after whitespace cuts nothing. When the text past the cut is only an escape sequence that
-    the peek cannot see through, the answer is yes (fail closed)."""
+    after whitespace cuts nothing.
+
+    The kept part and a short peek past the cut are read as one window, so an escape sequence
+    that the cut bisects is removed whole. Controls and invisible characters after the cut belong
+    to the word, as in the tokenizer; the decision comes from the next visible character. When
+    the peek ends before one (only controls or an open escape sequence), the answer is yes (fail
+    closed)."""
     if len(text) <= bound:
         return False
     kept = _escape_free(text[:bound])
     if not kept or _is_delimiter(kept[-1]):
         return False
-    tail = text[bound : bound + _TAIL_PEEK]
-    after = _escape_free(tail)
-    if not after:
+    window = _escape_free(text[: bound + _TAIL_PEEK])
+    if not window.startswith(kept):
         return True
-    return not _is_delimiter(after[0])
+    for ch in window[len(kept) :]:
+        if _is_delimiter(ch):
+            return False
+        if not _is_control(ch):
+            return True
+    return True
 
 
 def _is_delimiter(ch: str) -> bool:
@@ -548,11 +558,20 @@ _LONG_KEYS = _SUBSTR_KEYS + (
     "credential", "sessionid",
 )
 _KEY_WORDS = frozenset(_LONG_KEYS + tuple(sorted(_SECRET_WORDS)))
-# Ordinary words that end in a short key word. Every other word that ends in one is a compound
-# ("apikey", "dbpass", "oauth") and counts as a key.
+# Ordinary English words that end in a key word. Every other word that ends in one is a compound
+# ("apikey", "dbpass", "oauth") and counts as a key. Policy: over-masking is the safe side, so a
+# word is exempt only when it is listed here, and a credential-looking compound is never added.
+# The list is finite and needs maintenance: add a word when an ordinary one is masked.
+# Exempt words are matched whole (with a plural); a digit suffix on one ("bypass2") is a
+# deliberate best-effort limit, since it cannot be told from a field name without a schema.
 _ORDINARY = frozenset(
     ["monkey", "donkey", "hockey", "turkey", "jockey", "whiskey", "lackey", "mickey", "hickey",
-     "compass", "bypass", "trespass", "surpass", "overpass", "underpass", "encompass", "impass"]
+     "turnkey", "smokey", "hokey", "pokey", "rickey",
+     "compass", "bypass", "trespass", "surpass", "overpass", "underpass", "encompass", "impass",
+     "pallbearer", "cupbearer", "torchbearer", "flagbearer", "standardbearer",
+     "obsession", "possession", "dispossession", "repossession", "intersession",
+     "paraphrase", "rephrase", "catchphrase", "metaphrase", "periphrase",
+     "betoken"]
 )
 _CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 

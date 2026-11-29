@@ -145,3 +145,37 @@ def test_a_cap_that_ends_in_controls_of_a_later_word_cuts_no_visible_word():
     assert mask_credentials("status " + chr(1) * (CAP - 7) + "tail") == "status"
     esc = chr(27) + "[0m"
     assert mask_credentials("status " + chr(1) * (CAP - 7 - len(esc)) + esc + "tail") == "status"
+
+
+@pytest.mark.parametrize("sep", [chr(1), chr(0x200B), chr(0xFFF0), chr(0xAD), chr(1) * 3])
+def test_a_cap_after_a_complete_word_then_a_control_then_a_space_cuts_no_word(sep):
+    assert mask_credentials(" " * (CAP - 2) + "ab" + sep + " tail") == "ab"
+
+
+@pytest.mark.parametrize("sep", [chr(1), chr(0x200B), chr(0xFFF0), chr(1) * 3])
+def test_a_cap_after_a_word_then_a_control_then_more_word_masks_it(sep):
+    assert "<redacted>" in mask_credentials(" " * (CAP - 2) + "ab" + sep + "tail")
+
+
+def test_a_cap_followed_by_more_controls_than_the_peek_sees_masks_the_word():
+    assert "<redacted>" in mask_credentials(" " * (CAP - 2) + "ab" + chr(1) * 400 + " tail")
+
+
+def test_a_cap_inside_an_osc_sequence_whose_rest_starts_with_a_space_masks_the_word():
+    esc = chr(27)
+    head = " " * (CAP - 4) + "ab" + esc + "]"
+    assert len(head) == CAP
+    assert "<redacted>" in mask_credentials(head + " x" + chr(7) + "cd")
+
+
+def test_a_cap_inside_a_csi_sequence_whose_rest_starts_with_a_space_masks_the_word():
+    esc = chr(27)
+    head = " " * (CAP - 4) + "ab" + esc + "["
+    assert len(head) == CAP
+    assert "<redacted>" in mask_credentials(head + " mcd")
+
+
+def test_a_cap_inside_an_escape_sequence_that_leaves_a_space_after_it_masks_nothing():
+    esc = chr(27)
+    head = " " * (CAP - 4) + "ab" + esc + "["
+    assert mask_credentials(head + "31m tail") == "ab"
