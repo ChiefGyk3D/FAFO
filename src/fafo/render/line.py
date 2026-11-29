@@ -85,7 +85,8 @@ def _segments(snap: Snapshot, now: float, width: int) -> list[tuple[str, str]]:
             continue
         text = f"{key} {counts}" if busy > 0 else key
         out.append((sanitize_text(text + ("!" if lvl == "down" else ""), MAX_SEGMENT), lvl))
-    hint = down_hint(snap.health, now, cap=max(0, width))  # the one helper the table and TUI use
+    hint = down_hint(  # the one helper the table and TUI use
+        snap.health, now, cap=max(0, width), llms=snap.llms, runners=snap.runners)
     if hint:
         out.append((hint, "down"))
     return out

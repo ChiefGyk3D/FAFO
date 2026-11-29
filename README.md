@@ -177,7 +177,8 @@ total), `cp 1` (Copilot cloud runs running). A source that is down (its health s
 `down`, an Ollama server is unreachable, or a runner is down) gets a trailing `!` (`ol!`), even
 when idle. A stale source (for example a collector timeout) gets no `!`: with `--color` it is
 dimmed while busy, and it is omitted while idle. When a source's health status is `down`, one more
-segment names it and its last good age (`down: ollama, last ok 3m`). The table, the TUI status line
+segment names it and its last good age (`down: ollama, last ok 3m`); an unreachable Ollama server
+or a down runner counts too, even while its source health is only stale. The table, the TUI status line
 and the Claude pane show the same text, built by one shared helper from the snapshot's status and
 age fields; the pane gets it as an additive `hint` key in `views.json`. Nothing is printed for it
 while every source is ok. When everything is idle and ok the line is empty (just a newline).

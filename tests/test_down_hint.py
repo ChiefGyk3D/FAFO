@@ -6,7 +6,7 @@ import asyncio
 import json
 import time
 
-from fafo.model import SNAPSHOT_VERSION, Snapshot, SourceHealth
+from fafo.model import SNAPSHOT_VERSION, LlmServer, Runner, Snapshot, SourceHealth
 from fafo.render.export import views_to_dict
 from fafo.render.line import render_line
 from fafo.render.table import format_table
@@ -107,3 +107,55 @@ def test_minimal_export_fallback_keeps_the_hint(monkeypatch):
     raw = export.encode_bounded(views_to_dict(build_views(s, NOW), snapshot=s, generated=NOW))
     doc = json.loads(raw)
     assert doc["sessions"] == [] and doc["hint"] == "down: ollama, last ok 3m"
+
+
+def srv(name, reachable, last_ok=0.0):
+    return LlmServer(models=[], queue=0, inflight=[], gpu={}, name=name, last_ok=last_ok,
+                     reachable=reachable)
+
+
+def test_unreachable_server_with_stale_health_gets_a_hint_on_every_surface():
+    # sources/ollama.py reports a partial outage as health "stale" plus reachable=False rows
+    s = Snapshot(version=SNAPSHOT_VERSION, taken=NOW - 2, host={},
+                 health=hl(ollama=("stale", 5)),
+                 llms=[srv("ollama", True, NOW - 1), srv("gpu2", False, NOW - 180)])
+    v = build_views(s, NOW)
+    assert v.hint == "down: gpu2, last ok 3m"
+    assert views_to_dict(v, generated=NOW)["hint"] == v.hint
+    assert v.hint in format_table(v, 80)
+    assert v.hint in line(s)
+
+
+def test_unreachable_default_server_and_down_health_are_one_entry():
+    s = Snapshot(version=SNAPSHOT_VERSION, taken=NOW - 2, host={},
+                 health=hl(ollama=("down", 60)), llms=[srv("ollama", False, NOW - 60)])
+    assert build_views(s, NOW).hint == "down: ollama, last ok 1m"
+
+
+def test_all_reachable_servers_and_ok_runners_give_no_hint():
+    s = Snapshot(version=SNAPSHOT_VERSION, taken=NOW - 2, host={},
+                 health=hl(ollama=("ok", 1)), llms=[srv("ollama", True, NOW - 1)])
+    assert build_views(s, NOW).hint == ""
+
+
+def test_down_runner_gets_a_hint_with_the_runners_health_age():
+    r = Runner(name="r1", state="down", repo="", workflow="", job="", step="", step_n=0,
+               step_total=0, elapsed=0.0, load=0.0, mem=0.0, disk=0.0)
+    s = Snapshot(version=SNAPSHOT_VERSION, taken=NOW - 2, host={},
+                 health=hl(runners=("stale", 90)), runners=[r])
+    assert build_views(s, NOW).hint == "down: runners, last ok 1m"
+
+
+def test_tiny_cap_never_exceeded():
+    h = hl(ollama=("down", 180))
+    for cap in range(8):
+        assert len(down_hint(h, NOW, cap=cap)) <= cap
+    assert down_hint(h, NOW, cap=3) == "..."
+
+
+def test_table_hint_never_exceeds_width_with_a_long_name():
+    h = [SourceHealth("n" * 64, "down", NOW - 5, "")]
+    for width in (20, 30, 40):
+        out = format_table(build_views(snap(h), NOW), width)
+        assert "down:" in out
+        assert all(len(x) <= width for x in out.splitlines())

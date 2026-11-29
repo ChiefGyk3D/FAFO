@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import math
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -20,6 +21,7 @@ from ..model import (
     MAX_LLM_SERVERS,
     LlmServer,
     Proc,
+    Runner,
     Session,
     Snapshot,
     SourceHealth,
@@ -82,26 +84,41 @@ def age_text(seconds: float | None) -> str:
     return f"{s // 86400}d"
 
 
-def down_hint(health: list[SourceHealth], now: float, cap: int = MAX_HINT) -> str:
-    """One scrubbed line naming the sources whose status is down, "" when none is.
+def down_hint(
+    health: list[SourceHealth],
+    now: float,
+    cap: int = MAX_HINT,
+    llms: Sequence[LlmServer] = (),
+    runners: Sequence[Runner] = (),
+) -> str:
+    """One scrubbed line naming the sources that are down or unreachable, "" when none is.
 
-    The one helper behind the table, the TUI, the pane and `fafo line`. It reads only the
-    status and last_ok fields already in the snapshot: "down: ollama, last ok 3m". Several
-    sources are joined with "; " and the list ends in "+N more" past MAX_HINT_SOURCES. The
-    result is at most `cap` characters.
+    The one helper behind the table, the TUI, the pane and `fafo line`. It reads only fields
+    already in the snapshot: a health status of "down", an Ollama server with reachable False
+    (a partial outage leaves its health "stale"), a runner in state "down". The text reads
+    "down: ollama, last ok 3m". Several sources are joined with "; " and the list ends in
+    "+N more" past MAX_HINT_SOURCES. The result is at most `cap` characters.
     """
-    down = [h for h in health if h.status == "down"]
-    if not down:
+    ok_at = {h.name: h.last_ok for h in health}
+    found: dict[str, float] = {h.name: h.last_ok for h in health if h.status == "down"}
+    for srv in llms:
+        if not srv.reachable:
+            found.setdefault(srv.name, srv.last_ok if srv.last_ok > 0 else ok_at.get(srv.name, 0.0))
+    if any(r.state == "down" for r in runners):
+        found.setdefault("runners", ok_at.get("runners", 0.0))
+    if not found or cap <= 0:
         return ""
+    items = list(found.items())
     parts = [
-        f"{_s(h.name, _CAP_SHORT)}, last ok "
-        f"{age_text(now - h.last_ok) if h.last_ok > 0 else UNKNOWN}"
-        for h in down[:MAX_HINT_SOURCES]
+        f"{_s(name, _CAP_SHORT)}, last ok {age_text(now - ok) if ok > 0 else UNKNOWN}"
+        for name, ok in items[:MAX_HINT_SOURCES]
     ]
     text = "down: " + "; ".join(parts)
-    if len(down) > MAX_HINT_SOURCES:
-        text += f"; +{len(down) - MAX_HINT_SOURCES} more"
-    return text if len(text) <= cap else text[: max(0, cap - 3)] + "..."
+    if len(items) > MAX_HINT_SOURCES:
+        text += f"; +{len(items) - MAX_HINT_SOURCES} more"
+    if len(text) <= cap:
+        return text
+    return "..."[:cap] if cap <= 3 else text[: cap - 3] + "..."
 
 
 def elapsed_text(seconds: float | None) -> str:
@@ -695,7 +712,7 @@ def build_views(
         status=status,
         age_s=age,
         message=message,
-        hint=down_hint(snap.health, now),
+        hint=down_hint(snap.health, now, llms=snap.llms, runners=snap.runners),
         health=health,
         host=host,
         sessions=shown,
