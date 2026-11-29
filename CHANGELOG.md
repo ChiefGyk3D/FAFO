@@ -9,6 +9,9 @@ release may change behavior, and the notes say so.
 
 ### Added
 
+- Claude pane (#178): the first row is a bold `THIS CHAT: <project>`, and the project header that holds this chat
+  carries a `★`, so several open tabs can be told apart. The head order is now identity, recap, context, then the
+  AI quota rows, then the rest (the quota rows moved up from the bottom; none dropped or repeated).
 - `scripts/make_screenshots.py` renders the README screenshots (`docs/images/`) from one invented snapshot
   (`examples/synthetic/snapshot.json`); a test scans the images and the fixture for real names and secrets.
   The README gains a "What it looks like" section and a clean-machine quickstart.
@@ -32,6 +35,8 @@ release may change behavior, and the notes say so.
 
 ### Changed
 
+- Claude pane (#178): an unattached group the collector calls `other`, or leaves unnamed, is headed `UNATTACHED`
+  instead of `other` or `OTHER`, and a session row no longer prints `other` as its agent.
 - Claude pane (#173, #174): the pane no longer cuts its own rows with a `+N more` Button (rows past it were
   unreachable); it draws every row and lets the engine scroll the tree. The `a` hotkey and the show-all Button
   are gone, and a dim hint row names the keys (Tab: next project, Enter: open or fold, arrows, PgUp/PgDn: scroll). Only the current project starts open,

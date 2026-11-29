@@ -19,6 +19,9 @@ export type Line = {
 
 export const ALL_HOTKEY = 'a'
 
+// Leads the project header that holds this chat, so it is easy to find among many projects.
+export const OWN_MARK = '★'
+
 // The pane scrolls with the engine's keys; the project headers are Buttons on the focus ring.
 export const KEY_HINT = 'Tab: next project | Enter: open or fold | arrows, PgUp/PgDn: scroll'
 
@@ -189,7 +192,7 @@ function sessCell(s: Sess, mark: string): Record<string, string> {
     elapsed: s.elapsed,
     cpu: s.cpu,
     rss: s.rss,
-    agent: s.agent,
+    agent: s.agent === 'other' ? '' : s.agent,
     branch: s.branch,
   }
 }
@@ -216,7 +219,7 @@ export function kindLabel(c: Child): string {
 
 function procCell(c: Child): Record<string, string> {
   return {
-    cmd: tidyCmd(c.cmd) || c.agent,
+    cmd: tidyCmd(c.cmd) || (c.agent === 'other' ? kindLabel(c) : c.agent),
     pid: c.pid === null ? '' : String(c.pid),
     cpu: c.cpu,
     rss: c.rss,
@@ -261,6 +264,21 @@ function issueLine(c: Child, w: number): Line {
   return { text: fit(text, w), color: 'error', dim: c.stale }
 }
 
+// The project list entry holding the own chat, or null. findOwn also reads the session index, so
+// a chat past the display cap still finds its project: by its pid in a project's list, else by
+// the project name the index row carries.
+function ownProject(views: Views, ownId: string | null): Project | null {
+  const projects = views.projects
+  if (projects === null) return null
+  const own = findOwn(views, ownId)
+  if (!own) return null
+  return (
+    (own.pid !== null ? projects.find(p => p.pids.includes(own.pid as number)) : undefined) ??
+    (own.project !== '' ? projects.find(p => p.name === own.project) : undefined) ??
+    null
+  )
+}
+
 // The key of the project that starts open: the one holding the own session (found by the session
 // id, then its pid in a project's list). Without a match (the id is not in `sessions`, or the file
 // has no project lists) the project with the most busy sessions, the first one on a tie.
@@ -268,15 +286,8 @@ export function defaultProject(views: Views, ownId: string | null): string | nul
   const projects = views.projects
   if (projects === null || projects.length === 0) return null
   const keyOf = (p: Project) => p.key || p.name
-  // findOwn also reads the session index, so a chat past the display cap still finds its project:
-  // by its pid in a project's list, else by the project name the index row carries.
-  const own = findOwn(views, ownId)
-  if (own) {
-    const home =
-      (own.pid !== null ? projects.find(p => p.pids.includes(own.pid as number)) : undefined) ??
-      (own.project !== '' ? projects.find(p => p.name === own.project) : undefined)
-    if (home) return keyOf(home)
-  }
+  const home = ownProject(views, ownId)
+  if (home) return keyOf(home)
   let best = projects[0]
   for (const p of projects) if (best && p.busy > best.busy) best = p
   return best ? keyOf(best) : null
@@ -300,11 +311,12 @@ function projectBody(views: Views, projects: Project[], ownId: string | null, w:
   const pc = pickColumns(procCols, listed.flatMap(s => s.children).map(procCell), Math.max(1, w - 4))
 
   const entries: Entry[] = []
+  const mine = ownProject(views, ownId)
   for (const [pi, p] of projects.entries()) {
     const members = p.pids.map(pid => byPid.get(pid)).filter((s): s is Sess => !!s)
     const open = isOpen(p.key || p.name)
     const glyph = open ? '▾' : '▸'
-    const head = `${glyph} ${p.name}  ${p.summary}${p.issue ? '  !' : ''}`
+    const head = `${glyph} ${p === mine ? OWN_MARK + ' ' : ''}${p.name}  ${p.summary}${p.issue ? '  !' : ''}`
     entries.push({
       lines: [{
         text: fit(head, w),
@@ -388,6 +400,13 @@ function projectBody(views: Views, projects: Project[], ownId: string | null, w:
   return out
 }
 
+// The heading of an unattached group. The collector names the leftovers `other` (or leaves the
+// name empty); those are processes no chat owns, so the heading says that instead.
+export function groupHeading(g: Group): string {
+  const name = g.name.trim()
+  return name === '' || name.toLowerCase() === 'other' ? 'UNATTACHED' : name
+}
+
 // Unattached groups: their sessions and loose processes, with the issue marker on a process
 // that is over a limit.
 function groupLines(groups: Group[], w: number): Line[] {
@@ -395,7 +414,7 @@ function groupLines(groups: Group[], w: number): Line[] {
   const pc = pickColumns(procCols, groups.flatMap(g => g.procs).map(procCell), Math.max(1, w - 4))
   const out: Line[] = []
   for (const g of groups) {
-    out.push({ text: fit(g.name || 'OTHER', w), bold: true })
+    out.push({ text: fit(groupHeading(g), w), bold: true })
     for (const s of g.sessions) {
       out.push({ text: fit('  ' + render(sc, sessCell(s, '')), w), color: STATE_COLOR[s.state], dim: s.stale })
     }
@@ -459,7 +478,7 @@ function bodyLines(views: Views, ownId: string | null, w: number,
     out.push({ text: fit(`  +${views.sessionsHidden} more sessions`, w), dim: true })
   }
   for (const g of groups) {
-    out.push({ text: fit(g.name || 'OTHER', w), bold: true })
+    out.push({ text: fit(groupHeading(g), w), bold: true })
     for (const s of g.sessions) session(s)
     for (const c of g.procs) {
       out.push({ text: fit('  ' + render(pc, procCell(c)), w), dim: c.stale })
@@ -494,10 +513,15 @@ function extraLines(views: Views, w: number): Line[] {
       out.push({ text: fit('  ' + t, w), dim: r.stale })
     }
   }
-  for (const q of views.quotaRows) {
-    out.push({ text: fit('QUOTA ' + q.text, w), ...quotaStyle(q) })
-  }
   return out
+}
+
+// The AI quota rows. They sit in the head, right under the context row.
+function quotaLines(views: Views, w: number, stale: boolean): Line[] {
+  return views.quotaRows.map(q => {
+    const style = quotaStyle(q)
+    return { text: fit('QUOTA ' + q.text, w), ...style, ...(stale ? { dim: true } : {}) }
+  })
 }
 
 function ageText(s: number): string {
@@ -508,10 +532,21 @@ export function buildLines(shown: Shown, w: number, budget: number): Line[] {
   const { views, ownId } = shown
   const rowsMax = shown.showAll === true ? Number.MAX_SAFE_INTEGER : budget
   const head: Line[] = []
+  const found = views ? findOwn(views, ownId) : null
+  // Which chat this pane belongs to comes first, so a person with many tabs sees it at once.
+  if (found && views) {
+    const home = ownProject(views, ownId)
+    head.push({ text: fit(`THIS CHAT: ${found.project || home?.name || '?'}`, w), bold: true, color: headerColor(found.agent) })
+  }
   if (shown.recap) head.push({ text: fit(`recap: ${shown.recap}`, w), dim: true })
   if (shown.context) head.push({ text: fit(shown.context.text, w), color: shown.context.color })
+  const sinceGood =
+    shown.goodAtMs === null ? 0 : Math.max(0, (shown.nowMs - shown.goodAtMs) / 1000)
+  const genAge = views && views.generated !== null ? shown.nowMs / 1000 - views.generated : null
+  const collectorDown =
+    views !== null && (views.status === 'no-collector' || (genAge !== null && genAge > STALE_AFTER_S))
+  if (views) head.push(...quotaLines(views, w, collectorDown))
 
-  const found = views ? findOwn(views, ownId) : null
   if (found) {
     const pid = found.pid === null ? '?' : String(found.pid)
     const text = `you are here: ${found.name || '?'} | ${found.project || '?'} | ${found.task || '?'} | pid ${pid} | ${found.state || '?'}`
@@ -528,11 +563,6 @@ export function buildLines(shown: Shown, w: number, budget: number): Line[] {
     return head.slice(0, rowsMax)
   }
 
-  const sinceGood =
-    shown.goodAtMs === null ? 0 : Math.max(0, (shown.nowMs - shown.goodAtMs) / 1000)
-  const genAge = views.generated === null ? null : shown.nowMs / 1000 - views.generated
-  const collectorDown =
-    views.status === 'no-collector' || (genAge !== null && genAge > STALE_AFTER_S)
   // the down hint goes first, so a cut keeps it, and stays beside the collector warning
   if (views.hint !== '') head.push({ text: fit(views.hint, w), color: 'warning', dim: collectorDown })
   if (collectorDown) {

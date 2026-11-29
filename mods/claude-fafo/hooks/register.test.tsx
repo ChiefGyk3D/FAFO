@@ -145,9 +145,15 @@ async function boot($: Engine, on: On, opts: { ownId?: string; delayMs?: number;
   return { clock, ctl }
 }
 
-async function lines(ui: { findAll: (q: { type: string }) => Promise<{ text: string }[]> }) {
+async function rawLines(ui: { findAll: (q: { type: string }) => Promise<{ text: string }[]> }) {
   const found = await ui.findAll({ type: 'Text' })
   return found.map(f => f.text)
+}
+
+// The identity and quota rows lead the head (own tests below); the older tests skip them.
+const HEAD_ONLY = /^(THIS CHAT: |QUOTA )/
+async function lines(ui: { findAll: (q: { type: string }) => Promise<{ text: string }[]> }) {
+  return (await rawLines(ui)).filter(t => !HEAD_ONLY.test(t))
 }
 
 // The project headers are Buttons, drawn apart from the Text rows.
@@ -1126,8 +1132,103 @@ test('process rows show node, python, shell or helper, never the word other', as
   await ui.unmount()
 })
 
+// ---- identity, quota order, unattached headings (#178) -----------------------------------
+
+function ownProjects() {
+  const sessions = [pnode(1, { ...OWN_NODE, project: 'alpha', pid: 1001, label: 'mine' }), pnode(2, { project: 'beta', pid: 1002 })]
+  const projects = [
+    { name: 'beta', key: 'k-beta', summary: '1 session', total: 1, issue: false, busy: 0, pids: [1002], hidden: 0 },
+    { name: 'alpha', key: 'k-alpha', summary: '1 session', total: 1, issue: false, busy: 0, pids: [1001], hidden: 0 },
+  ]
+  return { sessions, projects }
+}
+
+test('the first row names this chat project, bold, and the quota rows follow the head order', async ($, on) => {
+  await load($, on, views({ ...ownProjects(), quota: [{ name: 'claude', text: 'wk 19%' }, { name: 'codex', text: 'wk 44%' }] }))
+  const ui = await draw($, 120)
+  const all = await rawLines(ui)
+  expect(all[0]).toBe('THIS CHAT: alpha')
+  expect((await ui.find({ type: 'Text', text: /^THIS CHAT: / }))?.props).toMatchObject({ bold: true })
+  // identity, quota rows, then the banner; each quota row once
+  expect(all.slice(1, 3)).toEqual(['QUOTA claude wk 19%', 'QUOTA codex wk 44%'])
+  expect(all[3]).toBe('you are here: mine | alpha | fix it | pid 1001 | waiting')
+  expect(all.filter(t => t.startsWith('QUOTA ')).length).toBe(2)
+  expect(all.some(t => t.includes('/home/'))).toBe(false)
+  await ui.unmount()
+})
+
+test('only the project header holding this chat carries the marker', async ($, on) => {
+  await load($, on, views({ ...ownProjects() }))
+  const ui = await draw($, 120)
+  const heads = await buttons(ui)
+  expect(heads.filter(t => t.includes('★')).length).toBe(1)
+  expect(heads.find(t => t.includes('★'))).toMatch(/^[▾▸] ★ alpha/)
+  expect(heads.find(t => /beta/.test(t))).not.toContain('★')
+  await ui.unmount()
+})
+
+test('no marker and no identity row when the own chat is nowhere', async ($, on) => {
+  await load($, on, views({ ...ownProjects(), session_index: [], sessions: [pnode(2, { project: 'beta', pid: 1002 })] }))
+  const ui = await draw($, 120)
+  expect((await buttons(ui)).some(t => t.includes('★'))).toBe(false)
+  expect((await rawLines(ui)).some(t => t.startsWith('THIS CHAT:'))).toBe(false)
+  await ui.unmount()
+})
+
+test('a collector that is down dims the quota rows and the row budget still holds', async ($, on) => {
+  await load($, on, views({ ...ownProjects(), generated: NOW_S - 600 }))
+  const ui = await draw($, 120)
+  expect((await ui.find({ type: 'Text', text: /^QUOTA claude/ }))?.props).toMatchObject({ dimColor: true })
+  await ui.unmount()
+})
+
+test('the quota rows sit in the head, so a small row budget keeps them and trims the body', () => {
+  const parsed = parseViews(JSON.stringify(views({ ...ownProjects() })))
+  if (!parsed.ok) throw new Error('fixture does not parse')
+  const shown = { views: parsed.views, ownId: OWN, nowMs: NOW_S * 1000, goodAtMs: NOW_S * 1000, note: null }
+  const out = buildLines(shown, 100, 7).map(l => l.text)
+  expect(out.length).toBeLessThanOrEqual(7)
+  expect(out[0]).toMatch(/^THIS CHAT: /)
+  expect(out.filter(t => t.startsWith('QUOTA ')).length).toBe(1)
+})
+
+test('an unattached group the collector calls other is headed UNATTACHED, never OTHER', async ($, on) => {
+  const kid = { pid: 4321, agent: 'other', cmd: 'mystery --flag', cpu: '1%', rss: '1M', stale: false, age: '' }
+  await load($, on, views({
+    ...ownProjects(),
+    unattached: [{ name: 'other', procs: [kid], sessions: [], hidden: 0 }, { name: '', procs: [kid], sessions: [], hidden: 0 }, { name: 'codex', procs: [kid], sessions: [], hidden: 0 }],
+  }))
+  const ui = await draw($, 120)
+  const all = await rawLines(ui)
+  expect(all.filter(t => t === 'UNATTACHED').length).toBe(2)
+  expect(all).toContain('codex')
+  expect(all.some(t => /^other$/i.test(t))).toBe(false)
+  await ui.unmount()
+})
+
+test('the flat list also heads leftovers UNATTACHED and shows no other agent word', async ($, on) => {
+  const kid = { pid: 4321, agent: 'other', cmd: 'mystery --flag', cpu: '1%', rss: '1M', stale: false, age: '' }
+  const sess = node(9, { agent: 'other' })
+  await load($, on, views({ unattached: [{ name: 'other', procs: [kid], sessions: [sess], hidden: 0 }] }))
+  const ui = await draw($, 120)
+  const all = await rawLines(ui)
+  expect(all).toContain('UNATTACHED')
+  expect(all.some(t => /\bother\b/i.test(t))).toBe(false)
+  await ui.unmount()
+})
+
 test('a child process of the claude agent that no program rule matches is labeled helper, not blank', () => {
   const kid = (cmd: string) => ({ pid: 9, agent: 'claude', cmd, cpu: '1%', rss: '1M', stale: false, age: '', sessionId: '', reason: '' })
   expect(kindLabel(kid('mystery --flag'))).toBe('helper')
   expect(kindLabel(kid('node x.js'))).toBe('node')
+})
+
+test('a child with an empty cmd and agent other never renders the word other (#178)', async ($, on) => {
+  const kid = { pid: 4321, agent: 'other', cmd: '', cpu: '1%', rss: '1M', stale: false, age: '' }
+  await load($, on, views({ unattached: [{ name: 'other', procs: [kid], sessions: [], hidden: 0 }] }))
+  const ui = await draw($, 120)
+  const all = await rawLines(ui)
+  expect(all.some(t => /\bother\b/i.test(t))).toBe(false)
+  expect(all.some(t => t.includes('4321'))).toBe(true)
+  await ui.unmount()
 })

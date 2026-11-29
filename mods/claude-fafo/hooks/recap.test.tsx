@@ -124,7 +124,8 @@ async function draw($: Engine) {
 }
 
 async function texts(ui: Awaited<ReturnType<typeof draw>>) {
-  return (await ui.findAll({ type: 'Text' })).map(f => f.text)
+  // The identity and quota rows lead the head; these tests look at the rows after them.
+  return (await ui.findAll({ type: 'Text' })).map(f => f.text).filter(t => !/^(THIS CHAT: |QUOTA )/.test(t))
 }
 
 test('recap shows the last user prompt of this chat on the first row, one line', async ($, on) => {
