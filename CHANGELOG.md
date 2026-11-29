@@ -9,6 +9,9 @@ release may change behavior, and the notes say so.
 
 ### Added
 
+- `scripts/make_screenshots.py` renders the README screenshots (`docs/images/`) from one invented snapshot
+  (`examples/synthetic/snapshot.json`); a test scans the images and the fixture for real names and secrets.
+  The README gains a "What it looks like" section and a clean-machine quickstart.
 - The Claude pane shows a context row after the recap row for its own chat, `context 62% (124k of 200k)`, colored
   like the quota rows (warning from 60 percent, error from 85) with `compact soon` appended from 85. It reads
   `$.session.usage({ breakdown: 'summary' })` at `session.start` and each main-chat `turn.complete` (not subagent turns), locally, and is left out when
@@ -135,7 +138,7 @@ release may change behavior, and the notes say so.
 - `fafo line` counts Codex workers by their activity field (`active` or `idle`, from
   CPU time over recent samples). A worker with no activity reading yet still uses the
   1% CPU rule, so `cx` counts are unchanged until a reading exists.
-- The existing `codex_quota` source is on by default (owner decision 2026-11-28), with an opt-out:
+- The existing `codex_quota` source is on by default (decided 2026-11-28), with an opt-out:
   set `enabled = false` in `[sources.codex_quota]`. It reads only rate-limit numbers, never
   transcript text, and an absent Codex home is reported as `absent`, not as an error.
 - Dependencies: setuptools pin updated.
