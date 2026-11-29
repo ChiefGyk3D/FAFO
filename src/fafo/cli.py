@@ -122,7 +122,40 @@ def _summary(res: SourceResult) -> str:
     ):
         if n:
             parts.append(f"{label}={n}")
+    parts.extend(_quota_jobs_ledger_parts(res))
     return " ".join(parts) or "no rows"
+
+
+_QUOTA_META_KEYS = ("as_of", "stale")
+
+
+def _quota_jobs_ledger_parts(res: SourceResult) -> list[str]:
+    """Counts only (never titles or values) for the quota, jobs and ledger rows of a result."""
+    parts: list[str] = []
+    quota = res.quota if isinstance(res.quota, dict) else {}
+    providers = [w for w in quota.values() if isinstance(w, dict)]
+    if providers:
+        wins = sum(
+            1
+            for w in providers
+            for k in w
+            if isinstance(k, str) and k not in _QUOTA_META_KEYS and not k.endswith("_resets_in_s")
+        )
+        parts.append(f"quota={len(providers)} providers {wins} windows")
+    jobs = res.jobs
+    if jobs is not None:
+        counts = (
+            ("running", jobs.running),
+            ("done", jobs.done),
+            ("failed", jobs.failed),
+            ("invalid", jobs.invalid),
+            ("unread", jobs.unread),
+        )
+        parts.append("jobs=" + ",".join(f"{k}:{v}" for k, v in counts))
+    ledger = res.ledger
+    if ledger is not None:
+        parts.append(f"ledger=today:{ledger.entries_today},in_flight:{ledger.in_flight}")
+    return parts
 
 
 class _Probe:

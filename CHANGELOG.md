@@ -7,6 +7,11 @@ release may change behavior, and the notes say so.
 
 ## [Unreleased]
 
+### Fixed
+
+- `fafo doctor` counts quota, jobs and ledger rows in its summary (counts only), so a source that
+  returns only those rows no longer prints `no rows`.
+
 ### Added
 
 - A short hint line when a source is down, for example `down: ollama, last ok 3m`, in `fafo table`,

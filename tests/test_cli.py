@@ -510,3 +510,40 @@ def test_bad_factory_result_exit_2_through_cli(tmp_path, capsys, caplog, cmd, wh
     assert "sources.codex" in err and "invalid source object" in err
     assert "SENTINEL" not in out + err + caplog.text
     assert not snap.exists()
+
+
+# --- doctor summary counts quota, jobs and ledger rows ---------------------------------------
+
+
+def _doctor_line(tmp_path, capsys, name, result):
+    f = {name: lambda s, c, e: Stub(name, result)}
+    code, out, _ = run_main(["doctor", "--config", str(conf(tmp_path, name))], f, capsys)
+    assert code == 0
+    return out.strip()
+
+
+def test_doctor_summary_counts_a_quota_only_result(tmp_path, capsys):
+    res = SourceResult(quota={"codex": {"wk": 12.0, "wk_resets_in_s": 5.0, "as_of": 1.0, "stale": 0}})
+    line = _doctor_line(tmp_path, capsys, "codex", res)
+    assert line == "codex ok quota=1 providers 1 windows"
+    assert "no rows" not in line
+
+
+def test_doctor_summary_counts_a_jobs_only_result(tmp_path, capsys):
+    from fafo.model import JobSummary
+
+    res = SourceResult(jobs=JobSummary(running=1, done=2, failed=3, invalid=4, unread=5))
+    line = _doctor_line(tmp_path, capsys, "codex", res)
+    assert line == "codex ok jobs=running:1,done:2,failed:3,invalid:4,unread:5"
+
+
+def test_doctor_summary_counts_a_ledger_only_result(tmp_path, capsys):
+    from fafo.model import LedgerSummary
+
+    res = SourceResult(ledger=LedgerSummary(entries_today=7, in_flight=2))
+    line = _doctor_line(tmp_path, capsys, "codex", res)
+    assert line == "codex ok ledger=today:7,in_flight:2"
+
+
+def test_doctor_summary_with_no_rows_stays_fixed_text(tmp_path, capsys):
+    assert _doctor_line(tmp_path, capsys, "codex", SourceResult()) == "codex ok no rows"
