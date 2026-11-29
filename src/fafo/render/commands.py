@@ -25,6 +25,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
+from ..attribution import MAX_NAME
 from ..config import load_config
 from ..model import Session
 from ..redact import sanitize_text
@@ -79,9 +80,12 @@ def session_arg(text: str) -> str:
 
 
 def project_arg(text: str) -> str:
-    """A project name to expand: printable text, at most 64 characters (never used as a path)."""
-    if not text.strip() or len(text) > 64 or not text.isprintable():
-        raise argparse.ArgumentTypeError("project must be 1 to 64 printable characters")
+    """A project to expand: its stable key or full name. Printable text, no leading dash, at most
+    MAX_NAME (100, the project value limit) characters; never used as a path."""
+    if not text.strip() or len(text) > MAX_NAME or text.startswith("-") or not text.isprintable():
+        raise argparse.ArgumentTypeError(
+            f"project must be 1 to {MAX_NAME} printable characters and not start with a dash"
+        )
     return text
 
 

@@ -85,7 +85,7 @@ def test_table_expand_and_project_flags(tmp_path, capfdbinary):
     assert "ruff check" in one and "pytest -q" not in one
 
 
-@pytest.mark.parametrize("bad", ["", "x" * 65, "a" + ESC + "b"])
+@pytest.mark.parametrize("bad", ["", "x" * 101, "a" + ESC + "b", "-x", "  "])
 def test_table_project_flag_refuses_bad_names(snap_path, capfdbinary, bad):
     with pytest.raises(SystemExit):
         cli.main(["table", "--snapshot", str(snap_path), "--project", bad])
@@ -732,3 +732,14 @@ def test_helper_cap_check_bites():
     assert helper_cap_documented(good, MAX_CHILDREN)
     assert not helper_cap_documented(good.replace(str(MAX_CHILDREN), str(MAX_CHILDREN + 1)), MAX_CHILDREN)
     assert not helper_cap_documented(good.replace("not shown", "hidden"), MAX_CHILDREN)
+
+
+def test_table_project_flag_takes_a_100_character_project_by_full_value(tmp_path, capfdbinary):
+    name = "r" * 100
+    p = tmp_path / "state" / "snapshot.json"
+    write_snapshot(p, snap_with(sess(100, SID_A, "src-1", name),
+                                procs=[Proc(11, 1, 100, "claude", "pytest -q", 1.0, 1024, NOW - 5)]))
+    base = ("table", "--snapshot", str(p), "--width", "160")
+    assert "pytest -q" not in run(capfdbinary, *base)[1]
+    assert "pytest -q" in run(capfdbinary, *base, "--project", name)[1]
+    assert commands.project_arg(name) == name
