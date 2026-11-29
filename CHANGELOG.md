@@ -9,6 +9,13 @@ release may change behavior, and the notes say so.
 
 ### Added
 
+- `llm_leases` source (`[sources.llm_leases]`, off by default, `state_path` required): reads the
+  JSON lease state of a local model tool and reports leases in flight (total and per model), the
+  `admit`, `busy`, `retry` and `eviction` counters, and the file age. Only `counters` and each
+  lease's `pid`, `expires` and `model` are read; the key of prompt hashes in the file is never
+  looked up, stored or shown. The file must be a regular file you own with no group or other
+  permission bits. `fafo table` and the TUI local LLM page show one line while the source is ok.
+  The snapshot gains an optional `leases` key, present only when the source ran.
 - `ledger` source (`[sources.ledger]`, off by default, `ledger_path` required): reads a JSONL call
   ledger and reports the entries dated today, the age of the newest entry, and calls in flight.
   The file is opened without following links and must be a regular file you own, not group or

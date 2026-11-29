@@ -233,7 +233,7 @@ behavior tests run locally with `claude plugin test mods/claude-fafo`.
 ### Configuration
 
 FAFO needs no config file. Without one, five local sources are enabled: `host`, `claude`,
-`codex`, `gemini` and `codex_quota`. `ollama`, `runners`, `copilot`, `codex_jobs`, `ledger` and `claude_quota` are off until configured. To change
+`codex`, `gemini` and `codex_quota`. `ollama`, `runners`, `copilot`, `codex_jobs`, `ledger`, `llm_leases` and `claude_quota` are off until configured. To change
 anything, copy `config.example.toml` somewhere and pass it with `--config PATH` to `run`,
 `doctor` or any render command; FAFO does not search for a config file on its own.
 
@@ -304,6 +304,24 @@ parsed. `job` labels are cut to 40 characters and credential-masked; prompt text
 A missing file means nothing recorded. The file is opened without following links and must be a
 regular file you own, not group or world writable; anything else is refused and the source reports
 absent. The snapshot gains an optional `ledger` key, present only when this source ran.
+
+Local model lease state (`[sources.llm_leases]`): reads the JSON state file of a local model tool
+that rations calls with leases, and reports the leases in flight (in total and per model), the
+tool's `admit`, `busy`, `retry` and `eviction` counters, and the age of the file. `state_path` is
+required and has no default. Only `counters` (those four integers) and `leases` (per lease `pid`,
+`expires` and `model`) are read. The file also holds a key of prompt hashes: it is never looked
+up, stored or shown. The parser reads the whole file (it cannot skip a key) and drops everything
+but the two sections at once. A lease is in flight when `expires` is in the future and `pid` and
+`model` are well-formed; no process is checked or signalled. A bad lease row or counter is
+counted as invalid, never shown. Model names are credential-masked and cut to 40 characters; the
+busiest 8 are kept and the rest counted. At most 256 lease rows and 1 MiB are read. A missing
+file reports absent. The file is opened without following links and must be a regular file you
+own with no group or other permission bits; anything else is refused and the source reports
+absent. `stale_after_s` (default 600) flags figures as old when the file has not been written for
+that long; an idle tool writes rarely, so this marks old data, not a fault. `fafo table` and the
+TUI local LLM page show one line, `local model leases: N in flight (model: n, ...), busy refusals
+B`, only while the source is ok; the one-line status (`fafo line`) is unchanged. The snapshot
+gains an optional `leases` key, present only when this source ran.
 
 Shown titles are free text and masking is best effort. It covers token shapes, `key=value` and
 flag-value forms (`--token value`, including values split by tabs, newlines or other control
