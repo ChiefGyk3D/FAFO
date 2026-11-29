@@ -1,5 +1,7 @@
 import type { EngineInterface, Register } from 'claude-code'
 
+import { contextRow, withContext } from './context'
+import type { ContextRow } from './context'
 import { ALL_HOTKEY, buildLines } from './layout'
 import { FILE_NAME, isAllowedPath, underHome } from './path'
 import type { Shown } from './layout'
@@ -30,6 +32,9 @@ const state: {
   collapsed: Set<string>
   // The person pressed the all Button: draw every row and let the pane scroll.
   showAll: boolean
+  // Context fill of this chat's own session, with the session id it was read for; null when the
+  // last read failed. The row is drawn only while the id is still the pane's own.
+  context: { id: string; row: ContextRow } | null
 } = {
   ownId: null,
   timer: null,
@@ -42,6 +47,7 @@ const state: {
   expanded: new Set<string>(),
   collapsed: new Set<string>(),
   showAll: false,
+  context: null,
 }
 
 const MAX_EXPANDED = 200
@@ -141,6 +147,24 @@ async function refresh($: EngineInterface): Promise<void> {
   }
 }
 
+// Local only: one `$.session.usage` call (summary breakdown estimates locally, no token-count
+// requests). Any failure or unusable figure removes the row; it never throws into a hook.
+async function refreshContext($: EngineInterface): Promise<void> {
+  try {
+    const id = state.ownId
+    const usage = await $.session.usage({ breakdown: 'summary' })
+    const row = contextRow(usage?.context?.breakdown)
+    state.context = id !== null && row !== null ? { id, row } : null
+  } catch {
+    state.context = null
+  }
+  try {
+    $.ui.invalidate('ui.render')
+  } catch {
+    // nothing to redraw
+  }
+}
+
 function start($: EngineInterface): void {
   if (state.timer) return
   state.timer = $.clock.every(EVERY_MS, () => {
@@ -166,6 +190,12 @@ export const register: Register = (on, options) => {
     await $.command.register({ name: 'fafo', description: 'Show or hide the FAFO pane' })
     await $.ui.open({ id: PANE, title: 'FAFO' })
     start($)
+    await refreshContext($)
+    return next(e)
+  })
+
+  on('turn.complete', async ($, e, next) => {
+    await refreshContext($)
     return next(e)
   })
 
@@ -197,7 +227,7 @@ export const register: Register = (on, options) => {
     const w = Math.max(10, Math.min(...cols, 240))
     const rawRows = props.scroll?.bodyRows ?? (e.viewport?.rows ?? 30) - 4
     const rows = Math.max(3, Math.min(Number.isFinite(rawRows) ? rawRows : 30, 400))
-    const lines = buildLines({
+    const base = buildLines({
         views: state.last,
         ownId: state.ownId,
         nowMs: state.nowMs,
@@ -207,6 +237,8 @@ export const register: Register = (on, options) => {
         collapsed: state.collapsed,
         showAll: state.showAll,
       }, w, rows)
+    const ctx = state.context !== null && state.context.id === state.ownId ? state.context.row : null
+    const lines = withContext(base, ctx, w)
 
     return (
       <Box flexDirection="column">

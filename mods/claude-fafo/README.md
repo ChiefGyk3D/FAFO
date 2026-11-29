@@ -60,6 +60,11 @@ This matches the collector's default. If you pointed the collector somewhere els
   as a plain `not in the file` note, because the pane cannot reveal what it was never given. A `views.json` without `projects` draws the flat list with each
   session's commands under it, as before. Then unattached groups, then LLM (one block per server, labeled with its name when there are several; a server that stopped answering is dimmed with its last good age), runners and quota (one line per row, colored by the `level` the collector writes: plain below 60 percent used, warning from 60, error from 85; a row with no level is dimmed) when there is room. Stale rows are
   dimmed with an age tag.
+- Context row: under the title, `context 62% (124k of 200k)` shows how full this chat's context window is, in the same
+  colors as the quota rows (plain below 60 percent, warning from 60, error from 85). From 85 percent it adds `compact soon`.
+  It never suggests clearing. The figures come from one `$.session.usage({ breakdown: 'summary' })` call (used tokens over
+  the compaction window), refreshed at `session.start` and `turn.complete`. The call estimates locally: no network, no
+  file written, nothing from `views.json`. If the call fails or the window is unknown, the row is left out.
 - Columns are dropped by priority as the pane narrows, text is cut with an ellipsis, and a
   `+N more` line shows rows that do not fit. Nothing is wider than the pane.
 

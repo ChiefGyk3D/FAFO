@@ -7,6 +7,13 @@ release may change behavior, and the notes say so.
 
 ## [Unreleased]
 
+### Added
+
+- The Claude pane shows a context row under the title for its own chat, `context 62% (124k of 200k)`, colored
+  like the quota rows (warning from 60 percent, error from 85) with `compact soon` appended from 85. It reads
+  `$.session.usage({ breakdown: 'summary' })` at `session.start` and `turn.complete`, locally, and is left out when
+  the call fails or the window is unknown. It never suggests clearing.
+
 ### Fixed
 
 - Unattached process rows in the table fill the ELAPSED column from the process start time (a row
