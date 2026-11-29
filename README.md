@@ -189,6 +189,26 @@ Options: `--width N`, `--color`, `--quiet`, `--stale-after SECONDS` (and `--snap
 PS1='$(fafo line --quiet) \$ '
 ```
 
+### Change monitor
+
+`fafo events` reads the snapshot every `--interval` seconds (default 5, from 1 to 300) and prints
+one line for each meaningful change since the previous read. It runs until SIGINT or a closed
+pipe, then exits 0. It is display only: it never starts a process, sends a message or changes a
+file.
+
+- A session appears (a new session key), or a session goes idle (its activity moves from active
+  to idle). An idle session that stays idle prints nothing.
+- A source goes down, or recovers from down. A stale source prints nothing.
+- A quota value crosses 60 or 85 percent upward; one line shows the highest level crossed. Only
+  numeric quota values count. No source fills quota yet, so this line stays silent until one does.
+
+The first read is a baseline and prints nothing, and an unchanged snapshot prints nothing. Each
+line starts with a clock stamp and holds only fixed labels, counts and sanitized names. At most
+6 lines print in any 60 seconds; changes beyond that are counted and reported in one later line
+("N more changes not shown (rate cap)"). The snapshot is read only through the same owner, mode
+and size checks as the other readers, so a file that fails them prints nothing. Start it with
+`fafo events --interval 5` (`--snapshot` and `--config` work as in the other commands).
+
 ### Claude pane
 
 The Claude Code pane ships in this repository as the mod in `mods/claude-fafo` (plugin name
@@ -229,6 +249,8 @@ not dimmed yet; read `stale` in the snapshot.
 
 Ollama: one `url`, or up to 8 `[[sources.ollama.servers]]` tables (`name`, `url`), polled on their own so one
 dead server never hides the others; its last rows stay and show their age. Each server's poll (two requests) has one deadline, min(6, `timeout_s` minus 0.5) seconds, always less than `timeout_s` (the Ollama `timeout_s` must be at least 1 second, a lower value is refused; 2.5 s for the `timeout_s = 3` in the example, 4.5 s for the default 5), with the servers polled in parallel; a hung server costs one abandoned daemon thread, never more. See `config.example.toml`.
+
+Runner keep-awake: `keepawake = true` on a runner host (it needs `ssh`) reads three facts in one call over the same read-only ssh alias: the live logind `HandleLidSwitch` value, the Wi-Fi power save state and the `ActiveState` of the `ra-runner-egress.service` unit. The commands are fixed in `src/fafo/sshro.py`. It is off by default, and a value that cannot be read is `unknown`. The snapshot carries them on each runner row as `lid`, `wifi` and `egress`; the terminal UI and the line do not show them yet, and job directory counts and the runner image are not read. An older reader refuses a snapshot that has these fields, so upgrade the readers with the collector.
 
 Helper processes: a session that runs many short helpers (`sleep`, `tail`, shells) would fill
 the screen, so the table, the terminal UI and the Claude pane show one summary row per session,

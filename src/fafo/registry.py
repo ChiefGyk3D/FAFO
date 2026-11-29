@@ -156,11 +156,17 @@ def _runners(scfg: SourceCfg, cfg: Config, env: Mapping[str, str]) -> Source:
     for h in scfg.options.get("hosts", []):
         if "key_path" in h and "ssh" not in h:
             raise ConfigError("sources.runners.hosts: 'key_path' needs an 'ssh' alias")
+        if h.get("keepawake") and "ssh" not in h:
+            raise ConfigError("sources.runners.hosts: 'keepawake' needs an 'ssh' alias")
         ssh = None
         if "ssh" in h:
             kp = h.get("key_path")
             ssh = SshHost(alias=h["ssh"], key_path=os.path.expanduser(kp) if kp else None)
-        hosts.append(RunnerHost(name=h["name"], ssh=ssh, repos=h.get("repos")))
+        hosts.append(
+            RunnerHost(
+                name=h["name"], ssh=ssh, repos=h.get("repos"), keepawake=bool(h.get("keepawake"))
+            )
+        )
     gh, token_env = _client(scfg, env)
     rcfg = RunnersCfg(repos=repos, runners=hosts, token_env=token_env)
     return RunnersSource(rcfg, gh)
