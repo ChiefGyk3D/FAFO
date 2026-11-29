@@ -4,7 +4,7 @@
 # The only exceptions are token_env (the NAME of an environment variable) and key_path
 # (a file path; the file is never read by the config).
 #
-# Sources that need no options (host, claude, codex, gemini) are on by default.
+# Sources that need no options (host, claude, codex, gemini, codex_quota) are on by default.
 # ollama, runners and copilot are off until you add their table below.
 #
 # The blocks between the BEGIN and END marker lines are examples. A test removes the
