@@ -324,6 +324,62 @@ test('a wrong top-level shape and an oversized file keep the last good', async (
   await ui.unmount()
 })
 
+const qrow = (name: string, level: string | undefined, over: Record<string, unknown> = {}) => ({
+  name,
+  text: '5h 41%',
+  stale: false,
+  ...(level ? { level, windows: [{ name: '5h', text: '41%', level }] } : {}),
+  ...over,
+})
+
+test('quota rows are colored by level from the file and stale rows stay dimmed', async ($, on) => {
+  await load(
+    $,
+    on,
+    views({
+      quota: [
+        qrow('qa', 'ok'),
+        qrow('qb', 'warn'),
+        qrow('qc', 'crit'),
+        qrow('qd', 'crit', { stale: true }),
+        qrow('qe', undefined),
+        qrow('qf', 'crit', { level: 'ok', windows: [{ level: 'ok' }, { level: 'warn' }] }),
+        qrow('qg', 'hostile-red', { windows: [{ level: '#ff0000' }], level: 'x' }),
+      ],
+    }),
+  )
+  const ui = await draw($, 120)
+  const get = async (n: string) => (await ui.find({ type: 'Text', text: new RegExp(`^QUOTA ${n} `) }))?.props
+  expect(await get('qa')).toMatchObject({ dimColor: false })
+  expect((await get('qa'))?.color).toBeUndefined()
+  expect(await get('qb')).toMatchObject({ color: 'warning', dimColor: false })
+  expect(await get('qc')).toMatchObject({ color: 'error', dimColor: false })
+  expect(await get('qd')).toMatchObject({ dimColor: true })
+  expect((await get('qd'))?.color).toBeUndefined()
+  expect(await get('qe')).toMatchObject({ dimColor: true })
+  expect(await get('qf')).toMatchObject({ color: 'warning' })
+  expect(await get('qg')).toMatchObject({ dimColor: true })
+  expect((await get('qg'))?.color).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a codex row exported from the flat source colors from its windows alone', async ($, on) => {
+  const codex = {
+    name: 'codex',
+    text: '5h 41  5h_resets_in_s 600  wk 91',
+    stale: false,
+    windows: [
+      { name: '5h', text: '41%', level: 'ok' },
+      { name: 'wk', text: '91%', level: 'crit' },
+    ],
+  }
+  await load($, on, views({ quota: [codex] }))
+  const ui = await draw($, 120)
+  const p = (await ui.find({ type: 'Text', text: /^QUOTA codex / }))?.props
+  expect(p).toMatchObject({ color: 'error', dimColor: false })
+  await ui.unmount()
+})
+
 test('malformed rows are ignored without throwing', async ($, on) => {
   const doc = views({
     sessions: [null, 7, 'x', node(1, { pid: 'abc', children: 'nope', cpu: { a: 1 } }), node(2, OWN_NODE)],

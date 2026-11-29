@@ -1,7 +1,7 @@
 // Turns parsed views into plain text lines that fit a width. Pure: no engine calls.
 // Every line is cut to the width in terminal cells, so the pane never overflows.
 import { findOwn } from './views'
-import type { Child, Group, Sess, Views } from './views'
+import type { Child, Group, QuotaRow, QuotaLevel, Sess, Views } from './views'
 
 export type Line = { text: string; color?: string; dim?: boolean; bold?: boolean }
 
@@ -113,6 +113,19 @@ const STATE_COLOR: Record<string, string> = {
   busy: 'success',
   waiting: 'warning',
   error: 'error',
+}
+
+// Quota text color per level, theme names only (no fills). A stale row is dimmed and takes
+// no level color: its number is old. ok is plain; an unknown level stays dimmed as before.
+const QUOTA_COLOR: Record<QuotaLevel, string | undefined> = {
+  ok: undefined,
+  warn: 'warning',
+  crit: 'error',
+}
+
+function quotaStyle(q: QuotaRow): Pick<Line, 'color' | 'dim'> {
+  if (q.stale || q.level === null) return { dim: true }
+  return { color: QUOTA_COLOR[q.level], dim: false }
 }
 
 const sessCols: Col[] = [
@@ -239,8 +252,8 @@ function extraLines(views: Views, w: number): Line[] {
       out.push({ text: fit('  ' + t, w), dim: r.stale })
     }
   }
-  if (views.quota.length > 0) {
-    out.push({ text: fit('QUOTA ' + views.quota.join(' | '), w), dim: true })
+  for (const q of views.quotaRows) {
+    out.push({ text: fit('QUOTA ' + q.text, w), ...quotaStyle(q) })
   }
   return out
 }
