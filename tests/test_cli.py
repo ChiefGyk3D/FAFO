@@ -577,6 +577,16 @@ def test_doctor_summary_counts_lease_busy_counter(tmp_path, capsys):
     assert _doctor_line(tmp_path, capsys, "codex", res) == "codex ok leases=1 in flight busy=4"
 
 
+@pytest.mark.parametrize("counter", ["admit", "retry", "eviction"])
+def test_doctor_summary_lease_with_only_admit_retry_or_eviction_stays_no_rows(
+    tmp_path, capsys, counter
+):
+    from fafo.model import LeaseSummary
+
+    res = SourceResult(leases=LeaseSummary(**{counter: 5}))
+    assert _doctor_line(tmp_path, capsys, "codex", res) == "codex ok no rows"
+
+
 def test_doctor_summary_empty_lease_summary_stays_no_rows(tmp_path, capsys):
     from fafo.model import LeaseSummary
 

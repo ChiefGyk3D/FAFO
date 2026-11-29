@@ -162,9 +162,7 @@ def _quota_jobs_ledger_parts(res: SourceResult) -> list[str]:
 def _lease_parts(res: SourceResult) -> list[str]:
     """Counts only for the local model lease summary: leases in flight, and busy when non-zero."""
     lease = res.leases
-    if lease is None or not any(
-        (lease.in_flight, lease.admit, lease.busy, lease.retry, lease.eviction)
-    ):
+    if lease is None or not (lease.in_flight or lease.busy):
         return []
     part = f"leases={lease.in_flight} in flight"
     if lease.busy:
