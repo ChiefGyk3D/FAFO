@@ -1058,3 +1058,29 @@ test('tidyCmd only removes placeholders and keeps the program word', () => {
   expect(tidyCmd('tool --level=<arg>')).toBe('tool --level=<arg>')
   expect(tidyCmd('')).toBe('')
 })
+
+// ---- review fixes: own session past the display cap, and the toggle record limit ---------------
+
+test('the own session listed only in the index opens its project, not the busiest', async ($, on) => {
+  const base = threeProjects(null) as Record<string, unknown>
+  const index = [{ session_id: OWN, name: 'mine', pid: 4999, project: 'gamma', state: 'idle', address: OWN }]
+  await load($, on, { ...base, session_index: index })
+  const ui = await draw($, 140)
+  expect(await openStates(ui)).toEqual(['▸', '▸', '▾'])
+  await ui.unmount()
+})
+
+test('a project already recorded can always be toggled back, even at the record limit', async ($, on) => {
+  const projects = Array.from({ length: 200 }, (_, i) => ({
+    name: `p${i}`, key: `k${i}`, summary: '0 sessions', total: 0, issue: false, busy: 0, pids: [], hidden: 0,
+  }))
+  await load($, on, views({ sessions: [], projects }))
+  const ui = await draw($, 140, 400)
+  for (let i = 0; i < 200; i += 1) await ui.press({ key: `project-${i}` })
+  const heads = await openStates(ui)
+  expect(heads.length).toBe(200)
+  // p0 started open (first on a tie), the first press closed it; pressing it again must reopen it
+  await ui.press({ key: 'project-0' })
+  expect((await openStates(ui))[0]).toBe(heads[0] === '▾' ? '▸' : '▾')
+  await ui.unmount()
+})

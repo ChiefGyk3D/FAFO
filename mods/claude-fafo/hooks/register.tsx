@@ -48,7 +48,9 @@ const MAX_EXPANDED = 200
 
 // `wasOpen` is what the person saw: the press flips it and the choice sticks either way.
 function toggleProject(name: string, wasOpen: boolean): void {
-  if (state.expanded.size + state.collapsed.size >= MAX_EXPANDED) return
+  // The limit stops new keys only; a key already recorded can always be toggled back.
+  const known = state.expanded.has(name) || state.collapsed.has(name)
+  if (!known && state.expanded.size + state.collapsed.size >= MAX_EXPANDED) return
   if (wasOpen) {
     state.expanded.delete(name)
     state.collapsed.add(name)

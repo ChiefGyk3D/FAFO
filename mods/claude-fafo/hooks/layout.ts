@@ -249,9 +249,13 @@ export function defaultProject(views: Views, ownId: string | null): string | nul
   const projects = views.projects
   if (projects === null || projects.length === 0) return null
   const keyOf = (p: Project) => p.key || p.name
-  const own = ownId ? views.sessions.find(s => s.sessionId === ownId) : undefined
-  if (own && own.pid !== null) {
-    const home = projects.find(p => p.pids.includes(own.pid as number))
+  // findOwn also reads the session index, so a chat past the display cap still finds its project:
+  // by its pid in a project's list, else by the project name the index row carries.
+  const own = findOwn(views, ownId)
+  if (own) {
+    const home =
+      (own.pid !== null ? projects.find(p => p.pids.includes(own.pid as number)) : undefined) ??
+      (own.project !== '' ? projects.find(p => p.name === own.project) : undefined)
     if (home) return keyOf(home)
   }
   let best = projects[0]
