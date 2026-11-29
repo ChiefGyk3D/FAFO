@@ -20,6 +20,17 @@ release may change behavior, and the notes say so.
   session's own process plus its helper processes. Helpers carry the `other` label, so the count
   read 0 while sessions were busy.
 
+### Changed
+
+- The Sessions block is grouped by project and collapsed by default in the table, the terminal UI
+  and the Claude pane: one header line per project (session count and counts by state), one line
+  per session (state, task, age, CPU and memory totals of its processes, helper count), and child
+  process lines only for a session with an issue (a process at 50 percent CPU or 1024 MB or more).
+  `fafo table --expand` and `--project NAME` show every process, `e` does the same in the terminal
+  UI, and each project header in the pane is a button that toggles it. Additive fields in
+  `views.json` (`projects`, and per session `label`, `cpu_total`, `rss_total`, `issue`,
+  `issue_children`); the schema is unchanged and a pane reads files without them.
+
 ### Added
 
 - `llm_leases` source (`[sources.llm_leases]`, off by default, `state_path` required): reads the

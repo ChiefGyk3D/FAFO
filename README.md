@@ -36,6 +36,23 @@ fafo line       # one short line for a status bar or shell prompt (empty when id
 
 The design used flags such as `--table`; the commands above are subcommands instead.
 
+Sessions block: sessions are grouped by project. Each project has one header line (its name, the
+session count and the counts by state, such as `7 sessions: 2 busy, 4 idle, 1 unknown`) and each
+session has one line: `>` marks the current session, then its name (with the pid in parentheses
+when two sessions share a name), state, task, age, the CPU and memory TOTAL of the session and
+its processes, and a helper count. Child process lines are hidden unless the session has an
+issue: one of its processes is at or over 50 percent CPU or 1024 MB of memory. A flagged session
+shows `! <program> <cpu or mem>` on its line and only the offending process lines below it, with
+the reason. Projects with an issue or a busy session come first; inside a project, busy sessions
+first, then the most recently started. When there are more sessions than the display cap, the
+current and flagged sessions are kept and a `+N more sessions` line gives the hidden count. The
+limits are constants in `src/fafo/render/view.py` (`CHILD_CPU_ISSUE_PCT`, `CHILD_MEM_ISSUE_MB`),
+not settings. To see every process: `fafo table --expand` (all projects) or
+`fafo table --project NAME` (one project). A source that is down shows in the down line at the
+top, never as a flag on a session. The unattached groups (Codex, Gemini, other, Copilot cloud)
+keep their own list and mark a process over a limit with `! cpu 80%`. The "stuck on the same
+task" rule is not implemented: nothing the collector reads records when a task changed.
+
 The table starts with a header line whose host figures (load, cpu, mem, gpu) are labeled
 `[machine]`, then a `TOTAL` line: Claude processes (each session and its helpers) and their CPU, Codex processes marked active
 and idle by the CPU sample, Ollama loaded models and in-flight calls, and Gemini processes. Each
@@ -224,7 +241,11 @@ and size checks as the other readers, so a file that fails them prints nothing. 
 
 The Claude Code pane ships in this repository as the mod in `mods/claude-fafo` (plugin name
 `fafo-pane`). It shows the same view as the other renderers: a "you are here" line, source
-health, sessions with their commands, the local LLM, runners and quota. It does not read the
+health, sessions grouped by project (collapsed: one line per session, commands only when a
+process is over a limit), the local LLM, runners and quota. Each project header is a button:
+press it (click, or Enter under the focus) to show every command of that project, press it again
+to collapse it. The open projects are kept in the mod's memory only and everything starts
+collapsed. A `views.json` without the project groups draws the flat list as before. It does not read the
 snapshot. It reads `views.json`, which the collector writes next to the snapshot, one bounded
 read every 2 seconds, and it starts no process. Load it with
 `claude --plugin-dir mods/claude-fafo`; `/fafo` toggles the pane. A missing or bad file keeps
@@ -284,7 +305,11 @@ for example `+16 helpers (sleep x6, bash x4, cat x3)` (the count is exact, the t
 names are listed). A helper stays visible when it uses 5 percent CPU or more, or when a process
 that is not boring runs below it. Set `collapse_helpers = false` to turn this off, or change the
 `boring_procs` list (program basenames, at most 64 of 1-32 characters from `A-Za-z0-9._-`).
-In the terminal UI, Enter or `x` on the summary row lists up to 256 of that session's helpers, followed by a
+In the terminal UI the Sessions page is grouped by project, collapsed by default; the cursor
+starts on the first session. `e` shows every process of the project under the cursor (again to
+collapse), or of all projects when the cursor is on no project; Space, Left and Right fold a
+project header or a session, Enter on a project header folds it. The summary row below appears
+once the project is expanded. In the terminal UI, Enter or `x` on the summary row lists up to 256 of that session's helpers, followed by a
 row counting any not shown, and toggles it back; the session screen always lists every process. The pane reads `collapsed` and
 `collapsed_names` from `views.json` (additive fields, schema unchanged).
 

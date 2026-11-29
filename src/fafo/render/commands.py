@@ -78,6 +78,13 @@ def session_arg(text: str) -> str:
     raise argparse.ArgumentTypeError("invalid session id (allowed: A-Z a-z 0-9 . _ : -, 1-128)")
 
 
+def project_arg(text: str) -> str:
+    """A project name to expand: printable text, at most 64 characters (never used as a path)."""
+    if not text.strip() or len(text) > 64 or not text.isprintable():
+        raise argparse.ArgumentTypeError("project must be 1 to 64 printable characters")
+    return text
+
+
 def width_arg(text: str) -> int:
     try:
         n = int(text)
@@ -199,7 +206,8 @@ def _cmd_table(args: argparse.Namespace) -> int:
     sid = _current_id(args.session, snap)
     views = build_views(snap, _now(), current_session_id=sid, helpers=_helper_policy(args))
     width = args.width if args.width is not None else default_width()
-    _emit(_clean(format_table(views, width)))
+    shown = format_table(views, width, expand=args.expand, project=args.project)
+    _emit(_clean(shown))
     return EXIT_OK
 
 
@@ -277,6 +285,14 @@ def add_render_commands(subparsers: Any) -> None:
     t.add_argument(
         "--width", type=width_arg, default=None, metavar="N",
         help=f"line width {MIN_WIDTH} to {MAX_WIDTH} (default: terminal width, {DEFAULT_MIN_WIDTH} to {MAX_WIDTH})",
+    )
+    t.add_argument(
+        "--expand", action="store_true",
+        help="show every process of every session (default: only a process over a limit)",
+    )
+    t.add_argument(
+        "--project", type=project_arg, default=None, metavar="NAME",
+        help="show every process of the sessions in this one project",
     )
     t.set_defaults(handler=_cmd_table)
 

@@ -14,9 +14,12 @@ from .view import (
     SessionNode,
     TotalsView,
     Views,
+    _exe,
     age_text,
     helper_summary,
+    project_sessions,
     runner_facts,
+    shown_children,
     snapshot_status,
 )
 
@@ -143,10 +146,57 @@ def _session_row(n: SessionNode, indent: int = 0) -> _Row:
 
 
 def _proc_row(p: ProcNode, indent: int) -> _Row:
+    state = f"! {p.reason}" if p.reason else _state(_activity_word(p.activity), p.stale, p.age).strip()
     return _Row(
-        [str(p.pid), "", "", p.cmd, _state(_activity_word(p.activity), p.stale, p.age).strip(), "", p.cpu, p.agent, "", p.rss],
+        [str(p.pid), "", "", p.cmd, state, "", p.cpu, p.agent, "", p.rss],
         indent=indent,
     )
+
+
+# The collapsed Sessions block: one line per session. FLAG is the issue marker and is kept
+# right after the name when the width is short.
+_N_HEAD = ["NAME", "FLAG", "STATE", "TASK", "AGE", "CPU", "MEM", "HELPERS"]
+_N_PRIO = list(_N_HEAD)
+_MARK_HERE = "  > "
+_MARK_NONE = "    "
+
+
+def _line_row(n: SessionNode) -> _Row:
+    return _Row(
+        [
+            n.label or n.name or "-",
+            f"! {n.issue}" if n.issue else "",
+            _state(_session_state(n) or "unknown", n.stale, n.age),
+            n.task,
+            n.elapsed,
+            f"cpu {n.cpu_total}",
+            n.rss_total,
+            f"{n.collapsed} helpers" if n.collapsed else "",
+        ],
+        prefix=_MARK_HERE if n.is_current else _MARK_NONE,
+    )
+
+
+def _issue_line(p: ProcNode) -> str:
+    return f"        {_exe(p.cmd) or 'process'}  pid {p.pid}  {p.cpu}  {p.rss}  <- {p.reason}"
+
+
+def _child_lines(n: SessionNode, expand: bool) -> list[str]:
+    lines = []
+    for c in shown_children(n, expand):
+        lines.append(_issue_line(c) if c.reason else f"        {c.pid}  {c.cmd}  {c.cpu}  {c.rss}")
+    if expand:
+        if n.collapsed:
+            lines.append("        " + helper_summary(n.collapsed, n.collapsed_names))
+        if n.children_hidden:
+            lines.append(f"        +{n.children_hidden} more processes")
+    return lines
+
+
+def _same_project(name: str, wanted: str | None) -> bool:
+    if not wanted:
+        return False
+    return name.removesuffix("~").lower() == wanted.strip().removesuffix("~").lower()
 
 
 def _group_items(g: Group) -> list[_Item]:
@@ -181,7 +231,11 @@ def _total_line(t: TotalsView, width: int) -> str:
     return line
 
 
-def format_table(views: Views, width: int = 100) -> str:
+def format_table(
+    views: Views, width: int = 100, *, expand: bool = False, project: str | None = None
+) -> str:
+    """Plain-text table. Sessions are grouped by project, collapsed by default (children only
+    on an issue); `expand` shows every child, `project` expands that one project."""
     width = max(width, MIN_WIDTH)
     lines: list[str] = []
 
@@ -208,16 +262,16 @@ def format_table(views: Views, width: int = 100) -> str:
     lines.append("SESSIONS")
     if views.sessions:
         items: list[_Item] = []
-        for n in views.sessions:
-            items.append(_session_row(n))
-            items += [_proc_row(c, 2) for c in n.children]
-            if n.collapsed:
-                items.append("    " + helper_summary(n.collapsed, n.collapsed_names))
-            if n.children_hidden:
-                items.append(f"    +{n.children_hidden} more processes")
+        for g in views.projects:
+            flag = "  !" if g.issue else ""
+            items.append(f"  {g.name}  {g.summary}{flag}")
+            open_ = expand or _same_project(g.name, project)
+            for n in project_sessions(views, g):
+                items.append(_line_row(n))
+                items += _child_lines(n, open_)
         if views.sessions_hidden:
             items.append(f"  +{views.sessions_hidden} more sessions")
-        lines += _grid(_S_HEAD, items, _S_PRIO, {"TASK"}, width)
+        lines += _grid(_N_HEAD, items, _N_PRIO, {"TASK"}, width)[1:]  # no header row
     else:
         lines.append("  none")
 

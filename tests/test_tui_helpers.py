@@ -50,6 +50,12 @@ def lines(app):
     return app.dump().splitlines()
 
 
+def show_all(app):
+    """The helper rows live under an expanded project (`e`); these tests expand every project."""
+    app.state.expand_all = True
+    app._rebuild()
+
+
 def select(app, kind, key0):
     for i, it in enumerate(app.page.items):
         if it.kind == kind and it.key[1] == key0:
@@ -67,6 +73,7 @@ def test_summary_row_shown_and_helpers_hidden_by_default(tmp_path):
         app = FafoApp(path, refresh_s=0.25)
         async with app.run_test(size=(144, 40)) as pilot:
             await wait_read(pilot, app)
+            show_all(app)
             text = "\n".join(lines(app))
             assert "+3 helpers (sleep x3)" in text
             assert "+1 helpers (sleep x1)" in text
@@ -84,6 +91,7 @@ def test_enter_and_x_toggle_expansion_per_session(tmp_path):
         app = FafoApp(path, refresh_s=0.25)
         async with app.run_test(size=(144, 40)) as pilot:
             await wait_read(pilot, app)
+            show_all(app)
             select(app, "helpers", SID_A)
             await pilot.press("enter")
             await pilot.pause(0.1)
@@ -203,7 +211,7 @@ def test_hidden_helpers_are_counted_in_process_page_and_drill_in(tmp_path):
             app.state.toggle_expanded(SID_A)
             for page in (
                 tui.build_procs_page(app.views, "", app.state.expanded),
-                tui.build_sessions_page(app.views, set(), "", app.state.expanded),
+                tui.build_sessions_page(app.views, set(), "", app.state.expanded, expand_all=True),
             ):
                 texts = [str(i.a) for i in page.items if i.kind == "more"]
                 assert "+44 more helpers not shown" in texts
@@ -241,6 +249,7 @@ def test_helper_rows_in_the_running_pane_fit_the_width(tmp_path, size):
         app = FafoApp(path, refresh_s=0.25)
         async with app.run_test(size=size) as pilot:
             await wait_read(pilot, app)
+            show_all(app)
             text = lines(app)
             assert any("helpers" in ln for ln in text)
             assert max(len(ln) for ln in text) <= size[0]

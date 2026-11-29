@@ -20,6 +20,8 @@ Several local LLM servers: `llms` is a list of the same objects `llm` holds, eac
 
 Quota levels: a `quota` row may carry `windows` (each `name`, `text`, `stale` and `level`) and a row `level`. `level` is "ok" (below 60 percent used), "warn" (60 to under 85) or "crit" (85 and above), computed by view.quota_level. The key is absent when the percent is unknown. Additive: the schema stays 2.
 
+Project groups (additive; schema stays 2): `projects` lists each project in display order with `name`, `summary` (`7 sessions: 2 busy, 4 idle, 1 unknown`), `total`, `issue`, `busy`, `pids` (the shown sessions, in order) and `hidden`. Each session may carry `label` (the name, with the pid when two share it), `cpu_total` and `rss_total` (the session and all its processes), `issue` (`python 96%`, or empty) and `issue_children` (only the processes over a limit, each with a `reason`). The collapsed-by-default choice is made once, in view.shown_children; the pane lists `issue_children` unless the person expanded the project, then `children`. A reader that does not know these keys draws the flat list.
+
 SIZE RULE: the file ALWAYS fits MAX_BYTES (2 MiB), measured on the encoded bytes. The file is
 encoded with ensure_ascii=True, so it is pure ASCII and bytes equal characters, a non-ASCII
 character costs 6 bytes (12 for a character outside the BMP) and the measurement counts that.

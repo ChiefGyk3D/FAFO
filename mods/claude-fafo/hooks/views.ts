@@ -11,6 +11,8 @@ export const MAX_INDEX = 2000
 export const MAX_GROUPS = 50
 export const MAX_LIST = 100
 export const MAX_HELPER_NAMES = 3
+export const MAX_ISSUE_CHILDREN = 8
+export const MAX_PROJECTS = 200
 
 const CAP = 160
 
@@ -73,6 +75,8 @@ export type Child = {
   stale: boolean
   age: string
   sessionId: string
+  // Why the collector flagged this process (over a cpu or memory limit); '' when it is healthy.
+  reason: string
 }
 
 export type Sess = {
@@ -95,6 +99,22 @@ export type Sess = {
   // Boring helper processes the collector folded into one summary (absent in older files).
   collapsed: number
   collapsedNames: string[]
+  // Collapsed Sessions block fields (absent in older files, then '' and []).
+  label: string
+  cpuTotal: string
+  rssTotal: string
+  issue: string
+  issueChildren: Child[]
+}
+
+// One project's sessions, in display order, written by the collector (view.project groups).
+export type Project = {
+  name: string
+  summary: string
+  total: number
+  issue: boolean
+  pids: number[]
+  hidden: number
 }
 
 export type Group = { name: string; procs: Child[]; sessions: Sess[]; hidden: number }
@@ -155,6 +175,8 @@ export type Views = {
   host: string[]
   sessions: Sess[]
   sessionsHidden: number
+  // null when the file predates project groups: the pane then draws the flat list as before.
+  projects: Project[] | null
   unattached: Group[]
   llm: Llm | null // the first server (the field older files carry alone)
   llms: Llm[]
@@ -196,6 +218,7 @@ function child(o: Record<string, unknown>): Child {
     stale: o.stale === true,
     age: clean(o.age, 12),
     sessionId: clean(o.session_id, 80),
+    reason: clean(o.reason, 40),
   }
 }
 
@@ -224,6 +247,27 @@ function sess(o: Record<string, unknown>): Sess {
           .map(n => clean(n, 40))
           .filter(n => n !== '')
       : [],
+    label: clean(o.label, 80),
+    cpuTotal: clean(o.cpu_total, 12),
+    rssTotal: clean(o.rss_total, 12),
+    issue: clean(o.issue, 80),
+    issueChildren: rows(o.issue_children, MAX_ISSUE_CHILDREN).map(child),
+  }
+}
+
+function projectOf(o: Record<string, unknown>): Project {
+  return {
+    name: clean(o.name, 60),
+    summary: clean(o.summary, 100),
+    total: Math.max(0, Math.floor(num(o.total) ?? 0)),
+    issue: o.issue === true,
+    pids: Array.isArray(o.pids)
+      ? o.pids
+          .slice(0, MAX_SESSIONS)
+          .map(pidOf)
+          .filter((p): p is number => p !== null)
+      : [],
+    hidden: Math.max(0, Math.floor(num(o.hidden) ?? 0)),
   }
 }
 
@@ -265,6 +309,7 @@ export function parseViews(text: string): ParseResult {
       : [],
     sessions: rows(top.sessions, MAX_SESSIONS).map(sess),
     sessionsHidden: Math.max(0, Math.floor(num(top.sessions_hidden) ?? 0)),
+    projects: Array.isArray(top.projects) ? rows(top.projects, MAX_PROJECTS).map(projectOf) : null,
     unattached: rows(top.unattached, MAX_GROUPS).map(g => ({
       name: clean(g.name, 40),
       procs: rows(g.procs, MAX_CHILDREN).map(child),

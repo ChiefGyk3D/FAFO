@@ -4,13 +4,12 @@ sources: claude ok 2s  runners stale 6s
 you are here: src-2 | beta-service | input needed | pid 200 | waiting
 
 SESSIONS
-  PID    NAME   PROJECT       TASK               STATE      ELAPSED  CPU  AGENT   BRANCH  RSS
-* 200    src-2  beta-service  input needed       waiting    1h12m    3%   claude  main    512M
-    201                       ruff check                             1%   claude          10M
-  100    src-1  reach-alpha   PR 482 review fix  busy       1h12m    3%   claude  wt-482  512M
-    101                       pytest -q                              1%   claude          10M
-    102                       git log                                1%   claude          10M
-  300    src-3  gamma-tool                       idle ~40s  1h12m    3%   claude  main    512M
+  reach-alpha  1 session: busy
+    src-1        busy       PR 482 review fix  1h12m  cpu 5%  532M
+  beta-service  1 session: waiting
+  > src-2        waiting    input needed       1h12m  cpu 4%  522M
+  gamma-tool  1 session: idle
+    src-3        idle ~40s                     1h12m  cpu 3%  512M
 
 UNATTACHED
   PID   NAME       PROJECT  TASK        STATE  ELAPSED  CPU  AGENT    BRANCH  RSS

@@ -1,9 +1,10 @@
 // Turns parsed views into plain text lines that fit a width. Pure: no engine calls.
 // Every line is cut to the width in terminal cells, so the pane never overflows.
 import { findOwn } from './views'
-import type { Child, Group, QuotaRow, QuotaLevel, Sess, Views } from './views'
+import type { Child, Group, Project, QuotaRow, QuotaLevel, Sess, Views } from './views'
 
-export type Line = { text: string; color?: string; dim?: boolean; bold?: boolean }
+// `press` marks a project header: the pane draws it as a Button that toggles that project.
+export type Line = { text: string; color?: string; dim?: boolean; bold?: boolean; press?: string }
 
 export type Shown = {
   views: Views | null
@@ -12,6 +13,8 @@ export type Shown = {
   goodAtMs: number | null
   // One short sanitized sentence about the last refresh, or null when it went well.
   note: string | null
+  // Project names the person expanded (pane state); collapsed by default.
+  expanded?: ReadonlySet<string>
 }
 
 const ELLIPSIS = '…'
@@ -178,11 +181,141 @@ function procCell(c: Child): Record<string, string> {
   }
 }
 
-function bodyLines(views: Views, ownId: string | null, w: number): Line[] {
+// The first word of a command, without its directory: `python` for `/usr/bin/python x.py`.
+function exeName(cmd: string): string {
+  const first = cmd.split(' ')[0] ?? ''
+  return first.slice(first.lastIndexOf('/') + 1) || 'process'
+}
+
+const lineCols: Col[] = [
+  { key: 'name', min: 6, max: 24 },
+  { key: 'flag', min: 4, max: 18 },
+  { key: 'state', min: 5, max: 8 },
+  { key: 'task', min: 10, max: 30, flex: true },
+  { key: 'elapsed', min: 3, max: 8 },
+  { key: 'cpu', min: 5, max: 9 },
+  { key: 'rss', min: 3, max: 7 },
+  { key: 'helpers', min: 9, max: 12 },
+]
+
+function lineCell(s: Sess, mark: string): Record<string, string> {
+  return {
+    name: mark + (s.label || s.name || s.sessionId || '?'),
+    flag: s.issue ? `! ${s.issue}` : '',
+    state: s.state || 'unknown',
+    task: s.task,
+    elapsed: s.elapsed,
+    cpu: s.cpuTotal ? `cpu ${s.cpuTotal}` : '',
+    rss: s.rssTotal,
+    helpers: s.collapsed > 0 ? `${s.collapsed} helpers` : '',
+  }
+}
+
+function issueLine(c: Child, w: number): Line {
+  const pid = c.pid === null ? '' : `  pid ${c.pid}`
+  const text = `      ${exeName(c.cmd)}${pid}  ${c.cpu}  ${c.rss}  <- ${c.reason}`
+  return { text: fit(text, w), color: 'error', dim: c.stale }
+}
+
+type Entry = { lines: Line[]; keep: boolean; isSession: boolean }
+
+// Sessions grouped by project: a header (a Button), one line per session, and child lines only
+// for a flagged session, or every child once the person expanded the project. When the lines
+// do not fit `room`, plain session lines are dropped from the end first; project headers, the
+// own session and flagged sessions are kept, and a `+N more sessions` line says how many.
+function projectBody(views: Views, projects: Project[], ownId: string | null, w: number,
+  expanded: ReadonlySet<string>, room: number, tail: number): Line[] {
+  const byPid = new Map<number, Sess>()
+  for (const s of views.sessions) if (s.pid !== null) byPid.set(s.pid, s)
+  const listed = projects.flatMap(p => p.pids.map(pid => byPid.get(pid)).filter((s): s is Sess => !!s))
+  const flagAny = listed.some(s => s.issue !== '')
+  const defs = flagAny ? lineCols : lineCols.filter(c => c.key !== 'flag')
+  const avail = Math.max(1, w - 2)
+  const sc = pickColumns(defs, listed.map(s => lineCell(s, '')), avail)
+  const pc = pickColumns(procCols, listed.flatMap(s => s.children).map(procCell), Math.max(1, w - 4))
+
+  const entries: Entry[] = []
+  for (const p of projects) {
+    const members = p.pids.map(pid => byPid.get(pid)).filter((s): s is Sess => !!s)
+    const open = expanded.has(p.name)
+    const glyph = open ? '▾' : '▸'
+    const head = `${glyph} ${p.name}  ${p.summary}${p.issue ? '  !' : ''}`
+    entries.push({
+      lines: [{ text: fit(head, w), bold: true, color: p.issue ? 'error' : undefined, press: p.name }],
+      keep: true,
+      isSession: false,
+    })
+    for (const s of members) {
+      const isOwn = ownId !== null && s.sessionId === ownId
+      const out: Line[] = [{
+        text: fit((isOwn ? '> ' : '  ') + render(sc, lineCell(s, '')), w),
+        color: isOwn ? 'claude' : s.issue ? 'error' : STATE_COLOR[s.state],
+        bold: isOwn,
+        dim: s.stale,
+      }]
+      const kids = open ? s.children : s.issueChildren
+      for (const c of kids) {
+        out.push(c.reason !== ''
+          ? issueLine(c, w)
+          : { text: fit('    ' + render(pc, procCell(c)), w), dim: c.stale || s.stale })
+      }
+      if (open && s.childrenHidden > 0) out.push({ text: fit(`    +${s.childrenHidden} more`, w), dim: true })
+      if (open && s.collapsed > 0) {
+        const names = s.collapsedNames.length > 0 ? ` (${s.collapsedNames.join(', ')})` : ''
+        out.push({ text: fit(`    +${s.collapsed} helpers${names}`, w), dim: true })
+      }
+      entries.push({ lines: out, keep: isOwn || s.issue !== '', isSession: true })
+    }
+  }
+  let total = entries.reduce((n, e) => n + e.lines.length, 0)
+  let dropped = 0
+  for (let i = entries.length - 1; i >= 0 && total + tail + (dropped > 0 ? 1 : 0) > room; i--) {
+    const e = entries[i]
+    if (e && e.isSession && !e.keep) {
+      total -= e.lines.length
+      dropped += 1
+      e.lines = []
+    }
+  }
+  const out = entries.flatMap(e => e.lines)
+  const more = dropped + views.sessionsHidden
+  if (more > 0) out.push({ text: fit(`  +${more} more sessions`, w), dim: true })
+  return out
+}
+
+// Unattached groups: their sessions and loose processes, with the issue marker on a process
+// that is over a limit.
+function groupLines(groups: Group[], w: number): Line[] {
+  const sc = pickColumns(sessCols, groups.flatMap(g => g.sessions).map(s => sessCell(s, '')), Math.max(1, w - 2))
+  const pc = pickColumns(procCols, groups.flatMap(g => g.procs).map(procCell), Math.max(1, w - 4))
+  const out: Line[] = []
+  for (const g of groups) {
+    out.push({ text: fit(g.name || 'OTHER', w), bold: true })
+    for (const s of g.sessions) {
+      out.push({ text: fit('  ' + render(sc, sessCell(s, '')), w), color: STATE_COLOR[s.state], dim: s.stale })
+    }
+    for (const c of g.procs) {
+      out.push(c.reason !== ''
+        ? { ...issueLine(c, w), text: fit('  ' + render(pc, procCell(c)) + `  ! ${c.reason}`, w) }
+        : { text: fit('  ' + render(pc, procCell(c)), w), dim: c.stale })
+    }
+    if (g.hidden > 0) out.push({ text: fit(`  +${g.hidden} more`, w), dim: true })
+  }
+  return out
+}
+
+function bodyLines(views: Views, ownId: string | null, w: number,
+  expanded: ReadonlySet<string> = new Set(), room = Number.MAX_SAFE_INTEGER): Line[] {
+  const groups: Group[] = views.unattached.filter(g => g.procs.length + g.sessions.length > 0)
+  if (views.projects !== null && views.projects.length > 0) {
+    const tail = groups.reduce((n, g) => n + 1 + g.sessions.length + g.procs.length + (g.hidden > 0 ? 1 : 0), 0)
+    const head: Line[] = [{ text: fit('SESSIONS', w), bold: true }]
+    return [...head, ...projectBody(views, views.projects, ownId, w, expanded, room - 1, tail),
+      ...groupLines(groups, w)]
+  }
   const all: Sess[] = [...views.sessions]
   const own = ownId ? all.findIndex(s => s.sessionId === ownId) : -1
   if (own > 0) all.unshift(...all.splice(own, 1))
-  const groups: Group[] = views.unattached.filter(g => g.procs.length + g.sessions.length > 0)
 
   const sessRows = [...all, ...groups.flatMap(g => g.sessions)]
   const avail = Math.max(1, w - 2)
@@ -309,8 +442,10 @@ export function buildLines(shown: Shown, w: number, rowsMax: number): Line[] {
   if (views.host.length > 0) head.push({ text: fit(views.host.join(' '), w), dim: collectorDown })
 
   const stale = collectorDown
-  const body = bodyLines(views, ownId, w).map(l => (stale ? { ...l, dim: true } : l))
   const room = rowsMax - head.length
+  const body = bodyLines(views, ownId, w, shown.expanded ?? new Set<string>(), room).map(l =>
+    stale ? { ...l, dim: true } : l,
+  )
   let lines: Line[]
   if (body.length <= room) {
     lines = [...head, ...body]

@@ -70,6 +70,28 @@ def run(capfdbinary, *argv):
 # ---- output equals the view model ---------------------------------------------------------
 
 
+def test_table_expand_and_project_flags(tmp_path, capfdbinary):
+    p = tmp_path / "state" / "snapshot.json"
+    kids = [Proc(11, 1, 100, "claude", "pytest -q", 1.0, 1024, NOW - 5),
+            Proc(21, 1, 200, "claude", "ruff check", 1.0, 1024, NOW - 5)]
+    write_snapshot(p, snap_with(sess(100, SID_A, "src-1"), sess(200, SID_B, "src-2", "beta-proj"),
+                                procs=kids))
+    base = ("table", "--snapshot", str(p), "--width", "120")
+    _, plain, _, _ = run(capfdbinary, *base)
+    assert "pytest -q" not in plain and "ruff check" not in plain
+    _, every, _, _ = run(capfdbinary, *base, "--expand")
+    assert "pytest -q" in every and "ruff check" in every
+    _, one, _, _ = run(capfdbinary, *base, "--project", "beta-proj")
+    assert "ruff check" in one and "pytest -q" not in one
+
+
+@pytest.mark.parametrize("bad", ["", "x" * 65, "a" + ESC + "b"])
+def test_table_project_flag_refuses_bad_names(snap_path, capfdbinary, bad):
+    with pytest.raises(SystemExit):
+        cli.main(["table", "--snapshot", str(snap_path), "--project", bad])
+    capfdbinary.readouterr()
+
+
 def test_table_matches_format_table(snap_path, capfdbinary):
     code, out, _, _ = run(capfdbinary, "table", "--snapshot", str(snap_path), "--width", "90")
     assert code == 0
