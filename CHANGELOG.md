@@ -9,6 +9,11 @@ release may change behavior, and the notes say so.
 
 ### Added
 
+- Runner keep-awake facts, opt-in per runner host with `keepawake = true` (needs `ssh`): the
+  live logind `HandleLidSwitch` value, the Wi-Fi power save state and the `ActiveState` of the
+  `ra-runner-egress.service` unit. One fixed read-only ssh call, validated shapes, `unknown` when
+  unreadable. Carried on each runner row in the snapshot as `lid`, `wifi` and `egress`. Older
+  snapshots still read (as not checked). An older reader refuses a snapshot with these fields.
 - `fafo events`, a quiet change monitor. It prints one line per session that appears or goes
   idle, per source that goes down or recovers, and per quota threshold (60 or 85 percent)
   crossed upward. It prints nothing when nothing changes, is capped at 6 lines a minute, reads
