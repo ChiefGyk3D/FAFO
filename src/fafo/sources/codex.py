@@ -32,6 +32,7 @@ from typing import Any
 import psutil
 
 from ..activity import ActivityTracker, observe_activity
+from ..filemodes import here_bits_ok
 from ..model import Proc, Session, Stamped
 from ..proccache import ProcCache
 from ..redact import redact_argv, sanitize_text
@@ -122,7 +123,7 @@ def _parse_here(data: bytes, name: str) -> HereRecord | None:
     return HereRecord(ppid, sid, started)
 
 
-def _read_here_file(dfd: int, name: str) -> HereRecord | None:
+def _read_here_file(dfd: int, name: str, strict: bool = False, cache: dict | None = None) -> HereRecord | None:
     try:
         fd = os.open(
             name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dfd
@@ -133,7 +134,7 @@ def _read_here_file(dfd: int, name: str) -> HereRecord | None:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode) or st.st_uid != _euid():
             return None
-        if st.st_mode & 0o077 or st.st_size > MAX_HERE_BYTES:
+        if not here_bits_ok(st, strict, cache=cache) or st.st_size > MAX_HERE_BYTES:
             return None
         data = _read_capped(fd)
     except OSError:
@@ -143,7 +144,9 @@ def _read_here_file(dfd: int, name: str) -> HereRecord | None:
     return None if data is None else _parse_here(data, name)
 
 
-def read_here_dir(directory: Path | str | None, pids: Iterable[int]) -> list[HereRecord]:
+def read_here_dir(
+    directory: Path | str | None, pids: Iterable[int], strict: bool = False
+) -> list[HereRecord]:
     """Records for exactly these (live) pids; anything doubtful is skipped (fail closed).
 
     The directory is opened without following a final symlink and checked on the descriptor
@@ -165,11 +168,16 @@ def read_here_dir(directory: Path | str | None, pids: Iterable[int]) -> list[Her
         return []
     try:
         st = os.fstat(dfd)
-        if not stat.S_ISDIR(st.st_mode) or st.st_uid != _euid() or st.st_mode & 0o077:
+        cache: dict = {}  # group lookups, for this pass only
+        if (
+            not stat.S_ISDIR(st.st_mode)
+            or st.st_uid != _euid()
+            or not here_bits_ok(st, strict, cache=cache)
+        ):
             return []
         out: list[HereRecord] = []
         for pid in wanted:
-            rec = _read_here_file(dfd, f"{pid}.json")
+            rec = _read_here_file(dfd, f"{pid}.json", strict, cache)
             if rec is not None:
                 out.append(rec)
         return out
@@ -475,7 +483,9 @@ class CodexSource:
         value_flags: frozenset[str] | None = None,
         here_dir: Path | None = None,
         tracker: ActivityTracker | None = None,
+        strict_file_modes: bool = False,
     ) -> None:
+        self._strict_file_modes = strict_file_modes
         self._tracker = tracker if tracker is not None else ActivityTracker()
         self._here_dir = here_dir
         self._args_mode = args_mode
@@ -486,9 +496,10 @@ class CodexSource:
 
     def collect(self, ctx: Ctx) -> SourceResult:
         here_dir = self._here_dir
+        strict = self._strict_file_modes
         return collect_procs(
             self._lister, is_codex, "codex", self._show_args, self._cache, args_mode=self._args_mode,
             value_flags=self._value_flags, now=ctx.clock(), tracker=self._tracker,
-            here=(lambda pids: read_here_dir(here_dir, pids)) if here_dir is not None else None,
+            here=(lambda pids: read_here_dir(here_dir, pids, strict)) if here_dir is not None else None,
         )
 

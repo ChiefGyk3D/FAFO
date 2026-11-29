@@ -310,7 +310,7 @@ def test_reader_refuses_fifo_without_hanging(tmp_path):
 
 
 @pytest.mark.parametrize("mode", [0o644, 0o660, 0o604, 0o606, 0o777])
-def test_reader_refuses_group_or_other_access(tmp_path, mode):
+def test_reader_refuses_group_or_other_access(tmp_path, mode, shared_group):
     d = make_dir(tmp_path)
     put(d, 21, mode=mode)
     assert rd(d) == []

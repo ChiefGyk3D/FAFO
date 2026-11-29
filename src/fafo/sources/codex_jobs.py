@@ -33,6 +33,7 @@ import re
 import stat
 from datetime import UTC, datetime
 
+from fafo.filemodes import write_bits_ok
 from fafo.model import JobRow, JobSummary
 from fafo.redact import masked_text
 from fafo.source import Ctx, SourceResult
@@ -99,12 +100,12 @@ def _pairs(items):
     return out
 
 
-def _read_fd(fd: int) -> bytes:
+def _read_fd(fd: int, strict: bool = False, cache: dict | None = None) -> bytes:
     st = os.fstat(fd)
     if (
         not stat.S_ISREG(st.st_mode)
         or st.st_uid != os.geteuid()
-        or stat.S_IMODE(st.st_mode) & (stat.S_IWGRP | stat.S_IWOTH)
+        or not write_bits_ok(st, strict, cache=cache)
         or st.st_size > MAX_FILE_BYTES
     ):
         raise _Bad
@@ -307,7 +308,9 @@ class CodexJobsSource:
         window_minutes: int = DEFAULT_WINDOW_MIN,
         show_titles: bool = False,
         pid_alive=_pid_alive,
+        strict_file_modes: bool = False,
     ) -> None:
+        self.strict_file_modes = strict_file_modes
         self.jobs_dir = jobs_dir
         self.window_s = float(window_minutes) * 60.0
         self.show_titles = show_titles
@@ -340,6 +343,7 @@ class CodexJobsSource:
                 found, extra, invalid = _candidates(root_fd)
             except OSError:
                 return SourceResult(status="absent")
+            modes_cache: dict = {}  # group lookups, for this pass only
             counts = {"running": 0, "done": 0, "failed": 0}
             rows: list[tuple[int, float, JobRow]] = []
             for _mtime, sub, fname in found[:MAX_READ]:
@@ -349,7 +353,7 @@ class CodexJobsSource:
                     invalid += 1
                     continue
                 try:
-                    job = _parse(_read_fd(fd))
+                    job = _parse(_read_fd(fd, self.strict_file_modes, modes_cache))
                 except (_Bad, OSError):
                     invalid += 1
                     continue

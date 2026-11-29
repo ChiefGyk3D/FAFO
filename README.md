@@ -291,7 +291,7 @@ Codex plugin jobs (`[sources.codex_jobs]`): shows running jobs and jobs finished
 done and failed counts. `jobs_dir` is required: the folder holding the plugin's
 `<id>/jobs/*.json` folders (one level) or the job files directly. A running job counts only while
 its `pid` is alive. Job files are untrusted: each is opened without following links and must be a
-regular file you own, not group or world writable, at most 64 KB, with a known `status`;
+regular file you own, not world writable, at most 64 KB, with a known `status`;
 anything else is counted as unreadable and never shown. At most 512 directory entries are
 examined and 64 rows kept; the rest are counted. A `*.json` entry whose status cannot be read
 is counted as unreadable, and each folder the budget does not reach counts as not examined.
@@ -308,8 +308,16 @@ a `call_start` row dated today has no `call_end` row with the same `call_id`. Th
 are read, from at most 1 MiB at the end of the file; a line over 4096 bytes is invalid and never
 parsed. `job` labels are cut to 40 characters and credential-masked; prompt text is never read.
 A missing file means nothing recorded. The file is opened without following links and must be a
-regular file you own, not group or world writable; anything else is refused and the source reports
+regular file you own, not world writable; anything else is refused and the source reports
 absent. The snapshot gains an optional `ledger` key, present only when this source ran.
+
+Group-writable files (Codex jobs, the ledger and the `codex-here` records): a file with the group
+write bit is accepted only when its group is private to you: it is your effective group, lists no
+other member, and no other account has it as primary group. This covers a umask of 0002 on a
+system that gives each user a private group. A world-writable file is always refused, and a failed
+lookup refuses. Set `strict_file_modes = true` in the source's table (`codex`, `codex_jobs` or
+`ledger`) to refuse any group-writable file. Files that hold a secret (the token file, the
+snapshot and the usage cache) are not affected and stay strict.
 
 Shown titles are free text and masking is best effort. It covers token shapes, `key=value` and
 flag-value forms (`--token value`, including values split by tabs, newlines or other control

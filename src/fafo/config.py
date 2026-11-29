@@ -61,13 +61,13 @@ SECRET_WORDS = ("token", "password", "secret", "key")
 OPTION_KEYS: dict[str, frozenset[str]] = {
     "claude": frozenset({"sessions_dir", "task_labels"}),
     "claude_quota": frozenset({"usage_cache"}),
-    "codex": frozenset({"active_cpu_pct"}),
+    "codex": frozenset({"active_cpu_pct", "strict_file_modes"}),
     "codex_quota": frozenset({"codex_home", "stale_after_s"}),
     "ollama": frozenset({"url", "admission_log", "servers"}),
     "runners": frozenset({"repos", "token_env", "token_file", "hosts"}),
     "copilot": frozenset({"repos", "session_paths", "token_env", "token_file"}),
-    "codex_jobs": frozenset({"jobs_dir", "window_minutes", "show_titles"}),
-    "ledger": frozenset({"ledger_path"}),
+    "codex_jobs": frozenset({"jobs_dir", "window_minutes", "show_titles", "strict_file_modes"}),
+    "ledger": frozenset({"ledger_path", "strict_file_modes"}),
 }
 HOST_KEYS = frozenset({"name", "ssh", "key_path", "repos", "keepawake"})
 MAX_PATH_LEN = 4096
@@ -302,7 +302,7 @@ def _parse_options(source: str, body: dict) -> dict[str, Any]:
             if type(v) is not int or not 1 <= v <= 1440:
                 raise _bad(n, "must be a whole number of minutes from 1 to 1440")
             out[k] = v
-        elif k == "show_titles":
+        elif k in ("show_titles", "strict_file_modes"):
             if type(v) is not bool:
                 raise _bad(n, "must be true or false")
             out[k] = v

@@ -95,6 +95,7 @@ def _codex(scfg: SourceCfg, cfg: Config, env: Mapping[str, str]) -> Source:
         args_mode=cfg.args_mode,
         value_flags=cfg.show_value_args,
         here_dir=cfg.snapshot_path.parent / "codex-here",
+        strict_file_modes=scfg.options.get("strict_file_modes", False),
     )
 
 
@@ -104,12 +105,13 @@ def _codex_jobs(scfg: SourceCfg, cfg: Config, env: Mapping[str, str]) -> Source:
         str(_path(d)),
         window_minutes=scfg.options.get("window_minutes", 60),
         show_titles=scfg.options.get("show_titles", False),
+        strict_file_modes=scfg.options.get("strict_file_modes", False),
     )
 
 
 def _ledger(scfg: SourceCfg, cfg: Config, env: Mapping[str, str]) -> Source:
     p = _need("ledger", "ledger_path", scfg)
-    return LedgerSource(str(_path(p)))
+    return LedgerSource(str(_path(p)), scfg.options.get("strict_file_modes", False))
 
 
 def _codex_quota(scfg: SourceCfg, cfg: Config, env: Mapping[str, str]) -> Source:

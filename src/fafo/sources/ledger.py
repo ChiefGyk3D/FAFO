@@ -26,6 +26,7 @@ import os
 import stat
 from datetime import datetime
 
+from fafo.filemodes import write_bits_ok
 from fafo.model import InflightCall, LedgerSummary
 from fafo.redact import masked_text
 from fafo.source import Ctx, SourceResult
@@ -66,7 +67,7 @@ def _call_id(value: object) -> str | None:
     return value
 
 
-def _open_ledger(path: str) -> int | None:
+def _open_ledger(path: str, strict: bool = False) -> int | None:
     """Descriptor of a regular, owned, not group or world writable file; None when missing.
     Raises OSError when refused (a symlink, a directory, a bad owner or mode)."""
     try:
@@ -78,7 +79,7 @@ def _open_ledger(path: str) -> int | None:
         if (
             not stat.S_ISREG(st.st_mode)
             or st.st_uid != os.geteuid()
-            or stat.S_IMODE(st.st_mode) & (stat.S_IWGRP | stat.S_IWOTH)
+            or not write_bits_ok(st, strict)
         ):
             raise OSError("refused")
     except BaseException:
@@ -120,13 +121,14 @@ def _row(raw: bytes) -> dict | None:
 class LedgerSource:
     name = "ledger"
 
-    def __init__(self, ledger_path: str) -> None:
+    def __init__(self, ledger_path: str, strict_file_modes: bool = False) -> None:
         self.ledger_path = ledger_path
+        self.strict_file_modes = strict_file_modes
 
     def collect(self, ctx: Ctx) -> SourceResult:
         now = ctx.clock()
         try:
-            fd = _open_ledger(self.ledger_path)
+            fd = _open_ledger(self.ledger_path, self.strict_file_modes)
         except OSError:
             ctx.log.warning("ledger: refused (not a regular file owned by this user, or writable by others)")
             return SourceResult(status="absent")

@@ -187,3 +187,32 @@ def pytest_terminal_summary(terminalreporter):
         terminalreporter.write_line(
             f"readiness attempts: ready={ready} not_ready={len(READINESS_LOG) - ready}"
         )
+
+
+class _SharedGroupDb:
+    """A group lookup that says the group has another member, so a group-writable file is refused."""
+
+    def euid(self):
+        import os
+        return os.geteuid()
+
+    def egid(self):
+        import os
+        return os.getegid()
+
+    def username(self):
+        return "me"
+
+    def members_of(self, gid):
+        return ["someone-else"]
+
+    def passwd_gid_uids(self, gid):
+        return iter(())
+
+
+@pytest.fixture
+def shared_group(monkeypatch):
+    """Make every group look shared, whatever the machine's own groups are."""
+    from fafo import filemodes
+
+    monkeypatch.setattr(filemodes, "SYSTEM_DB", _SharedGroupDb())
