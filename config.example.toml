@@ -91,7 +91,7 @@ enabled = true
 
 #@ BEGIN example
 ## Codex quota: the 5-hour and weekly rate-limit windows (percent used, resets in) that Codex
-## records in its newest session rollout file. On by default (owner decision 2026-11-28); to turn
+## records in its newest session rollout file. On by default (decided 2026-11-28); to turn
 ## it off, set enabled = false in this table. An absent Codex home is reported as absent, not as an error.
 ## Rollout files are your private conversations, so this source reads only the last 64 KB of
 ## the ONE newest file, keeps only the three numbers per window (window length, percent used,
