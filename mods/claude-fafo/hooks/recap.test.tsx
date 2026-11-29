@@ -469,3 +469,20 @@ test('guard bites: when redact fails no model call is made with raw text', async
   expect((await texts(ui)).join('\n').includes(SECRET)).toBe(false)
   await ui.unmount()
 })
+
+test('a new turn retires the old summary: a failed new call shows the last prompt, not the old summary', async ($, on) => {
+  const { clock } = await boot($, on, {
+    messages: () => [user('typed prompt')],
+    complete: (_p, n) => (n === 1 ? answer('Old summary.') : undefined),
+  })
+  await turn($)
+  await settle(clock)
+  let ui = await draw($)
+  expect((await texts(ui))[0]).toBe('recap: Old summary.')
+  await ui.unmount()
+  await turn($)
+  await settle(clock)
+  ui = await draw($)
+  expect((await texts(ui))[0]).toBe('recap: typed prompt')
+  await ui.unmount()
+})

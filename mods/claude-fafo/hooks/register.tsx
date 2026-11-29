@@ -267,7 +267,9 @@ async function runSummary($: EngineInterface, seq: number, signal: AbortSignal):
 // Debounced and single flight: each main-chat turn supersedes the one before it.
 function scheduleSummary($: EngineInterface): void {
   if (!state.isSummaryOn) return
-  dropSummaryRequest()
+  // the new turn retires the older summary: the last prompt shows until the new result arrives
+  dropSummary()
+  $.ui.invalidate('ui.render')
   const seq = state.summarySeq
   const ctl = new AbortController()
   state.summaryCtl = ctl
@@ -277,15 +279,6 @@ function scheduleSummary($: EngineInterface): void {
       void e // the call failed: the last-prompt recap stays
     })
   })
-}
-
-// Supersedes an earlier request without clearing the text on screen.
-function dropSummaryRequest(): void {
-  state.summarySeq += 1
-  state.summaryTimer?.cancel()
-  state.summaryTimer = null
-  state.summaryCtl?.abort()
-  state.summaryCtl = null
 }
 
 function recapText(): string | null {
