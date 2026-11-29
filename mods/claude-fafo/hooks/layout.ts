@@ -20,7 +20,7 @@ export type Line = {
 export const ALL_HOTKEY = 'a'
 
 // The pane scrolls with the engine's keys; the project headers are Buttons on the focus ring.
-export const KEY_HINT = 'Tab/arrows: next project | Enter: open or fold | PgUp/PgDn: scroll'
+export const KEY_HINT = 'Tab: next project | Enter: open or fold | arrows, PgUp/PgDn: scroll'
 
 export type Shown = {
   views: Views | null
@@ -211,7 +211,7 @@ export function kindLabel(c: Child): string {
   if (exe === 'node' || exe === 'nodejs' || exe === 'bun' || exe === 'deno') return 'node'
   if (/^python[0-9.]*$/.test(exe)) return 'python'
   if (SHELLS.has(exe)) return 'shell'
-  return c.agent === 'claude' ? '' : 'helper'
+  return 'helper'
 }
 
 function procCell(c: Child): Record<string, string> {
