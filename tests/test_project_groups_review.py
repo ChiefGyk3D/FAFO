@@ -143,3 +143,36 @@ def test_export_trim_keeps_projects_in_step_with_the_remaining_sessions(monkeypa
 def test_project_key_is_a_fixed_sha256_prefix_of_source_and_full_name():
     key = gkey(build_views(snap([sess(10, "s1", "alpha")]), NOW), "alpha")
     assert key == "8c38d7e35593"
+
+
+# ---- `--project` names one project, not a display label ---------------------------------------
+
+
+def twin_snapshot():
+    a, b = "q" * 64 + "-a", "q" * 64 + "-b"
+    s = snap([sess(1, "a", a), sess(2, "b", b)], [proc(11, 1, "tool-a"), proc(21, 2, "tool-b")])
+    return s, a, b
+
+
+def test_project_flag_takes_the_full_value_or_the_stable_key():
+    s, a, b = twin_snapshot()
+    v = build_views(s, NOW)
+    keys = {g.key for g in v.projects}
+    out = format_table(v, 200, project=a)  # the full value, exact
+    assert "tool-a" in out and "tool-b" not in out
+    out = format_table(v, 200, project=sorted(keys)[0])  # the stable key
+    assert out.count("tool-a") + out.count("tool-b") == 1
+
+
+def test_an_ambiguous_display_name_expands_nothing_and_lists_the_keys():
+    s, _, _ = twin_snapshot()
+    v = build_views(s, NOW)
+    shown = v.projects[0].name  # the capped label both groups share
+    out = format_table(v, 200, project=shown)
+    assert "tool-a" not in out and "tool-b" not in out
+    assert "ambiguous" in out and all(g.key in out for g in v.projects)
+
+
+def test_a_unique_display_name_still_matches():
+    v = build_views(snap([sess(1, "a", "alpha")], [proc(11, 1, "tool-a")]), NOW)
+    assert "tool-a" in format_table(v, 200, project="alpha")

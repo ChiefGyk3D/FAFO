@@ -48,7 +48,7 @@ first, then the most recently started. When there are more sessions than the dis
 current and flagged sessions are kept and a `+N more sessions` line gives the hidden count. The
 limits are constants in `src/fafo/render/view.py` (`CHILD_CPU_ISSUE_PCT`, `CHILD_MEM_ISSUE_MB`),
 not settings. To see every process, folded helpers included: `fafo table --expand` (all projects) or
-`fafo table --project NAME` (every project with that name). A source that is down shows in the down line at the
+`fafo table --project NAME` (one project: NAME is its full name or its stable key from `views.json`; a shown name that fits two projects expands neither and lists their keys). A source that is down shows in the down line at the
 top, never as a flag on a session. The unattached groups (Codex, Gemini, other, Copilot cloud)
 keep their own list and mark a process over a limit with `! cpu 80%`. The "stuck on the same
 task" rule is not implemented: nothing the collector reads records when a task changed.

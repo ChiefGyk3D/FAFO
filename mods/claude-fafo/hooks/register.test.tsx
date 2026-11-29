@@ -901,3 +901,21 @@ test('the project busy count is kept when the file is parsed', () => {
   })))
   expect(parsed.ok && parsed.views.projects?.[0]?.busy).toBe(2)
 })
+
+test('two projects that share a displayed name expand on their own', async ($, on) => {
+  const sessions = [pnode(1, { project: 'same' }), pnode(2, { project: 'same' })]
+  const projects = [
+    { name: 'same', key: 'aaaa11112222', summary: '1 session: idle', total: 1, issue: false, busy: 0, pids: [1001], hidden: 0 },
+    { name: 'same', key: 'bbbb11112222', summary: '1 session: idle', total: 1, issue: false, busy: 0, pids: [1002], hidden: 0 },
+  ]
+  await load($, on, views({ sessions, projects }))
+  const ui = await draw($, 140)
+  await ui.press({ key: 'project-0' })
+  const heads = await buttons(ui)
+  expect(heads[0]).toMatch(/^▾ same/)
+  expect(heads[1]).toMatch(/^▸ same/)
+  const all = await lines(ui)
+  expect(all.some(t => t.includes('codex exec run-1'))).toBe(true)
+  expect(all.some(t => t.includes('codex exec run-2'))).toBe(false)
+  await ui.unmount()
+})

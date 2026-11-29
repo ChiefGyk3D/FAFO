@@ -111,6 +111,7 @@ export type Sess = {
 // One project's sessions, in display order, written by the collector (view.project groups).
 export type Project = {
   name: string
+  key: string // stable id from the collector; '' in files that predate it
   summary: string
   total: number
   issue: boolean
@@ -261,6 +262,7 @@ function sess(o: Record<string, unknown>): Sess {
 function projectOf(o: Record<string, unknown>): Project {
   return {
     name: clean(o.name, 60),
+    key: clean(o.key, 32),
     summary: clean(o.summary, 100),
     total: Math.max(0, Math.floor(num(o.total) ?? 0)),
     issue: o.issue === true,

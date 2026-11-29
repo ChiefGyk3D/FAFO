@@ -18,6 +18,7 @@ from .view import (
     _exe,
     age_text,
     helper_summary,
+    project_id,
     project_sessions,
     runner_facts,
     shown_children,
@@ -211,10 +212,26 @@ def _child_lines(n: SessionNode, expand: bool) -> list[str]:
     return lines
 
 
-def _same_project(name: str, wanted: str | None) -> bool:
+_PROJECT_SOURCES = ("live", "last", "folder")
+
+
+def _select_projects(views: Views, wanted: str | None) -> tuple[set[str], str]:
+    """(keys of the projects to expand, a note). NAME may be the stable key, the full project
+    value (exact), or the displayed name; a displayed name that fits several projects selects
+    none and the note lists their keys."""
+    wanted = (wanted or "").strip()
     if not wanted:
-        return False
-    return name.removesuffix("~").lower() == wanted.strip().removesuffix("~").lower()
+        return set(), ""
+    groups = views.projects
+    exact = {g.key for g in groups if wanted == g.key}
+    exact |= {g.key for g in groups for s in _PROJECT_SOURCES if g.key == project_id(s, wanted)}
+    if exact:
+        return exact, ""
+    shown = [g for g in groups if g.name.removesuffix("~").lower() == wanted.removesuffix("~").lower()]
+    if len(shown) > 1:
+        keys = ", ".join(g.key for g in shown)
+        return set(), f"  project {wanted!r} is ambiguous; use one of these keys: {keys}"
+    return {g.key for g in shown}, ""
 
 
 def _group_items(g: Group) -> list[_Item]:
@@ -280,10 +297,13 @@ def format_table(
     lines.append("SESSIONS")
     if views.sessions:
         items: list[_Item] = []
+        open_keys, note = _select_projects(views, project)
+        if note:
+            items.append(note)
         for g in views.projects:
             flag = "  !" if g.issue else ""
             items.append(f"  {g.name}  {g.summary}{flag}")
-            open_ = expand or _same_project(g.name, project)
+            open_ = expand or g.key in open_keys
             for n in project_sessions(views, g):
                 items.append(_line_row(n))
                 items += _child_lines(n, open_)

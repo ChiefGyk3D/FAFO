@@ -629,6 +629,11 @@ def _within_project_key(pair: tuple[Session, SessionNode]) -> tuple:
     return (_STATE_RANK.get(n.state, 3), _recent_key(s), n.name.lower(), n.pid)
 
 
+def project_id(source: str, value: str) -> str:
+    """Stable id of a project: a SHA-256 prefix of its source and full (uncapped) value."""
+    return hashlib.sha256(f"{source}\0{value}".encode("utf-8", "replace")).hexdigest()[:12]
+
+
 def _project_groups(
     nodes: list[tuple[Session, SessionNode]], shown: set[int]
 ) -> list[ProjectGroup]:
@@ -649,7 +654,7 @@ def _project_groups(
             name=name,
             summary=_project_summary(mnodes),
             total=len(mnodes),
-            key=hashlib.sha256(f"{source}\0{value}".encode("utf-8", "replace")).hexdigest()[:12],
+            key=project_id(source, value),
             issue=issue,
             busy=busy,
             pids=pids,

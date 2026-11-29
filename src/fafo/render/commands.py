@@ -292,7 +292,7 @@ def add_render_commands(subparsers: Any) -> None:
     )
     t.add_argument(
         "--project", type=project_arg, default=None, metavar="NAME",
-        help="show every process of the sessions in this one project",
+        help="show every process of one project: its stable key, its full name, or its displayed name",
     )
     t.set_defaults(handler=_cmd_table)
 

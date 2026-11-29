@@ -237,11 +237,11 @@ function projectBody(views: Views, projects: Project[], ownId: string | null, w:
   const entries: Entry[] = []
   for (const [pi, p] of projects.entries()) {
     const members = p.pids.map(pid => byPid.get(pid)).filter((s): s is Sess => !!s)
-    const open = expanded.has(p.name)
+    const open = expanded.has(p.key || p.name)
     const glyph = open ? '▾' : '▸'
     const head = `${glyph} ${p.name}  ${p.summary}${p.issue ? '  !' : ''}`
     entries.push({
-      lines: [{ text: fit(head, w), bold: true, color: p.issue ? 'error' : undefined, press: p.name }],
+      lines: [{ text: fit(head, w), bold: true, color: p.issue ? 'error' : undefined, press: p.key || p.name }],
       keep: true,
       isSession: false,
       own: false,
