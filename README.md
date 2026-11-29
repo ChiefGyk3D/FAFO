@@ -265,7 +265,7 @@ health, sessions grouped by project (collapsed: one line per session, commands o
 process is over a limit), the local LLM, runners and quota. Each project header is a button:
 press it (click, or Enter under the focus) to show the commands of that project (folded helpers stay a summary line), press it again
 to collapse it. The open projects are kept in the mod's memory only and everything starts
-collapsed. A dimmed `recap:` row on top shows the last prompt of this chat, one short line: it is
+collapsed. A dimmed `recap:` row on top shows a one or two sentence summary of this chat (what it is doing, what comes next) that the session's own model writes after each main-chat turn from the last 8 masked messages (about 1,000 to 2,500 input tokens per call; the `summary` option turns it off); it falls back to the last prompt of this chat, one short line, which is
 read locally from the chat itself, masked with `$.session.redact`, kept in the mod's memory only
 and never written to disk, sent anywhere or added to `views.json`. A `views.json` without the project groups draws the flat list as before. It does not read the
 snapshot. It reads `views.json`, which the collector writes next to the snapshot, one bounded

@@ -5,7 +5,20 @@ import type { ContextRow } from './context'
 import { buildLines } from './layout'
 import { FILE_NAME, isAllowedPath, underHome } from './path'
 import type { Shown } from './layout'
-import { RECAP_ROWS, boundedForRedact, lastPrompt, oneLine } from './recap'
+import {
+  RECAP_ROWS,
+  SUMMARY_DEBOUNCE_MS,
+  SUMMARY_MAX,
+  SUMMARY_MAX_TOKENS,
+  SUMMARY_SYSTEM,
+  SUMMARY_TIMEOUT_MS,
+  boundedForRedact,
+  lastPrompt,
+  lastTurns,
+  oneLine,
+  summaryPrompt,
+} from './recap'
+import type { Turn } from './recap'
 import { MAX_BYTES, clean, findOwn, parseViews } from './views'
 import type { Views } from './views'
 
@@ -34,6 +47,14 @@ const state: {
   recap: string | null
   // True when the transcript could not be read; the recap then falls back to the collector task.
   recapFailed: boolean
+  // The model's one or two sentence summary of this chat; wins over `recap` while set. Memory only.
+  summary: string | null
+  // Turns the summary: the userConfig `summary` option (default on).
+  isSummaryOn: boolean
+  // Single flight: the newest request's number, its AbortController and its debounce timer.
+  summarySeq: number
+  summaryCtl: AbortController | null
+  summaryTimer: Timer | null
   collapsed: Set<string>
   // Context fill of this chat's own session, with the session id it was read for; null when the
   // last read failed. The row is drawn only while the id is still the pane's own.
@@ -50,6 +71,11 @@ const state: {
   expanded: new Set<string>(),
   recap: null,
   recapFailed: false,
+  summary: null,
+  isSummaryOn: true,
+  summarySeq: 0,
+  summaryCtl: null,
+  summaryTimer: null,
   collapsed: new Set<string>(),
   context: null,
 }
@@ -201,7 +227,62 @@ async function recapFromTranscript($: EngineInterface): Promise<void> {
   }
 }
 
+// Drops the summary and cancels any call or timer still on its way (a newer request, /clear).
+function dropSummary(): void {
+  state.summarySeq += 1
+  state.summaryTimer?.cancel()
+  state.summaryTimer = null
+  state.summaryCtl?.abort()
+  state.summaryCtl = null
+  state.summary = null
+}
+
+// One summary call for the newest main-chat turn. A newer request, a /clear or a failure
+// leaves the older result off screen: a stale answer is dropped by its sequence number.
+async function runSummary($: EngineInterface, seq: number, signal: AbortSignal): Promise<void> {
+  const rows = await $.session.messages({ last: RECAP_ROWS })
+  const masked: Turn[] = []
+  for (const t of lastTurns(rows)) {
+    try {
+      const text = await $.session.redact(boundedForRedact(t.text))
+      if (typeof text === 'string' && text !== '') masked.push({ role: t.role, text })
+    } catch {
+      // a message that cannot be masked is left out, never sent raw
+    }
+  }
+  if (masked.length === 0 || seq !== state.summarySeq) return
+  const r = await $.model.complete(
+    { model: 'haiku', system: SUMMARY_SYSTEM, prompt: summaryPrompt(masked), maxTokens: SUMMARY_MAX_TOKENS, effort: 'low', timeoutMs: SUMMARY_TIMEOUT_MS },
+    { signal },
+  )
+  if (seq !== state.summarySeq || signal.aborted || !r.isAnswered) return
+  const out = await $.session.redact(boundedForRedact(r.text))
+  if (seq !== state.summarySeq || signal.aborted) return
+  const line = typeof out === 'string' ? oneLine(out, SUMMARY_MAX) : ''
+  if (line === '') return
+  state.summary = line
+  $.ui.invalidate('ui.render')
+}
+
+// Debounced and single flight: each main-chat turn supersedes the one before it.
+function scheduleSummary($: EngineInterface): void {
+  if (!state.isSummaryOn) return
+  // the new turn retires the older summary: the last prompt shows until the new result arrives
+  dropSummary()
+  $.ui.invalidate('ui.render')
+  const seq = state.summarySeq
+  const ctl = new AbortController()
+  state.summaryCtl = ctl
+  state.summaryTimer = $.clock.after(SUMMARY_DEBOUNCE_MS, () => {
+    state.summaryTimer = null
+    runSummary($, seq, ctl.signal).catch((e: unknown) => {
+      void e // the call failed: the last-prompt recap stays
+    })
+  })
+}
+
 function recapText(): string | null {
+  if (state.summary) return state.summary
   if (state.recap) return state.recap
   if (!state.recapFailed || !state.last) return null
   const task = findOwn(state.last, state.ownId)?.task
@@ -223,6 +304,7 @@ function stop(): void {
 
 export const register: Register = (on, options) => {
   state.configured = typeof options.viewsPath === 'string' ? options.viewsPath.trim() : ''
+  state.isSummaryOn = options.summary !== false
 
   on('session.start', async ($, e, next) => {
     try {
@@ -230,6 +312,7 @@ export const register: Register = (on, options) => {
     } catch {
       state.ownId = null
     }
+    dropSummary()
     state.recap = null
     state.recapFailed = false
     // a resumed chat already has a transcript
@@ -273,6 +356,7 @@ export const register: Register = (on, options) => {
   // /clear ends the session with reason clear and fires no session.start: drop the old recap.
   on('session.end', async ($, e, next) => {
     if (e.reason === 'clear') {
+      dropSummary()
       state.recap = null
       state.recapFailed = false
       $.ui.invalidate('ui.render')
@@ -284,6 +368,7 @@ export const register: Register = (on, options) => {
   // Subagent turns (agentId set) are not a new turn of this chat: no context read for them.
   on('turn.complete', async ($, e, next) => {
     if (e.agentId === undefined) await refreshContext($)
+    if (e.agentId === undefined) scheduleSummary($)
     if (e.agentId === undefined && state.recap === null) {
       await recapFromTranscript($)
       $.ui.invalidate('ui.render')

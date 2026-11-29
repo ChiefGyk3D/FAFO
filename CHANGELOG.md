@@ -21,6 +21,13 @@ release may change behavior, and the notes say so.
 - Claude pane (#178): the first row is a bold `THIS CHAT: <project>`, and the project header that holds this chat
   carries a `★`, so several open tabs can be told apart. The head order is now identity, recap, context, then the
   AI quota rows, then the rest (the quota rows moved up from the bottom; none dropped or repeated).
+- Claude pane: the recap row now shows a one or two sentence summary of what the chat is doing and what comes
+  next, like the built-in idle recap, which mods cannot read. After each main-chat turn (not subagent turns;
+  debounced, single flight, a newer turn cancels an older call, `/clear` drops it) the mod asks the session's own
+  model (`$.model.complete`, `haiku`, 100 output tokens, 20 s limit) with the last 8 text messages, each masked
+  with `$.session.redact` and clipped to 600 characters (about 1,000 to 2,500 input tokens per call). The reply is
+  cleaned, masked again and cut to about 220 characters; it stays in memory and goes nowhere but the session
+  model. The last-prompt recap is the fallback when the call fails or is empty. New `summary` option, default on.
 - The Claude pane shows a context row after the recap row for its own chat, `context 62% (124k of 200k)`, colored
   like the quota rows (warning from 60 percent, error from 85) with `compact soon` appended from 85. It reads
   `$.session.usage({ breakdown: 'summary' })` at `session.start` and each main-chat `turn.complete` (not subagent turns), locally, and is left out when
