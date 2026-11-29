@@ -10,6 +10,7 @@ from ..jsonsafe import finite_copy
 from ..model import Snapshot
 from .view import (
     UNKNOWN,
+    AttachedRow,
     Group,
     ProcNode,
     SessionNode,
@@ -18,6 +19,7 @@ from .view import (
     _exe,
     age_text,
     helper_summary,
+    project_header,
     project_id,
     project_sessions,
     runner_facts,
@@ -234,6 +236,18 @@ def _select_projects(views: Views, wanted: str | None) -> tuple[set[str], str]:
     return {g.key for g in shown}, ""
 
 
+def _attached_items(label: str, rows: list[AttachedRow], hidden: int) -> list[_Item]:
+    """A labeled block of attached rows; an empty block prints nothing, not even its label."""
+    if not rows:
+        return []
+    items: list[_Item] = [f"    {label}"]
+    for r in rows:
+        items.append(f"      {r.kind}  {r.text}" + (f"  {r.state}" if r.state else ""))
+    if hidden:
+        items.append(f"      +{hidden} more")
+    return items
+
+
 def _group_items(g: Group) -> list[_Item]:
     count = len(g.procs) + len(g.sessions) + g.hidden
     items: list[_Item] = [f"  {g.name} ({count})"]
@@ -313,12 +327,19 @@ def format_table(
         if note:
             items.append(note)
         for g in views.projects:
-            flag = "  !" if g.issue else ""
-            items.append(f"  {g.name}  {g.summary}{flag}")
-            open_ = expand or g.key in open_keys
-            for n in project_sessions(views, g):
+            members = project_sessions(views, g)
+            items.append(f"  {project_header(g)}")
+            # the project holding the current session starts open, like the pane
+            open_ = expand or g.key in open_keys or any(n.is_current for n in members)
+            labeled = open_ and bool(g.other_ai or g.ci)  # MAIN alone needs no label
+            if labeled:
+                items.append(f"    MAIN {g.main}".rstrip())
+            for n in members:
                 items.append(_line_row(n))
                 items += _child_lines(n, open_)
+            if open_:
+                items += _attached_items("OTHER AI", g.other_ai, g.other_ai_hidden)
+                items += _attached_items("CI", g.ci, g.ci_hidden)
         if views.sessions_hidden:
             items.append(f"  +{views.sessions_hidden} more sessions")
         lines += _grid(_N_HEAD, items, _N_PRIO, {"TASK"}, width)[1:]  # no header row

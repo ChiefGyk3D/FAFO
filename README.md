@@ -43,13 +43,27 @@ when two sessions share a name), state, task, age, the CPU and memory TOTAL of t
 its processes, and a helper count. Child process lines are hidden unless the session has an
 issue: one of its processes is at or over 50 percent CPU or 1024 MB of memory. A flagged session
 shows `! <program> <cpu or mem>` on its line and only the offending process lines below it, with
-the reason. Projects with an issue or a busy session come first; inside a project, busy sessions
-first, then the most recently started. When there are more sessions than the display cap, the
+the reason. The project holding the current session comes first, then projects with an issue or a busy session;
+inside a project, busy sessions first, then the most recently started. When there are more sessions than the display cap, the
 current and flagged sessions are kept and a `+N more sessions` line gives the hidden count. The
 limits are constants in `src/fafo/render/view.py` (`CHILD_CPU_ISSUE_PCT`, `CHILD_MEM_ISSUE_MB`),
 not settings. To see every process, folded helpers included: `fafo table --expand` (all projects) or
 `fafo table --project NAME` (one project: NAME is its full name or its stable key from `views.json`; a shown name that fits two projects expands neither and lists their keys). A source that is down shows in the down line at the
-top, never as a flag on a session. Rows past a display cap (200 sessions, 256 rows per unattached
+top, never as a flag on a session.
+
+Each project has up to three labeled blocks. MAIN is its sessions (labeled with the session's own AI,
+such as `MAIN claude`). OTHER AI lists the other AI work tied to that project: an Ollama call made by
+one of its sessions (`session_pid` from the lease ledger), a Codex or Gemini process one of its sessions
+owns, and a Copilot task of the repo (by its configured repo name). CI lists the runner jobs of the
+project's repo (runner repo name equals the project name). A row attaches only when its source says which
+project it belongs to; a name matches only a project that is a repo name (live or last known), never a
+folder name. Anything else is not guessed: it stays under `UNATTACHED`, listed last. A block with no rows
+is never printed, and a source that is not enabled has no rows. The project header carries a one-line
+count per block (`| other AI: ollama 1 busy, codex 2 procs | CI: 1 job running`). The own project starts
+open with the labeled blocks (`MAIN` is labeled once another block follows); other projects show the
+header counts and one line per session, and open with `fafo table --project NAME` or `--expand`. The
+machine-wide LOCAL LLM and RUNNERS sections stay as before: they are the servers and runner machines,
+not the project's jobs. Rows past a display cap (200 sessions, 256 rows per unattached
 group, 256 processes per session) show as `+N more`, and the table ends with a line naming the flag:
 `fafo table --all` lifts those caps and shows every row (rows a source itself left out of the
 snapshot stay out). A masked command that is only placeholders shows as the program name:

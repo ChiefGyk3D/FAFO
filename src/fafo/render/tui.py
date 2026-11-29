@@ -43,6 +43,7 @@ from .view import (
     Views,
     age_text,
     helper_summary,
+    project_header,
     project_sessions,
     read_views,
     runner_facts,
@@ -310,8 +311,7 @@ def build_sessions_page(
             continue
         pkey = project_key(g.key)
         p_open = pkey not in collapsed
-        flag = "  !" if g.issue else ""
-        add(Item("head", ("p", pkey), f"{g.name}  {g.summary}{flag}", p_open))
+        add(Item("head", ("p", pkey), project_header(g), p_open))
         if not p_open:
             continue
         exp = expand_all or g.key in expand_projects
@@ -334,6 +334,16 @@ def build_sessions_page(
                 if helpers_on and node.helpers_hidden:
                     add(Item("more", ("mh", sid), f"+{node.helpers_hidden} more helpers not shown",
                              node))
+        if not needle:  # OTHER AI and CI rows of an open project (read-only text rows)
+            for label, rows, hidden in (("OTHER AI", g.other_ai, g.other_ai_hidden), ("CI", g.ci, g.ci_hidden)):
+                if rows:
+                    add(Item("line", ("ab", pkey, label), f"  {label}", "head"))
+                    for i, r in enumerate(rows):
+                        state = f"  {r.state}" if r.state else ""
+                        add(Item("line", ("ar", pkey, label, i), f"    {r.kind}  {r.text}{state}",
+                                 "stale" if r.stale else "fg"))
+                    if hidden:
+                        add(Item("line", ("ah", pkey, label), f"    +{hidden} more", "stale"))
     if views.sessions_hidden and not needle:
         add(Item("more", ("m", "sessions"), f"+{views.sessions_hidden} more sessions not shown"))
     for g in views.unattached:

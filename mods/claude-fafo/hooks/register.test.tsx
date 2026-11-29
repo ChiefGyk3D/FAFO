@@ -1206,3 +1206,103 @@ test('the flat list also heads leftovers UNATTACHED and shows no other agent wor
   expect(all.some(t => /\bother\b/i.test(t))).toBe(false)
   await ui.unmount()
 })
+
+// ---- project blocks: MAIN, OTHER AI and CI -------------------------------------------------
+
+const AI_ROW = { kind: 'ollama', text: 'gemma:12b', state: 'busy', stale: false }
+const CI_ROW = { kind: 'runner', text: 'runner-1  ci  build  step 2/5  1m', state: 'busy', stale: false }
+
+function blockProject(over: Record<string, unknown> = {}) {
+  return {
+    name: 'alpha', summary: '3 sessions: 1 busy, 2 idle', total: 3, issue: false, busy: 1,
+    pids: [1001, 1002, 1003], hidden: 0, main: 'claude',
+    other_ai: [AI_ROW], other_ai_summary: 'ollama 1 busy', other_ai_hidden: 0,
+    ci: [CI_ROW], ci_summary: '1 job running', ci_hidden: 0,
+    ...over,
+  }
+}
+
+function blockViews(project: Record<string, unknown>) {
+  const sessions = [pnode(1, { state: 'busy' }), pnode(2), pnode(3)]
+  return views({ sessions, projects: [project] })
+}
+
+test('an open project draws MAIN, OTHER AI and CI in that order, the header counts each', async ($, on) => {
+  await load($, on, blockViews(blockProject()))
+  const ui = await draw($, 140)
+  const all = await rawLines(ui)
+  const at = (t: string) => all.findIndex(l => l.trim() === t)
+  expect(at('MAIN claude')).toBeGreaterThan(-1)
+  expect(at('MAIN claude')).toBeLessThan(at('OTHER AI'))
+  expect(at('OTHER AI')).toBeLessThan(at('CI'))
+  expect(all.some(l => /^ {4}ollama {2}gemma:12b {2}busy/.test(l))).toBe(true)
+  expect(all.some(l => /^ {4}runner {2}runner-1/.test(l))).toBe(true)
+  expect(all.findIndex(l => /^ {4}work-1 /.test(l))).toBeGreaterThan(at('MAIN claude'))
+  expect((await buttons(ui))[0]).toBe('▾ alpha  3 sessions: 1 busy, 2 idle  |  other AI: ollama 1 busy  |  CI: 1 job running')
+  await ui.unmount()
+})
+
+test('a block with no rows draws no label', async ($, on) => {
+  await load($, on, blockViews(blockProject({ ci: [], ci_summary: '' })))
+  const ui = await draw($, 140)
+  const all = await rawLines(ui)
+  expect(all.some(l => l.trim() === 'CI')).toBe(false)
+  expect(all.some(l => l.trim() === 'OTHER AI')).toBe(true)
+  await ui.unmount()
+})
+
+test('a collapsed project draws counts in its header but no block', async ($, on) => {
+  await load($, on, blockViews(blockProject()))
+  const ui = await draw($, 140)
+  await ui.press({ key: 'project-0' }) // fold it
+  const all = await rawLines(ui)
+  expect(all.some(l => ['MAIN claude', 'OTHER AI', 'CI'].includes(l.trim()))).toBe(false)
+  expect((await buttons(ui))[0]).toContain('other AI: ollama 1 busy  |  CI: 1 job running')
+  await ui.unmount()
+})
+
+test('a project without blocks draws no MAIN label, and another AI process is not a session child', async ($, on) => {
+  const kid = (o: Record<string, unknown>) => ({ pid: 5100, agent: 'codex', cmd: 'codex exec side-run', cpu: '1%', rss: '40M', stale: false, age: '', ...o })
+  const sessions = [pnode(1, { children: [kid({ other_ai: true })] }), pnode(2), pnode(3)]
+  await load($, on, views({ sessions, projects: [blockProject({ other_ai: [], other_ai_summary: '', ci: [], ci_summary: '' })] }))
+  const ui = await draw($, 140)
+  const all = await rawLines(ui)
+  expect(all.some(l => l.trim().startsWith('MAIN'))).toBe(false)
+  expect(all.some(l => l.includes('side-run'))).toBe(false)
+  await ui.unmount()
+})
+
+test('block fields from a hostile file are scrubbed and capped; old files parse with empty blocks', () => {
+  const evil = ESC + '[31mred' + ESC + ']0;pwn' + BEL + 'x'
+  const rowsIn = Array.from({ length: 40 }, () => ({ kind: evil, text: evil, state: evil, stale: 'x' }))
+  const doc = JSON.stringify({
+    schema: 2, generated: NOW_S, status: 'ok',
+    projects: [{ name: 'a', summary: 's', total: 1, pids: [], other_ai: rowsIn, ci: 'nope', other_ai_summary: evil, other_ai_hidden: -4 }, { name: 'old', summary: 's', total: 1, pids: [] }],
+  })
+  const parsed = parseViews(doc)
+  expect(parsed.ok).toBe(true)
+  if (!parsed.ok) return
+  const [a, old] = parsed.views.projects ?? []
+  expect(a?.otherAi.length).toBe(16)
+  expect(JSON.stringify(a)).not.toContain(ESC)
+  expect(JSON.stringify(a)).not.toContain(BEL)
+  expect(a?.ci).toEqual([])
+  expect(a?.otherAiHidden).toBe(0)
+  expect(old?.otherAi).toEqual([])
+  expect(old?.ciSummary).toBe('')
+  expect(old?.main).toBe('')
+})
+
+test('when rows run short the attached blocks go before any session line', () => {
+  const v = parseViews(JSON.stringify({ ...blockViews(blockProject()), schema: 2 }))
+  expect(v.ok).toBe(true)
+  if (!v.ok) return
+  const shown = { views: v.views, ownId: null, nowMs: NOW_S * 1000, goodAtMs: NOW_S * 1000, note: null }
+  const full = buildLines(shown, 140, 60).map(l => l.text)
+  expect(full.some(t => t.trim() === 'OTHER AI')).toBe(true)
+  const tight = buildLines(shown, 140, 18)
+  const text = tight.map(l => l.text)
+  expect(text.some(t => t.trim() === 'OTHER AI')).toBe(false)
+  expect(text.some(t => t.includes('work-1'))).toBe(true)
+  expect(text.some(t => /other AI or CI blocks/.test(t))).toBe(true)
+})

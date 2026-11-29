@@ -13,6 +13,7 @@ export const MAX_LIST = 100
 export const MAX_HELPER_NAMES = 3
 export const MAX_ISSUE_CHILDREN = 8
 export const MAX_PROJECTS = 200
+export const MAX_ATTACHED = 16
 
 const CAP = 160
 
@@ -77,6 +78,8 @@ export type Child = {
   sessionId: string
   // Why the collector flagged this process (over a cpu or memory limit); '' when it is healthy.
   reason: string
+  // Another AI's process (codex, gemini) owned by a session: drawn in its project's OTHER AI block.
+  otherAi: boolean
 }
 
 export type Sess = {
@@ -108,6 +111,10 @@ export type Sess = {
   helperText: string
 }
 
+// A row of a project's OTHER AI or CI block: kind is the source (ollama, codex, gemini, copilot,
+// runner).
+export type Attached = { kind: string; text: string; state: string; stale: boolean }
+
 // One project's sessions, in display order, written by the collector (view.project groups).
 export type Project = {
   name: string
@@ -118,6 +125,15 @@ export type Project = {
   busy: number
   pids: number[]
   hidden: number
+  // The own session's AI (MAIN block label); '' in files that predate the blocks.
+  main: string
+  // OTHER AI and CI blocks: capped rows, a one-line count, rows past the cap. Empty = no block.
+  otherAi: Attached[]
+  otherAiSummary: string
+  otherAiHidden: number
+  ci: Attached[]
+  ciSummary: string
+  ciHidden: number
 }
 
 export type Group = { name: string; procs: Child[]; sessions: Sess[]; hidden: number }
@@ -222,6 +238,16 @@ function child(o: Record<string, unknown>): Child {
     age: clean(o.age, 12),
     sessionId: clean(o.session_id, 80),
     reason: clean(o.reason, 40),
+    otherAi: o.other_ai === true,
+  }
+}
+
+function attached(o: Record<string, unknown>): Attached {
+  return {
+    kind: clean(o.kind, 16),
+    text: clean(o.text, 160),
+    state: clean(o.state, 24),
+    stale: o.stale === true,
   }
 }
 
@@ -274,6 +300,13 @@ function projectOf(o: Record<string, unknown>): Project {
           .filter((p): p is number => p !== null)
       : [],
     hidden: Math.max(0, Math.floor(num(o.hidden) ?? 0)),
+    main: clean(o.main, 24),
+    otherAi: rows(o.other_ai, MAX_ATTACHED).map(attached),
+    otherAiSummary: clean(o.other_ai_summary, 100),
+    otherAiHidden: Math.max(0, Math.floor(num(o.other_ai_hidden) ?? 0)),
+    ci: rows(o.ci, MAX_ATTACHED).map(attached),
+    ciSummary: clean(o.ci_summary, 60),
+    ciHidden: Math.max(0, Math.floor(num(o.ci_hidden) ?? 0)),
   }
 }
 
