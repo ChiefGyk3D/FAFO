@@ -37,7 +37,7 @@ fafo line       # one short line for a status bar or shell prompt (empty when id
 The design used flags such as `--table`; the commands above are subcommands instead.
 
 The table starts with a header line whose host figures (load, cpu, mem, gpu) are labeled
-`[machine]`, then a `TOTAL` line: Claude processes and their CPU, Codex processes marked active
+`[machine]`, then a `TOTAL` line: Claude processes (each session and its helpers) and their CPU, Codex processes marked active
 and idle by the CPU sample, Ollama loaded models and in-flight calls, and Gemini processes. Each
 segment is dropped whole from the end when the terminal is too narrow, so the line never cuts a
 word. The quota section is labeled `[account]` because the usage it shows belongs to the account,
@@ -259,13 +259,13 @@ Codex writes into its newest session rollout file, shown as the `codex` quota ro
 percent used, `5h_resets_in_s`, `wk_resets_in_s`, `as_of`, `stale`). Options: `codex_home`
 (default `$CODEX_HOME`, else `~/.codex`) and `stale_after_s` (default 1800; an older reading keeps
 its original `as_of`, gets `stale` 1 and is not removed). Rollout files are private
-conversations, so the source picks the newest file by name and `lstat` only, opens that one file
-(no-follow, regular file owned by you), reads its last 64 KB, parses lines from the end, keeps only
+conversations, so the source picks the 8 newest files by name and `lstat` only, opens them one at a time,
+newest first, until one has a rate-limit record (no-follow, regular file owned by you), reads its last 64 KB, parses lines from the end, keeps only
 the window length, percent used (clamped 0..100) and reset time, and logs nothing from the file.
 Symlinks: the configured `codex_home` path itself may be a symlink (it is your own configuration and
 is resolved once). Everything below it is opened without following links: `sessions` and every
-directory and file under it. A symlink is never a rollout candidate, and only the tail of the one
-chosen file is read. It skips lines over 256 KB or nested deeper than 12 levels. A missing or
+directory and file under it. A symlink is never a rollout candidate, and only the tail of each
+opened file is read. It skips lines over 256 KB or nested deeper than 12 levels. A missing or
 unreadable file gives status `absent` and no quota. The layout it reads (`payload.rate_limits.primary` and
 `secondary`, with `window_minutes`, `used_percent`, `resets_at`) is what Codex writes today, not a
 documented interface; if Codex changes it the row simply goes absent. The stale rendering is
