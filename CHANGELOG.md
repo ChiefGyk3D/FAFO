@@ -7,8 +7,18 @@ release may change behavior, and the notes say so.
 
 ## [Unreleased]
 
+### Added
+
+- Claude pane: a dimmed `recap:` row at the top shows the last prompt of this chat as one short
+  line. It comes from the prompt you type (`prompt.submit`, skipping command and meta prompts), with
+  this chat's own transcript as a backup (read at start for a resumed chat, and after a turn when
+  nothing was typed here). It is redacted with `$.session.redact`, stripped of escapes and control
+  characters, and kept in memory only (never written, sent or added to `views.json`). A `/clear`
+  or a failed redaction drops it; it falls back to the collector's task when the chat cannot be read.
+
 ### Fixed
 
+- Claude pane: the `ui.close` hook has a catch that still stops the refresh timer (#164).
 - Unattached process rows in the table fill the ELAPSED column from the process start time (a row
   with no usable start shows `?`); the column is left out when no row in the block has a value.
 - The Codex quota row in the table and the TUI Quota page reads like the Claude row (`weekly 42%

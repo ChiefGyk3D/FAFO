@@ -37,6 +37,14 @@ This matches the collector's default. If you pointed the collector somewhere els
 
 ## What it shows
 
+- A dimmed `recap: <text>` row above everything: the last prompt you typed in this chat, one line
+  of at most about 100 characters with an ellipsis. The mod takes the prompt you type
+  (`prompt.submit`; command and meta prompts are skipped) and, as a backup for a resumed chat, reads
+  its own chat locally (`$.session.messages`) at start; a `/clear` resets it. It masks credentials with `$.session.redact`, then
+  strips escapes and control characters. The text stays in the mod's memory and on screen: it is
+  never written to disk, never sent anywhere and never added to `views.json`. Subagent turns do
+  not change it. If this chat has no prompt yet, there is no row; if the chat cannot be read, the
+  row shows the collector's `task` for this session, else nothing.
 - Top line: `you are here: <name> | <project> | <task> | pid <pid> | <state>`, found by the
   session id from `$.session.id()` in `sessions` (then `session_index`). No match shows
   exactly `unknown session`, or `unknown session (index truncated, N hidden)` when the file says its session index was cut.
