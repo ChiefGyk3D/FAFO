@@ -420,6 +420,8 @@ def build_llm_page(views: Views, needle: str) -> Page:
         items.append(Item("line", ("l", "leases"), views.leases, "head"))
 
     def cells(it: Item) -> tuple[str, dict[str, Cell], bool]:
+        if it.kind != "model":  # text items (the leases line) have no model columns
+            return " ", {}, False
         m = it.a
         col = "stale" if it.b else "fg"
         return " ", {"MODEL": (m.name, col), "VRAM": (m.vram, col),

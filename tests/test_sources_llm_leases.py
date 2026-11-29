@@ -140,7 +140,6 @@ def test_no_process_is_signalled(tmp_path, monkeypatch):
     {"pid": 7, "model": 5, "expires": NOW + 9},
     {"pid": 7, "model": "", "expires": NOW + 9},
     {"pid": 7, "model": "m" * 300, "expires": NOW + 9},
-    {"pid": 7, "model": "m", "expires": NOW + 9, "deep": json.loads("[" * 40 + "]" * 40)},
     "not-a-dict", 5, None, ["x"],
 ])
 def test_bad_lease_rows_are_repaired_one_by_one(tmp_path, bad):
@@ -148,6 +147,12 @@ def test_bad_lease_rows_are_repaired_one_by_one(tmp_path, bad):
     s = collect(write(tmp_path, doc)).leases
     assert s.in_flight == 1 and s.invalid == 1
     assert [m.model for m in s.models] == ["good:1b"]
+
+
+def test_unrelated_keys_never_invalidate_a_lease(tmp_path):
+    junk = {"deep": json.loads("[" * 60 + "]" * 60), "wide": 2**70, "big": [0] * 5000, "note": "x" * 5000}
+    s = collect(write(tmp_path, state([lease(**junk), lease("beta:2b", 99, **junk)]))).leases
+    assert s.in_flight == 2 and s.invalid == 0
 
 
 def test_non_finite_expiry_is_an_invalid_row(tmp_path):
@@ -449,6 +454,15 @@ def test_json_output_carries_the_leases_key_only_when_present():
     bare = Snapshot(version=SNAPSHOT_VERSION, taken=NOW, host={})
     assert "leases" not in json.loads(format_json(bare, NOW))
     assert json.loads(format_json(snap_with(summary()), NOW))["leases"]["in_flight"] == 3
+
+
+def test_llm_page_with_only_leases_renders_without_touching_model_cells():
+    from fafo.render.tui import build_llm_page
+    page = build_llm_page(build_views(snap_with(summary()), NOW), "")
+    item = next(i for i in page.items if "local model leases" in str(i.a))
+    assert item.kind == "line"
+    cells, _, _ = page.cells(item) if page.cells else (None, None, None)
+    assert cells is not None  # a non-model item never raises in the cell callback
 
 
 def test_llm_page_carries_the_line():

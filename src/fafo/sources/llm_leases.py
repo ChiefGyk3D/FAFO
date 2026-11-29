@@ -100,14 +100,14 @@ def _lease_model(row: object, now: float) -> str | None | bool:
     """The cleaned model name of a lease in flight; None when expired; False when invalid."""
     if type(row) is not dict:
         return False
-    try:
-        check_finite(row)
-    except ValueError:
-        return False
     pid, expires, model = row.get("pid"), row.get("expires"), row.get("model")
     if type(pid) is not int or not 1 <= pid <= MAX_PID:
         return False
-    if type(expires) not in (int, float):  # a bool is neither; check_finite bounded ints and floats
+    if type(expires) not in (int, float):  # a bool is neither
+        return False
+    try:
+        check_finite(expires)  # only the three fields used are checked; the rest of the row is ignored
+    except ValueError:
         return False
     if type(model) is not str or not 1 <= len(model) <= MAX_MODEL_RAW:
         return False
