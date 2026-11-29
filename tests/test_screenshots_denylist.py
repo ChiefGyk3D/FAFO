@@ -38,10 +38,24 @@ def scan(data: bytes) -> list[str]:
     """Names of the denylist classes found in data (also the machine's own home-folder name)."""
     text = data.decode("utf-8", errors="replace")
     hits = [name for name, rx in DENY.items() if rx.search(text)]
-    home = Path.home().name
-    if len(home) >= 4 and home.lower() in text.lower():
+    home = Path.home().name.lower()
+    if len(home) >= 4 and home in text.lower() and not _generic_and_synthetic(home):
         hits.append("home directory name")
     return hits
+
+
+# Generic account names (CI runners, containers) that are plain words, never a person's name.
+GENERIC_ACCOUNTS = {"runner", "user", "ubuntu", "admin", "build", "ci", "agent"}
+
+
+def _generic_and_synthetic(home: str) -> bool:
+    """True when the home name is a generic word that the committed fixture itself uses as a token.
+
+    The GitHub runner's account is `runner`, which the synthetic data legitimately holds (runner-1).
+    A real name is neither in the generic set nor in the fixture, so it still bites.
+    """
+    tokens = set(re.split(r"[^a-z0-9]+", FIXTURE.read_text(encoding="utf-8").lower()))
+    return home in GENERIC_ACCOUNTS and home in tokens
 
 
 def targets() -> list[Path]:
@@ -93,3 +107,20 @@ def test_fixture_matches_the_script_and_reads_back(tmp_path):
     copy.chmod(0o600)
     snap = read_snapshot(copy)
     assert snap is not None and len(snap.sessions) == 6
+
+
+@pytest.mark.parametrize("path", targets(), ids=lambda p: p.name)
+def test_generic_ci_home_name_does_not_fire(path, monkeypatch):
+    """On a CI runner the account is `runner`, a word the synthetic data uses (runner-1)."""
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: Path("/home/runner")))
+    assert scan(path.read_bytes()) == [], f"{path.name} matches the denylist"
+
+
+def test_generic_exemption_stays_narrow(monkeypatch):
+    """Only a generic account word that the fixture itself uses is exempt; real-looking names bite."""
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: Path("/home/runner")))
+    assert scan(b"project-a runner-1") == []
+    assert "home path" in scan(b"/home/runner/x")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: Path("/home/zebulonq")))
+    assert scan(b"cwd zebulonq") == ["home directory name"]
+    assert scan(b"runner-1 zebulonq-box") == ["home directory name"]
