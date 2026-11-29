@@ -49,7 +49,13 @@ current and flagged sessions are kept and a `+N more sessions` line gives the hi
 limits are constants in `src/fafo/render/view.py` (`CHILD_CPU_ISSUE_PCT`, `CHILD_MEM_ISSUE_MB`),
 not settings. To see every process, folded helpers included: `fafo table --expand` (all projects) or
 `fafo table --project NAME` (one project: NAME is its full name or its stable key from `views.json`; a shown name that fits two projects expands neither and lists their keys). A source that is down shows in the down line at the
-top, never as a flag on a session. The unattached groups (Codex, Gemini, other, Copilot cloud)
+top, never as a flag on a session. Rows past a display cap (200 sessions, 256 rows per unattached
+group, 256 processes per session) show as `+N more`, and the table ends with a line naming the flag:
+`fafo table --all` lifts those caps and shows every row (rows a source itself left out of the
+snapshot stay out). A masked command that is only placeholders shows as the program name:
+`codex <arg> <arg>` reads `codex`, and a word the masker lets through (`exec`, `resume`) stays, as in
+`codex exec`. The masker is unchanged; only placeholders are removed, no argument is ever shown.
+The unattached groups (Codex, Gemini, other, Copilot cloud)
 keep their own list and mark a process over a limit with `! cpu 80%`. The "stuck on the same
 task" rule is not implemented: nothing the collector reads records when a task changed.
 

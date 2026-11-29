@@ -208,7 +208,9 @@ def _emit(text: str) -> None:
 def _cmd_table(args: argparse.Namespace) -> int:
     snap = read_snapshot(_snapshot_path(args))
     sid = _current_id(args.session, snap)
-    views = build_views(snap, _now(), current_session_id=sid, helpers=_helper_policy(args))
+    views = build_views(
+        snap, _now(), current_session_id=sid, helpers=_helper_policy(args), show_all=args.all
+    )
     width = args.width if args.width is not None else default_width()
     shown = format_table(views, width, expand=args.expand, project=args.project)
     _emit(_clean(shown))
@@ -293,6 +295,11 @@ def add_render_commands(subparsers: Any) -> None:
     t.add_argument(
         "--expand", action="store_true",
         help="show every process of every session (default: only a process over a limit)",
+    )
+    t.add_argument(
+        "--all", action="store_true",
+        help="lift the display caps: show every session and unattached row (default: the first "
+        "200 sessions and 256 rows per group, with a +N more line)",
     )
     t.add_argument(
         "--project", type=project_arg, default=None, metavar="NAME",

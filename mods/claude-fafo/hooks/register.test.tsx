@@ -1,7 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
-import { buildLines } from './layout'
+import { buildLines, tidyCmd } from './layout'
 import { parseViews } from './views'
 
 const PLUGIN = 'fafo-pane'
@@ -536,8 +536,8 @@ test('rows that do not fit end in a +N more line, the current session stays firs
   const ui = await draw($, 100, 14)
   const all = await lines(ui)
   expect(all.length).toBeLessThanOrEqual(14)
-  expect(all[all.length - 1]).toMatch(/^\+\d+ more$/)
   expect(all.some(t => t.startsWith('> mine'))).toBe(true)
+  expect((await buttons(ui)).at(-1)).toMatch(/\+\d+ more/) // a Button now: it can reveal them
   await ui.unmount()
 })
 
@@ -734,7 +734,10 @@ test('a child row from the export never sets the header provider color', () => {
 // ---- project groups: collapsed Sessions block ---------------------------------------------
 
 function pnode(n: number, extra: Record<string, unknown> = {}) {
+  const flagged = Array.isArray(extra.issue_children) ? (extra.issue_children as unknown[]) : []
   return node(n, {
+    // the collector keeps a flagged process in `children` too, so an open project lists it once
+    children: [...node(n).children, ...flagged],
     project: 'alpha',
     label: `work-${n}`,
     cpu_total: '3%',
@@ -779,6 +782,7 @@ function pviews(over: Record<string, unknown> = {}) {
 test('project headers, one line per session, and only the offending child', async ($, on) => {
   await load($, on, pviews())
   const ui = await draw($, 140)
+  await ui.press({ key: 'project-0' }) // the default-open project, folded by the person
   const all = await lines(ui)
   expect(await buttons(ui)).toEqual([
     '▸ alpha  3 sessions: 1 busy, 2 idle  !',
@@ -795,16 +799,19 @@ test('project headers, one line per session, and only the offending child', asyn
 test('pressing a project header expands it and pressing again collapses it', async ($, on) => {
   await load($, on, pviews())
   const ui = await draw($, 140)
+  await ui.press({ key: 'project-0' }) // alpha starts open, so this folds it
   expect((await lines(ui)).some(t => t.includes('codex exec run-2'))).toBe(false)
-  await ui.press({ key: 'project-0' })
+  await ui.press({ key: 'project-1' }) // beta starts collapsed
   const open = await lines(ui)
+  expect((await buttons(ui))[0]).toMatch(/^▸ alpha/)
+  expect((await buttons(ui))[1]).toMatch(/^▾ beta/)
+  expect(open.some(t => t.includes('codex exec run-4'))).toBe(true)
+  expect(open.some(t => t.includes('codex exec run-2'))).toBe(false)
+  await ui.press({ key: 'project-0' }) // the person's choice wins over the default, both ways
+  const both = await lines(ui)
   expect((await buttons(ui))[0]).toMatch(/^▾ alpha/)
-  expect((await buttons(ui))[1]).toMatch(/^▸ beta/)
-  expect(open.some(t => t.includes('codex exec run-2'))).toBe(true)
-  expect(open.some(t => t.includes('codex exec run-4'))).toBe(false) // beta stays collapsed
-  expect(open.some(t => t === '    +5 helpers (sleep x5)')).toBe(true)
-  await ui.press({ key: 'project-0' })
-  expect((await lines(ui)).some(t => t.includes('codex exec run-2'))).toBe(false)
+  expect(both.some(t => t.includes('codex exec run-2'))).toBe(true)
+  expect(both.some(t => t === '    +5 helpers (sleep x5)')).toBe(true)
   await ui.unmount()
 })
 
@@ -820,7 +827,7 @@ test('the own session is marked and never dropped, nor a flagged one, when rows 
   const all = await lines(ui)
   expect(all.some(t => /^> mine /.test(t))).toBe(true)
   expect(all.some(t => /! python 96%/.test(t))).toBe(true)
-  const more = all.find(t => /more sessions/.test(t))
+  const more = (await buttons(ui)).find(t => /more sessions/.test(t))
   expect(more).toMatch(/^ {2}\+\d+ more sessions$/)
   const shown = all.filter(t => /^ {2}work-\d+ |^> mine /.test(t)).length
   expect(shown + Number(/\+(\d+)/.exec(more ?? '')?.[1])).toBe(10)
@@ -887,11 +894,11 @@ test('flagged sessions beyond the row budget are trimmed from the end, the own o
     { name: 'alpha', summary: '12 sessions', total: 12, issue: true, busy: 0, pids: sessions.map(s => s.pid), hidden: 0 },
   ]
   await load($, on, views({ sessions, projects }))
-  const ui = await draw($, 120, 8)
+  const ui = await draw($, 120, 10)
   const all = await lines(ui)
-  expect(all.length).toBeLessThanOrEqual(8)
+  expect(all.length).toBeLessThanOrEqual(10)
   expect(all.some(t => /^> mine /.test(t))).toBe(true)
-  expect(all.some(t => /^ {2}\+\d+ more sessions$/.test(t))).toBe(true)
+  expect((await buttons(ui)).some(t => /^ {2}\+\d+ more sessions$/.test(t))).toBe(true)
   await ui.unmount()
 })
 
@@ -910,12 +917,170 @@ test('two projects that share a displayed name expand on their own', async ($, o
   ]
   await load($, on, views({ sessions, projects }))
   const ui = await draw($, 140)
-  await ui.press({ key: 'project-0' })
+  await ui.press({ key: 'project-1' })
   const heads = await buttons(ui)
-  expect(heads[0]).toMatch(/^▾ same/)
-  expect(heads[1]).toMatch(/^▸ same/)
+  expect(heads[0]).toMatch(/^▾ same/) // the busiest on a tie: the first, open by default
+  expect(heads[1]).toMatch(/^▾ same/)
+  await ui.press({ key: 'project-0' })
+  const after = await buttons(ui)
+  expect(after[0]).toMatch(/^▸ same/)
+  expect(after[1]).toMatch(/^▾ same/)
   const all = await lines(ui)
-  expect(all.some(t => t.includes('codex exec run-1'))).toBe(true)
+  expect(all.some(t => t.includes('codex exec run-1'))).toBe(false)
+  expect(all.some(t => t.includes('codex exec run-2'))).toBe(true)
+  await ui.unmount()
+})
+
+// ---- default expansion, reveal, placeholders, keyboard ---------------------------------------
+
+function threeProjects(ownProject: string | null) {
+  const sessions = [
+    pnode(1, { project: 'alpha', state: 'busy' }),
+    pnode(2, { project: 'beta', state: 'busy' }),
+    pnode(3, { project: 'beta', state: 'busy' }),
+    pnode(4, { project: 'gamma', state: 'idle' }),
+  ]
+  if (ownProject !== null) {
+    const at = sessions.findIndex(s => s.project === ownProject)
+    sessions[at] = pnode(at + 1, { ...OWN_NODE, project: ownProject, pid: 1000 + at + 1, label: 'mine' })
+  }
+  const projects = [
+    { name: 'alpha', key: 'k-alpha', summary: '1 session: busy', total: 1, issue: false, busy: 1, pids: [1001], hidden: 0 },
+    { name: 'beta', key: 'k-beta', summary: '2 sessions: busy', total: 2, issue: false, busy: 2, pids: [1002, 1003], hidden: 0 },
+    { name: 'gamma', key: 'k-gamma', summary: '1 session: idle', total: 1, issue: false, busy: 0, pids: [1004], hidden: 0 },
+  ]
+  return views({ sessions, projects })
+}
+
+async function openStates(ui: Parameters<typeof buttons>[0]) {
+  return (await buttons(ui)).map(t => t.slice(0, 1))
+}
+
+test('only the project of the current session starts open', async ($, on) => {
+  await load($, on, threeProjects('gamma'))
+  const ui = await draw($, 140)
+  expect(await openStates(ui)).toEqual(['▸', '▸', '▾'])
+  const all = await lines(ui)
+  expect(all.some(t => t.includes('codex exec run-4'))).toBe(true)
+  expect(all.some(t => t.includes('codex exec run-1'))).toBe(false)
   expect(all.some(t => t.includes('codex exec run-2'))).toBe(false)
+  await ui.unmount()
+})
+
+test('without a match for the own session the busiest project starts open', async ($, on) => {
+  await load($, on, threeProjects(null))
+  const ui = await draw($, 140)
+  expect(await openStates(ui)).toEqual(['▸', '▾', '▸'])
+  await ui.unmount()
+})
+
+test('a file without project lists is unchanged by the default', async ($, on) => {
+  await load($, on, views())
+  const ui = await draw($, 140)
+  expect((await buttons(ui)).length).toBe(0)
+  await ui.unmount()
+})
+
+test('the person closing the default project and opening another both stick across refreshes', async ($, on) => {
+  const r = await load($, on, threeProjects('gamma'))
+  const ui = await draw($, 140)
+  await ui.press({ key: 'project-2' })
+  await ui.press({ key: 'project-0' })
+  expect(await openStates(ui)).toEqual(['▾', '▸', '▸'])
+  await r.clock.advance(2000)
+  expect(await openStates(ui)).toEqual(['▾', '▸', '▸'])
+  await ui.unmount()
+})
+
+test('the own project header asks for the keyboard ring and the all Button has hotkey a', async ($, on) => {
+  const sessions = [pnode(1, { ...OWN_NODE, project: 'alpha', pid: 1001, label: 'mine' })]
+  for (let i = 2; i <= 9; i += 1) sessions.push(pnode(i, { state: 'idle' }))
+  const projects = [
+    { name: 'alpha', key: 'k-alpha', summary: '9 sessions', total: 9, issue: false, busy: 0, pids: sessions.map(s => s.pid), hidden: 0 },
+  ]
+  await load($, on, views({ sessions, projects }))
+  const ui = await draw($, 120, 8)
+  const found = (await ui.findAll({ type: 'Button' })) as unknown as { text: string; props?: Record<string, unknown> }[]
+  const props = found.map(f => f.props ?? {})
+  expect(props.some(p => p.autoFocus === true)).toBe(true)
+  expect(props.some(p => p.hotkey === 'a')).toBe(true)
+  await ui.unmount()
+})
+
+test('the more Button reveals every row and the same Button folds them back', async ($, on) => {
+  const sessions = []
+  for (let i = 1; i <= 12; i += 1) sessions.push(pnode(i, { state: 'idle' }))
+  sessions[0] = pnode(1, { ...OWN_NODE, project: 'alpha', pid: 1001, label: 'mine' })
+  const projects = [
+    { name: 'alpha', key: 'k-alpha', summary: '12 sessions', total: 12, issue: false, busy: 0, pids: sessions.map(s => s.pid), hidden: 0 },
+  ]
+  await load($, on, views({ sessions, projects }))
+  const ui = await draw($, 120, 10)
+  const before = await lines(ui)
+  expect(before.length).toBeLessThanOrEqual(10)
+  const more = (await buttons(ui)).find(t => /more sessions/.test(t))
+  expect(more).toBeDefined()
+  await ui.press({ key: 'show-all-0' })
+  const after = await lines(ui)
+  expect(after.filter(t => /^ {2}work-\d+ /.test(t)).length).toBe(11)
+  expect((await buttons(ui)).some(t => /more sessions/.test(t))).toBe(false)
+  expect((await buttons(ui)).at(-1)).toMatch(/show fewer/)
+  await ui.press({ key: 'show-all-0' })
+  expect((await lines(ui)).length).toBeLessThanOrEqual(10)
+  await ui.unmount()
+})
+
+test('sessions the collector left out are a plain note, not a reveal Button', async ($, on) => {
+  await load($, on, pviews({ sessions_hidden: 7 }))
+  const ui = await draw($, 140)
+  expect((await lines(ui)).some(t => t === '  +7 more sessions not in the file')).toBe(true)
+  expect((await buttons(ui)).some(t => /not in the file/.test(t))).toBe(false)
+  await ui.unmount()
+})
+
+test('a run of masked placeholders reads as the process name, other words stay', async ($, on) => {
+  const kid = (cmd: string) => ({ pid: 77, agent: 'codex', cmd, cpu: '1%', rss: '1M', stale: false, age: '' })
+  await load($, on, views({
+    sessions: [],
+    unattached: [{ name: 'codex', procs: [kid('codex <arg> <arg> <arg>'), kid('codex exec <arg> <arg>')], sessions: [], hidden: 0 }],
+  }))
+  const ui = await draw($, 140)
+  const all = await lines(ui)
+  expect(all.some(t => t.includes('<arg>'))).toBe(false)
+  expect(all.some(t => /^ {2}codex +77 /.test(t))).toBe(true)
+  expect(all.some(t => /^ {2}codex exec +77 /.test(t))).toBe(true)
+  await ui.unmount()
+})
+
+test('tidyCmd only removes placeholders and keeps the program word', () => {
+  expect(tidyCmd('codex <arg> <arg>')).toBe('codex')
+  expect(tidyCmd('codex exec <arg>')).toBe('codex exec')
+  expect(tidyCmd('tool --level=<arg>')).toBe('tool --level=<arg>')
+  expect(tidyCmd('')).toBe('')
+})
+
+// ---- review fixes: own session past the display cap, and the toggle record limit ---------------
+
+test('the own session listed only in the index opens its project, not the busiest', async ($, on) => {
+  const base = threeProjects(null) as Record<string, unknown>
+  const index = [{ session_id: OWN, name: 'mine', pid: 4999, project: 'gamma', state: 'idle', address: OWN }]
+  await load($, on, { ...base, session_index: index })
+  const ui = await draw($, 140)
+  expect(await openStates(ui)).toEqual(['▸', '▸', '▾'])
+  await ui.unmount()
+})
+
+test('a project already recorded can always be toggled back, even at the record limit', async ($, on) => {
+  const projects = Array.from({ length: 200 }, (_, i) => ({
+    name: `p${i}`, key: `k${i}`, summary: '0 sessions', total: 0, issue: false, busy: 0, pids: [], hidden: 0,
+  }))
+  await load($, on, views({ sessions: [], projects }))
+  const ui = await draw($, 140, 400)
+  for (let i = 0; i < 200; i += 1) await ui.press({ key: `project-${i}` })
+  const heads = await openStates(ui)
+  expect(heads.length).toBe(200)
+  // p0 started open (first on a tie), the first press closed it; pressing it again must reopen it
+  await ui.press({ key: 'project-0' })
+  expect((await openStates(ui))[0]).toBe(heads[0] === '▾' ? '▸' : '▾')
   await ui.unmount()
 })
