@@ -117,11 +117,13 @@ def test_hostile_input_never_reaches_output():
     assert all(len(line) <= 100 for line in out.splitlines())
 
 
-def test_narrow_width_drops_low_priority_columns_keeps_project_and_state():
+def test_narrow_width_drops_low_priority_columns_keeps_name_and_state():
     out = format_table(views(), 60)
-    head = next(line for line in out.splitlines() if "PROJECT" in line)
-    assert "STATE" in head
-    assert "RSS" not in head and "BRANCH" not in head
+    lines = out.splitlines()
+    block = lines[lines.index("SESSIONS") + 1: lines.index("UNATTACHED")]
+    row = next(line for line in block if "src-1" in line)
+    assert "busy" in row and "src-1" in row
+    assert "532M" not in row and "wt-482" not in row  # memory and branch columns are dropped
 
 
 def test_current_session_marked_with_star_and_banner():

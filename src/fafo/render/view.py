@@ -8,6 +8,7 @@ touches the filesystem, through store.read_snapshot.
 
 from __future__ import annotations
 
+import hashlib
 import math
 from collections import Counter
 from collections.abc import Sequence
@@ -284,6 +285,7 @@ class ProjectGroup:
     name: str
     summary: str  # `7 sessions: 2 busy, 4 idle, 1 unknown`
     total: int
+    key: str = ""  # stable id of the project (a hash of the full name); `name` is capped for display
     issue: bool = False  # any session of the project has an issue
     busy: int = 0
     pids: list[int] = field(default_factory=list)
@@ -632,11 +634,12 @@ def _project_groups(
 ) -> list[ProjectGroup]:
     """Projects with an issue first, then those with a busy session, then by name; inside a
     project busy sessions first, then the most recently started. Counts cover every session."""
-    by_project: dict[str, list[tuple[Session, SessionNode]]] = {}
-    for pair in nodes:
-        by_project.setdefault(pair[1].project, []).append(pair)
+    by_project: dict[tuple[str, str], list[tuple[Session, SessionNode]]] = {}
+    for pair in nodes:  # the full project value groups; the capped label is display only
+        by_project.setdefault((pair[0].project.value, pair[0].project_source), []).append(pair)
     keyed = []
-    for name, members in by_project.items():
+    for (value, source), members in by_project.items():
+        name = members[0][1].project
         members.sort(key=_within_project_key)
         mnodes = [n for _, n in members]
         issue = any(n.issue for n in mnodes)
@@ -646,6 +649,7 @@ def _project_groups(
             name=name,
             summary=_project_summary(mnodes),
             total=len(mnodes),
+            key=hashlib.sha1(f"{source}\0{value}".encode("utf-8", "replace")).hexdigest()[:12],
             issue=issue,
             busy=busy,
             pids=pids,
@@ -664,8 +668,9 @@ def project_sessions(views: Views, group: ProjectGroup) -> list[SessionNode]:
 
 def shown_children(node: SessionNode, expand: bool) -> list[ProcNode]:
     """THE collapsed-by-default decision, for every surface: only the offending children
-    unless the surface expands the session's project."""
-    return node.children if expand else node.issue_children
+    unless the surface expands the session's project; expanded is every process, the folded
+    helpers included (each list is capped, the counts say what is past the cap)."""
+    return [*node.children, *node.helpers] if expand else node.issue_children
 
 
 def _cap_sessions(ordered: list[SessionNode]) -> list[SessionNode]:

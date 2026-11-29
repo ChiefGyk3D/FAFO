@@ -48,7 +48,8 @@ This matches the collector's default. If you pointed the collector somewhere els
   name (the pid in parentheses when two share a name), state, task, age, CPU and memory totals and a helper
   count. Commands are hidden unless a session has an issue (a process at 50 percent CPU or 1024 MB or more):
   the line then shows `! <program> <cpu or mem>` and only the offending command is listed under it, with the
-  reason. Press a project header (click, or Enter under the focus) to list every command of that project and
+  reason. Press a project header (click, or Enter under the focus) to list the commands of that project (folded
+  helper programs stay one summary line, because `views.json` leaves their rows out) and
   press it again to collapse; this state lives in the mod only and starts collapsed. When rows run short,
   plain session lines are dropped from the end first (never a header, the current session or a flagged one)
   and `+N more sessions` says how many. A `views.json` without `projects` draws the flat list with each

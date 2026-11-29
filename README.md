@@ -47,8 +47,8 @@ the reason. Projects with an issue or a busy session come first; inside a projec
 first, then the most recently started. When there are more sessions than the display cap, the
 current and flagged sessions are kept and a `+N more sessions` line gives the hidden count. The
 limits are constants in `src/fafo/render/view.py` (`CHILD_CPU_ISSUE_PCT`, `CHILD_MEM_ISSUE_MB`),
-not settings. To see every process: `fafo table --expand` (all projects) or
-`fafo table --project NAME` (one project). A source that is down shows in the down line at the
+not settings. To see every process, folded helpers included: `fafo table --expand` (all projects) or
+`fafo table --project NAME` (every project with that name). A source that is down shows in the down line at the
 top, never as a flag on a session. The unattached groups (Codex, Gemini, other, Copilot cloud)
 keep their own list and mark a process over a limit with `! cpu 80%`. The "stuck on the same
 task" rule is not implemented: nothing the collector reads records when a task changed.
@@ -243,7 +243,7 @@ The Claude Code pane ships in this repository as the mod in `mods/claude-fafo` (
 `fafo-pane`). It shows the same view as the other renderers: a "you are here" line, source
 health, sessions grouped by project (collapsed: one line per session, commands only when a
 process is over a limit), the local LLM, runners and quota. Each project header is a button:
-press it (click, or Enter under the focus) to show every command of that project, press it again
+press it (click, or Enter under the focus) to show the commands of that project (folded helpers stay a summary line), press it again
 to collapse it. The open projects are kept in the mod's memory only and everything starts
 collapsed. A `views.json` without the project groups draws the flat list as before. It does not read the
 snapshot. It reads `views.json`, which the collector writes next to the snapshot, one bounded
@@ -306,7 +306,7 @@ names are listed). A helper stays visible when it uses 5 percent CPU or more, or
 that is not boring runs below it. Set `collapse_helpers = false` to turn this off, or change the
 `boring_procs` list (program basenames, at most 64 of 1-32 characters from `A-Za-z0-9._-`).
 In the terminal UI the Sessions page is grouped by project, collapsed by default; the cursor
-starts on the first session. `e` shows every process of the project under the cursor (again to
+starts on the first session. `e` shows every process (folded helpers too; `x` on a session hides its helpers again) of the project under the cursor (again to
 collapse), or of all projects when the cursor is on no project; Space, Left and Right fold a
 project header or a session, Enter on a project header folds it. The summary row below appears
 once the project is expanded. In the terminal UI, Enter or `x` on the summary row lists up to 256 of that session's helpers, followed by a

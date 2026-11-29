@@ -290,9 +290,10 @@ def _helper_text(node: SessionNode, open_: bool) -> str:
     return f"{text} (shown, x hides)" if open_ else f"{text} (x shows)"
 
 
-def project_key(name: str) -> str:
-    """Fold key of a project header; it cannot collide with a session id or an unattached group."""
-    return "p:" + name
+def project_key(key: str) -> tuple:
+    """Fold key of a project header: a tuple, so it cannot equal a session id or a group name
+    (those are strings)."""
+    return ("project", key)
 
 
 def build_sessions_page(
@@ -307,32 +308,32 @@ def build_sessions_page(
         members = [n for n in project_sessions(views, g) if _matches(n, needle)]
         if needle and not members:
             continue
-        pkey = project_key(g.name)
+        pkey = project_key(g.key)
         p_open = pkey not in collapsed
         flag = "  !" if g.issue else ""
         add(Item("head", ("p", pkey), f"{g.name}  {g.summary}{flag}", p_open))
         if not p_open:
             continue
-        exp = expand_all or g.name in expand_projects
+        exp = expand_all or g.key in expand_projects
         for node in members:
             sid = node.session_id
             open_ = sid not in collapsed
             add(Item("sess", ("s", sid), node, open_))
             if not open_:
                 continue
-            for ch in shown_children(node, exp):
+            # an expanded project lists every process; x on a session hides its folded helpers
+            helpers_on = exp and sid not in expanded
+            rows = shown_children(node, True) if helpers_on else (
+                node.children if exp else shown_children(node, False))
+            for ch in rows:
                 add(Item("child", ("c", sid, ch.pid), ch, node))
             if exp and node.children_hidden:
                 add(Item("more", ("m", sid), f"+{node.children_hidden} more not shown", node))
             if exp and node.collapsed:
-                shown = sid in expanded
-                add(Item("helpers", ("h", sid), _helper_text(node, shown), node))
-                if shown:
-                    for ch in node.helpers:
-                        add(Item("child", ("c", sid, ch.pid), ch, node))
-                    if node.helpers_hidden:
-                        add(Item("more", ("mh", sid), f"+{node.helpers_hidden} more helpers not shown",
-                                 node))
+                add(Item("helpers", ("h", sid), _helper_text(node, helpers_on), node))
+                if helpers_on and node.helpers_hidden:
+                    add(Item("more", ("mh", sid), f"+{node.helpers_hidden} more helpers not shown",
+                             node))
     if views.sessions_hidden and not needle:
         add(Item("more", ("m", "sessions"), f"+{views.sessions_hidden} more sessions not shown"))
     for g in views.unattached:
@@ -1277,12 +1278,13 @@ class FafoApp(App[int]):
             name = None
             if self.page.items:
                 it = self.page.items[self.sel_idx]
+                by_pid = {p: g.key for g in self.views.projects for p in g.pids}
                 if it.kind == "head" and it.key[0] == "p":
-                    name = it.key[1].removeprefix("p:")
+                    name = it.key[1][1]
                 elif it.kind in ("sess", "child", "more", "helpers"):
                     owner = it.a if it.kind == "sess" else it.b
                     if isinstance(owner, SessionNode):
-                        name = owner.project
+                        name = by_pid.get(owner.pid)
             if name is None:
                 self.state.expand_all = not self.state.expand_all
             else:

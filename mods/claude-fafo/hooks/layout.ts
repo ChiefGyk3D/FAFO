@@ -217,7 +217,7 @@ function issueLine(c: Child, w: number): Line {
   return { text: fit(text, w), color: 'error', dim: c.stale }
 }
 
-type Entry = { lines: Line[]; keep: boolean; isSession: boolean }
+type Entry = { lines: Line[]; keep: boolean; isSession: boolean; own: boolean; project: number }
 
 // Sessions grouped by project: a header (a Button), one line per session, and child lines only
 // for a flagged session, or every child once the person expanded the project. When the lines
@@ -235,7 +235,7 @@ function projectBody(views: Views, projects: Project[], ownId: string | null, w:
   const pc = pickColumns(procCols, listed.flatMap(s => s.children).map(procCell), Math.max(1, w - 4))
 
   const entries: Entry[] = []
-  for (const p of projects) {
+  for (const [pi, p] of projects.entries()) {
     const members = p.pids.map(pid => byPid.get(pid)).filter((s): s is Sess => !!s)
     const open = expanded.has(p.name)
     const glyph = open ? '▾' : '▸'
@@ -244,6 +244,8 @@ function projectBody(views: Views, projects: Project[], ownId: string | null, w:
       lines: [{ text: fit(head, w), bold: true, color: p.issue ? 'error' : undefined, press: p.name }],
       keep: true,
       isSession: false,
+      own: false,
+      project: pi,
     })
     for (const s of members) {
       const isOwn = ownId !== null && s.sessionId === ownId
@@ -264,19 +266,46 @@ function projectBody(views: Views, projects: Project[], ownId: string | null, w:
         const names = s.collapsedNames.length > 0 ? ` (${s.collapsedNames.join(', ')})` : ''
         out.push({ text: fit(`    +${s.collapsed} helpers${names}`, w), dim: true })
       }
-      entries.push({ lines: out, keep: isOwn || s.issue !== '', isSession: true })
+      entries.push({ lines: out, keep: isOwn || s.issue !== '', isSession: true, own: isOwn, project: pi })
     }
   }
   let total = entries.reduce((n, e) => n + e.lines.length, 0)
   let dropped = 0
-  for (let i = entries.length - 1; i >= 0 && total + tail + (dropped > 0 ? 1 : 0) > room; i--) {
-    const e = entries[i]
-    if (e && e.isSession && !e.keep) {
-      total -= e.lines.length
-      dropped += 1
-      e.lines = []
+  const over = () => total + tail + (dropped > 0 ? 1 : 0) > room
+  // From the end, one rule at a time, until it fits: plain sessions, then the child lines of
+  // flagged sessions, then flagged sessions (never the own one), then project headers left empty.
+  const pass = (fn: (e: Entry) => boolean) => {
+    for (let i = entries.length - 1; i >= 0 && over(); i--) {
+      const e = entries[i]
+      if (e && e.lines.length > 0) fn(e)
     }
   }
+  pass(e => {
+    if (!e.isSession || e.keep) return false
+    total -= e.lines.length
+    dropped += 1
+    e.lines = []
+    return true
+  })
+  pass(e => {
+    if (!e.isSession || e.own || e.lines.length < 2) return false
+    total -= e.lines.length - 1
+    e.lines = e.lines.slice(0, 1)
+    return true
+  })
+  pass(e => {
+    if (!e.isSession || e.own) return false
+    total -= e.lines.length
+    dropped += 1
+    e.lines = []
+    return true
+  })
+  pass(e => {
+    if (e.isSession || entries.some(o => o.isSession && o.project === e.project && o.lines.length > 0)) return false
+    total -= e.lines.length
+    e.lines = []
+    return true
+  })
   const out = entries.flatMap(e => e.lines)
   const more = dropped + views.sessionsHidden
   if (more > 0) out.push({ text: fit(`  +${more} more sessions`, w), dim: true })

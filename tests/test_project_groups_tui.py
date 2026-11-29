@@ -6,7 +6,7 @@ import asyncio
 import time
 
 from fafo.model import SNAPSHOT_VERSION, Proc, Session, Snapshot, Stamped
-from fafo.render.tui import FafoApp, build_sessions_page
+from fafo.render.tui import FafoApp, build_sessions_page, project_key
 from fafo.render.view import build_views
 from fafo.store import write_snapshot
 
@@ -51,7 +51,7 @@ def test_page_is_grouped_collapsed_and_shows_only_the_offender():
 
 def test_expand_project_and_expand_all_show_every_child():
     views = build_views(snapshot(), time.time())
-    one = build_sessions_page(views, set(), "", expand_projects={"beta"})
+    one = build_sessions_page(views, set(), "", expand_projects={next(g.key for g in views.projects if g.name == "beta")})
     assert sorted(i.a.cmd for i in one.items if i.kind == "child") == ["ruff check", "runaway --loop"]
     everything = build_sessions_page(views, set(), "", expand_all=True)
     assert len([i for i in everything.items if i.kind == "child"]) == 4
@@ -59,7 +59,7 @@ def test_expand_project_and_expand_all_show_every_child():
 
 def test_a_folded_project_hides_its_sessions():
     views = build_views(snapshot(), time.time())
-    page = build_sessions_page(views, {"p:alpha"}, "")
+    page = build_sessions_page(views, {project_key(next(g.key for g in views.projects if g.name == "alpha"))}, "")
     assert not any(i.kind == "sess" and i.a.project == "alpha" for i in page.items)
     assert any(i.kind == "sess" and i.a.project == "beta" for i in page.items)
 
@@ -83,7 +83,7 @@ def test_e_key_toggles_the_project_under_the_cursor(tmp_path):
             await pilot.pause(0.1)
             text = app.dump()
             assert "pytest alpha" in text and "ruff check" not in text  # alpha only
-            assert app.state.expand_projects == {"alpha"}
+            assert app.state.expand_projects == {next(g.key for g in app.views.projects if g.name == "alpha")}
             await pilot.press("e")
             await pilot.pause(0.1)
             assert "pytest alpha" not in app.dump() and not app.state.expand_projects

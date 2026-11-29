@@ -877,3 +877,27 @@ test('the down hint and the own banner stay with project groups', async ($, on) 
   expect(all.some(t => /^ {2}work-2 /.test(t) && !t.includes('!'))).toBe(true)
   await ui.unmount()
 })
+
+test('flagged sessions beyond the row budget are trimmed from the end, the own one stays', async ($, on) => {
+  const sessions = [pnode(1, { ...OWN_NODE, pid: 1001, project: 'alpha', label: 'mine' })]
+  for (let i = 2; i <= 12; i += 1) {
+    sessions.push(pnode(i, { issue: 'python 96%', issue_children: [RUNAWAY, RUNAWAY] }))
+  }
+  const projects = [
+    { name: 'alpha', summary: '12 sessions', total: 12, issue: true, busy: 0, pids: sessions.map(s => s.pid), hidden: 0 },
+  ]
+  await load($, on, views({ sessions, projects }))
+  const ui = await draw($, 120, 8)
+  const all = await lines(ui)
+  expect(all.length).toBeLessThanOrEqual(8)
+  expect(all.some(t => /^> mine /.test(t))).toBe(true)
+  expect(all.some(t => /^ {2}\+\d+ more sessions$/.test(t))).toBe(true)
+  await ui.unmount()
+})
+
+test('the project busy count is kept when the file is parsed', () => {
+  const parsed = parseViews(JSON.stringify(pviews({
+    projects: [{ name: 'alpha', summary: 's', total: 3, issue: false, busy: 2, pids: [1001], hidden: 0 }],
+  })))
+  expect(parsed.ok && parsed.views.projects?.[0]?.busy).toBe(2)
+})

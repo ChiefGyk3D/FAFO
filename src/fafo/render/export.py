@@ -161,10 +161,24 @@ def _halve(rows: list, hidden_owner: dict | None, hidden_key: str) -> None:
     del rows[cut:]
 
 
+def _sync_projects(doc: dict) -> None:
+    """Keep project groups in step with the sessions left: drop pids that are gone, count them
+    as hidden, and drop a project with no session left."""
+    left = {n["pid"] for n in doc["sessions"]}
+    groups = []
+    for g in doc.get("projects", []):
+        g["pids"] = [p for p in g["pids"] if p in left]
+        g["hidden"] = g["total"] - len(g["pids"])
+        if g["pids"]:
+            groups.append(g)
+    doc["projects"] = groups
+
+
 def _shrink_once(doc: dict) -> bool:
     """Halve the next non-empty display part. False when only the index is left to trim."""
     if doc["sessions"]:
         _halve(doc["sessions"], doc, "sessions_hidden")
+        _sync_projects(doc)
         return True
     for g in doc["unattached"]:
         if g["procs"] or g["sessions"]:

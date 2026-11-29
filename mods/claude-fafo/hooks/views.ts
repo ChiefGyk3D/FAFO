@@ -114,6 +114,7 @@ export type Project = {
   summary: string
   total: number
   issue: boolean
+  busy: number
   pids: number[]
   hidden: number
 }
@@ -263,6 +264,7 @@ function projectOf(o: Record<string, unknown>): Project {
     summary: clean(o.summary, 100),
     total: Math.max(0, Math.floor(num(o.total) ?? 0)),
     issue: o.issue === true,
+    busy: Math.max(0, Math.floor(num(o.busy) ?? 0)),
     pids: Array.isArray(o.pids)
       ? o.pids
           .slice(0, MAX_SESSIONS)
