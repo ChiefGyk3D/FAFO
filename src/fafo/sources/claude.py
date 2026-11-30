@@ -14,14 +14,14 @@ import os
 import re
 import stat
 import time
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from itertools import islice
 from pathlib import Path
 from typing import Any, Protocol
 
 import psutil
 
-from ..attribution import GitRunner, attribute, attribute_from_paths
+from ..attribution import GitRunner, attribute, attribute_from_paths_why
 from ..model import Proc, Session, Stamped
 from ..proccache import ProcCache
 from ..redact import mask_credentials, redact_argv, sanitize_text
@@ -241,6 +241,7 @@ class ClaudeSource:
         # session id -> (last repo name attributed through a child inside a repo, last seen time).
         # Insertion order is last-seen order, so the front is the oldest.
         self._last_repo: OrderedDict[str, tuple[str, float]] = OrderedDict()
+        self.attr_reasons: Counter[str] = Counter()  # last cycle: reason code -> sessions (doctor)
 
     # -- registry ------------------------------------------------------------------------
     def _names(self, dir_fd: int) -> list[str]:
@@ -420,6 +421,7 @@ class ClaudeSource:
         live = {e["pid"] for e in entries}
         result = SourceResult()
         self._seen = set()
+        self.attr_reasons = Counter()
         table, tree = self._table() if entries else ({}, {})
         for e in entries:
             try:
@@ -440,11 +442,11 @@ class ClaudeSource:
         if self.attr_window < 1:
             return None
         paths = recent_paths(sid, self.projects, self.attr_window, now)
-        if not paths:
-            return None
-        return attribute_from_paths(
+        name, why = attribute_from_paths_why(
             paths, min_hits=self.attr_min_hits, min_share=self.attr_min_share, **kw
         )
+        self.attr_reasons[why] += 1  # a fixed code only: doctor shows these counts
+        return name
 
     def _add(
         self, result: SourceResult, e: dict, live: set[int], now: float, table, tree

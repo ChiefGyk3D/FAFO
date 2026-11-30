@@ -405,9 +405,6 @@ MAX_WINDOW = 1000
 MAX_PATHS_PER_CALL = 8
 MAX_PATH = 4096
 _PATH_KEYS = ("file_path", "notebook_path", "path")
-_ABS_RE = re.compile(r"(?<![\w./~$-])/[A-Za-z0-9._+@/-]+", re.ASCII)
-
-
 def _clean_path(value: Any) -> str | None:
     if type(value) is not str or not value.startswith("/") or len(value) > MAX_PATH:
         return None
@@ -416,9 +413,267 @@ def _clean_path(value: Any) -> str | None:
     return value
 
 
-def _call_paths(inp: Any) -> list[str]:
+def _safe_home(home: Any) -> str | None:
+    """The session user's own home, or None when it is not a plain absolute directory path."""
+    if type(home) is not str or len(home) > MAX_PATH:
+        return None
+    home = home.rstrip("/")
+    if not home.startswith("/") or any(ord(c) < 32 or ord(c) == 127 for c in home):
+        return None
+    return home if ".." not in home.split("/") else None
+
+
+def _default_home() -> str | None:
+    return _safe_home(os.path.expanduser("~"))
+
+
+_ABS_OK = re.compile(r"/[A-Za-z0-9._+@/-]+", re.ASCII)
+_PART_OK = re.compile(r"[A-Za-z0-9._+@-]+", re.ASCII)
+_ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=", re.ASCII)
+_VAR_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*", re.ASCII)
+_WORD_END = frozenset(" \t\n;&|()<>")
+_OPS = frozenset("\n;&|()")
+# Commands whose single-component arguments (no slash) are file names. A bare word after any other
+# command (git status, python build.py, make test, npm ci) is a subcommand or a script argument, and
+# whether a name exists on disk is not checked here, so those never count. For grep, rg and sed the
+# first non-option argument is the pattern or the script, not a file, and is skipped.
+_FILE_ARG_CMDS = frozenset({
+    "cat", "ls", "less", "more", "head", "tail", "vi", "vim", "nano", "rm", "cp", "mv", "stat",
+    "file", "wc", "grep", "rg", "sed", "bat", "touch", "mkdir",
+})
+_PATTERN_CMDS = frozenset(("grep", "rg", "sed"))
+
+
+def _under(base: str, token: str) -> str | None:
+    """A relative token placed under a known absolute base; `..` is refused, nothing is guessed."""
+    parts = [p for p in token.split("/") if p not in ("", ".")]
+    if not parts or ".." in parts or any(_PART_OK.fullmatch(p) is None for p in parts):
+        return None
+    return _clean_path(base.rstrip("/") + "/" + "/".join(parts))
+
+
+def _abs_ok(text: str) -> str | None:
+    if _ABS_OK.fullmatch(text) is None:
+        return None
+    p = _clean_path(text.rstrip("/") or "/")
+    return p if p != "/" else None
+
+
+def _scan(cmd: str, home: str | None) -> list[tuple[str, str, bool]] | None:
+    """Split a shell command into ("op", char), ("redir", "") and ("word", text, poisoned) items,
+    quote-aware and without running anything. Single quotes keep everything literal. Unquoted, a
+    leading `~` (only before `/` or at the end of a word) and `$HOME` or `${HOME}` (only before `/`
+    or at the end of a word) expand to `home`; in double quotes only `$HOME` and `${HOME}` do, `~`
+    stays literal. Any other `$`, a backslash, a backtick or `~user` poisons the word (it yields no
+    path). A word with `..` after a home expansion is poisoned. An unbalanced quote or a `$(`
+    returns None (no paths at all)."""
+    items: list[Any] = []
+    buf: list[str] = []
+    state = {"in": False, "poison": False, "hx": False, "bad": False}
+
+    def end() -> None:
+        if state["in"]:
+            text = "".join(buf)
+            poison = state["poison"] or (state["hx"] and ".." in text.split("/"))
+            items.append(("word", text, poison))
+        buf.clear()
+        state.update({"in": False, "poison": False, "hx": False})
+
+    def home_var(j: int, in_dq: bool) -> int:
+        """Handle `$` at j; return the next index."""
+        k = j + 1
+        if k < len(cmd) and cmd[k] == "(":
+            state["bad"] = True  # $( ) and $(( )): the text around it cannot be told apart
+            return k
+        if k < len(cmd) and cmd[k] == "{":
+            c = cmd.find("}", k)
+            if c < 0:
+                state["poison"] = True
+                return k
+            name, nxt = cmd[k + 1 : c], c + 1
+        else:
+            m = _VAR_NAME.match(cmd, k)
+            name, nxt = (m.group(0), m.end()) if m else ("", k)
+        ok_next = nxt >= len(cmd) or cmd[nxt] in _WORD_END or cmd[nxt] == "/" or (in_dq and cmd[nxt] == '"')
+        if name == "HOME" and home is not None and ok_next:
+            buf.append(home)
+            state["hx"] = True
+        else:
+            state["poison"] = True
+            if not name:
+                return j + 1
+        return nxt
+
+    i, n = 0, len(cmd)
+    while i < n:
+        c = cmd[i]
+        if c in " \t":
+            end()
+            i += 1
+        elif c in _OPS:
+            end()
+            if c == "&" and cmd[i + 1 : i + 2] == ">":
+                items.append(("redir", ""))
+                i += 2
+                while i < n and cmd[i] in "<>&|":
+                    i += 1
+            else:
+                items.append(("op", c))
+                i += 1
+        elif c in "<>":
+            if state["in"] and "".join(buf).isdigit():
+                buf.clear()
+                state.update({"in": False, "poison": False, "hx": False})  # the fd of 2> or 1>
+            end()
+            items.append(("redir", ""))
+            i += 1
+            while i < n and cmd[i] in "<>&|":
+                i += 1
+        elif c == "'":
+            close = cmd.find("'", i + 1)
+            if close < 0:
+                return None
+            buf.append(cmd[i + 1 : close])
+            state["in"] = True
+            i = close + 1
+        elif c == '"':
+            state["in"] = True
+            i += 1
+            while True:
+                if i >= n:
+                    return None
+                d = cmd[i]
+                if d == '"':
+                    i += 1
+                    break
+                if d == "\\" or d == "`":
+                    state["poison"] = True
+                    i += 2 if d == "\\" else 1
+                elif d == "$":
+                    i = home_var(i, True)
+                else:
+                    buf.append(d)
+                    i += 1
+        elif c == "\\":
+            state["in"] = True
+            state["poison"] = True
+            i += 2
+        elif c == "`":
+            state["in"] = True
+            state["poison"] = True
+            i += 1
+        elif c == "$":
+            state["in"] = True
+            i = home_var(i, False)
+        elif c == "~" and not state["in"]:
+            state["in"] = True
+            if home is not None and (i + 1 >= n or cmd[i + 1] in _WORD_END or cmd[i + 1] == "/"):
+                buf.append(home)
+                state["hx"] = True
+            else:
+                state["poison"] = True  # ~user, or no usable home: never expanded
+            i += 1
+        else:
+            state["in"] = True
+            buf.append(c)
+            i += 1
+    end()
+    return None if state["bad"] else items
+
+
+def _command_paths(cmd: str, home: str | None) -> list[str]:
+    """Paths in one shell command (nothing is run): absolute, ~/ and $HOME/ words, plus relative
+    words that follow a `cd` to an absolute or home-based directory in the same command. The first
+    word of a simple command and option words never count (an absolute executable path does).
+    Separators reset the first-word position. A redirection target counts only when it is a path
+    (absolute or with a slash), never a bare name. A cd inside ( ) leaves the directory unknown.
+    Symlinks are never resolved. An unbalanced quote yields no paths."""
+    items = _scan(cmd[:8192], home)
+    if items is None:
+        return []
+    out: list[str] = []
+    cwd: str | None = None
+    paren = 0
+    first, redir, cd_done, pattern_seen = True, False, False, False
+    word_cmd: str | None = None
+
+    def rel_or_abs(text: str, bare_ok: bool) -> str | None:
+        if text.startswith("/"):
+            return _abs_ok(text)
+        if cwd is None or (not bare_ok and "/" not in text):
+            return None
+        return _under(cwd, text)
+
+    for item in items:
+        kind = item[0]
+        if kind == "op":
+            first, cd_done, pattern_seen, word_cmd = True, False, False, None
+            if item[1] == "(":
+                paren += 1
+            elif item[1] == ")":
+                paren = max(0, paren - 1)
+            continue
+        if kind == "redir":
+            redir = True
+            continue
+        text, poison = item[1], item[2]
+        if redir:
+            redir = False
+            p = None if poison else rel_or_abs(text, False)
+            if p is not None:
+                out.append(p)
+            continue
+        if first:
+            if not poison and _ASSIGN.match(text):
+                value = text.split("=", 1)[1]
+                p = _abs_ok(value) if value.startswith("/") else None
+                if p is not None:
+                    out.append(p)
+                continue  # FOO=bar cmd: the command word is still to come
+            first = False
+            word_cmd = None if poison else text
+            if not poison and text.startswith("/"):
+                p = _abs_ok(text)
+                if p is not None:
+                    out.append(p)
+            continue
+        if word_cmd == "cd":
+            if cd_done or (text.startswith("-") and text != "-" and not poison):
+                continue
+            cd_done = True
+            p = None
+            if not poison and text != "-":
+                p = rel_or_abs(text, True)
+            cwd = p if paren == 0 else None
+            if p is not None:
+                out.append(p)
+            continue
+        if poison:
+            continue
+        if text.startswith("-"):
+            if text.startswith("--") and "=" in text:
+                value = text.split("=", 1)[1]
+                p = _abs_ok(value) if value.startswith("/") else None
+                if p is not None:
+                    out.append(p)
+            continue
+        if text.startswith("/") or "/" in text:
+            p = rel_or_abs(text, False)
+        elif cwd is not None and word_cmd in _FILE_ARG_CMDS and not text.isdigit() and text not in (".", ".."):
+            if word_cmd in _PATTERN_CMDS and not pattern_seen:
+                pattern_seen = True
+                continue
+            p = _under(cwd, text)
+        else:
+            p = None
+        if p is not None:
+            out.append(p)
+    return out
+
+
+def _call_paths(inp: Any, home: str | None = None) -> list[str]:
     """Absolute paths named by one tool call's input. Only path-shaped values are kept; no other
-    text of the call is looked at beyond the absolute-path tokens of a shell command."""
+    text of the call is looked at beyond the path tokens of a shell command."""
     if type(inp) is not dict:
         return []
     out: list[str] = []
@@ -428,14 +683,11 @@ def _call_paths(inp: Any) -> list[str]:
             out.append(p)
     cmd = inp.get("command")
     if type(cmd) is str:
-        for m in _ABS_RE.finditer(cmd[:8192]):
-            p = _clean_path(m.group(0).rstrip("/") or "/")
-            if p is not None and p != "/":
-                out.append(p)
+        out.extend(_command_paths(cmd, home))
     return out[:MAX_PATHS_PER_CALL]
 
 
-def _recent_paths(data: bytes, window: int) -> list[str]:
+def _recent_paths(data: bytes, window: int, home: str | None = None) -> list[str]:
     out: list[str] = []
     calls = 0
     for doc in _entries_newest_first(data):
@@ -448,23 +700,29 @@ def _recent_paths(data: bytes, window: int) -> list[str]:
             if type(block) is not dict or block.get("type") != "tool_use":
                 continue
             calls += 1
-            out.extend(_call_paths(block.get("input")))
+            out.extend(_call_paths(block.get("input"), home))
             if calls >= window:
                 return out
     return out
 
 
-def recent_paths(session_id: str, projects_dir: Path, window: int, now: float) -> list[str]:
+def recent_paths(
+    session_id: str, projects_dir: Path, window: int, now: float, home: str | None = None
+) -> list[str]:
     """Absolute paths named by the newest `window` tool calls in the last 64 KB of the session
-    transcript, newest first, or [] for any failure. Only paths are extracted; nothing else of
-    the transcript is kept, returned or logged. Never raises."""
+    transcript, newest first, or [] for any failure. `~/`, `$HOME/` and `${HOME}/` tokens expand
+    with `home` (default: the current user's home); other users' homes are never expanded. Only
+    paths are extracted; nothing else of the transcript is kept, returned or logged. Never raises."""
     try:
-        return _recent_paths_of(session_id, Path(projects_dir), window, now)
+        h = _safe_home(home) if home is not None else _default_home()
+        return _recent_paths_of(session_id, Path(projects_dir), window, now, h)
     except Exception:  # noqa: BLE001 - attribution is optional; nothing may escape
         return []
 
 
-def _recent_paths_of(sid: str, projects: Path, window: int, now: float) -> list[str]:
+def _recent_paths_of(
+    sid: str, projects: Path, window: int, now: float, home: str | None = None
+) -> list[str]:
     if type(sid) is not str or _ID_RE.fullmatch(sid) is None:
         return []
     if type(window) is not int or window < 1:
@@ -475,7 +733,7 @@ def _recent_paths_of(sid: str, projects: Path, window: int, now: float) -> list[
         return []
     try:
         st = chain.st
-        key = (os.path.abspath(projects), sid, window)
+        key = (os.path.abspath(projects), sid, window, home)
         hit = _pcache.get(key)
         if hit is not None and hit[0] == st.st_size and hit[1] == st.st_mtime_ns:
             _pcache.move_to_end(key)
@@ -483,7 +741,7 @@ def _recent_paths_of(sid: str, projects: Path, window: int, now: float) -> list[
         data = _read_tail(chain)
         if data is None:
             return []
-        paths = _recent_paths(data, window)
+        paths = _recent_paths(data, window, home)
         _pcache[key] = (st.st_size, st.st_mtime_ns, paths)
         _pcache.move_to_end(key)
         while len(_pcache) > CACHE_MAX:
