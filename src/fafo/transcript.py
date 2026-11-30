@@ -329,12 +329,26 @@ def _spaces(text: str) -> str:
     return " ".join(flat.split())
 
 
+# Harness wrappers around what the person typed. Reminder-like blocks are dropped with their
+# content; pasted_content tags are dropped and the pasted text stays. Linear regexes, no nesting.
+_BLOCK_RE = re.compile(
+    r"<(system-reminder|local-command-[a-z-]+|command-[a-z-]+|task-notification)(?:\s[^<>]{0,200})?>"
+    r".*?</\1\s*>",
+    re.IGNORECASE | re.DOTALL,
+)
+_PASTED_TAG_RE = re.compile(r"</?pasted_content(?:\s[^<>]{0,200})?/?>", re.IGNORECASE)
+
+
+def _strip_wrappers(text: str) -> str:
+    return _PASTED_TAG_RE.sub(" ", _BLOCK_RE.sub(" ", text))
+
+
 def _last_prompt(data: bytes) -> str | None:
     for doc in _entries_newest_first(data):
         text = _human_text(doc)
         if text is None:
             continue
-        text = masked_text(_spaces(text), 2000)
+        text = masked_text(_spaces(_strip_wrappers(text)), 2000)
         if not text:
             continue
         # Cut first: the phrase pass only ever sees PROMPT_CHARS characters.

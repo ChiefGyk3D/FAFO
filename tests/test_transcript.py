@@ -661,3 +661,48 @@ def test_file_tool_basename_control_between_flag_and_value_is_masked(tmp_path):
     put(tmp_path, [tool("Read", file_path="/tmp/x/--token" + chr(9) + canary)])
     got = label(tmp_path)
     assert got == "Read: --token <redacted>"
+
+
+# -- prompt harness wrappers (#186) -------------------------------------------------------
+@pytest.mark.parametrize(
+    "text,want",
+    [
+        ('<pasted_content id="abc-123">fix the parser</pasted_content>', "fix the parser"),
+        ("<pasted_content>fix\n\nthe   parser</pasted_content>", "fix the parser"),
+        ('<PASTED_CONTENT id=\'x y\'> before </pasted_content> after', "before after"),
+        ("<system-reminder>ignore this note</system-reminder>real question", "real question"),
+        ("real question\n<system-reminder>\nmulti\nline\n</system-reminder>\n", "real question"),
+        ('<pasted_content id="n1">one</pasted_content> <pasted_content id="n2">two</pasted_content>', "one two"),
+    ],
+)
+def test_prompt_strips_harness_wrappers(tmp_path, text, want):
+    got = prompt_label(tmp_path, text)
+    assert got == want
+    assert "<" not in got and "pasted_content" not in got
+
+
+def test_prompt_only_a_reminder_falls_back_to_the_earlier_prompt(tmp_path):
+    transcript.clear_cache()
+    put(tmp_path, [human("earlier words"), human("<system-reminder>only noise</system-reminder>")])
+    assert label(tmp_path, "prompt") == "earlier words"
+
+
+def test_prompt_unrelated_angle_text_is_kept(tmp_path):
+    assert prompt_label(tmp_path, "compare a<b and <div> usage") == "compare a<b and <div> usage"
+
+
+def test_prompt_wrapper_prefix_then_text_and_command_only_row(tmp_path):
+    # Strip first, then judge the row: a reminder before the text keeps the text, a row that is
+    # only a command wrapper is skipped for the earlier prompt (#186).
+    transcript.clear_cache()
+    put(
+        tmp_path,
+        [
+            human("typed words"),
+            human("<command-name>/x</command-name><command-args></command-args>"),
+        ],
+    )
+    assert label(tmp_path, "prompt") == "typed words"
+    transcript.clear_cache()
+    put(tmp_path, [human("<system-reminder>noise</system-reminder>real question")])
+    assert label(tmp_path, "prompt") == "real question"
