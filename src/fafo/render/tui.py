@@ -1389,9 +1389,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    from ..config import load_config
+    from ..config import load_reader_config
 
-    cfg = load_config(None)
+    cfg = load_reader_config(None)
     path = args.snapshot if args.snapshot is not None else cfg.snapshot_path
     # The policy carries each source's own interval, so a 30 s source is not judged by 2 s (#220).
     return run_tui(path, args.session, args.refresh, policy_from_config(cfg))
