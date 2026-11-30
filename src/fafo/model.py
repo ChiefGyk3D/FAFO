@@ -110,6 +110,8 @@ class Runner:
     # image: "" = not checked; present, missing, or unknown when unreadable.
     jobs: int | None = None
     image: str = ""
+    # "local" = a local runner read through the status verb: no job data, so state is inferred from load.
+    mode: str = ""
 
 
 @dataclass

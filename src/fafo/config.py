@@ -81,7 +81,7 @@ OPTION_KEYS: dict[str, frozenset[str]] = {
     "ledger": frozenset({"ledger_path", "strict_file_modes"}),
     "llm_leases": frozenset({"state_path", "stale_after_s"}),
 }
-HOST_KEYS = frozenset({"name", "ssh", "key_path", "repos", "keepawake", "status_alias"})
+HOST_KEYS = frozenset({"name", "ssh", "key_path", "repos", "keepawake", "status_alias", "status_verb"})
 MAX_PATH_LEN = 4096
 MAX_URL_LEN = 2048
 MAX_LIST = 100
@@ -274,6 +274,10 @@ def _parse_hosts(value: object) -> list[dict[str, Any]]:
             item["keepawake"] = h["keepawake"]
         if "status_alias" in h:
             item["status_alias"] = _opt_label(h["status_alias"], f"{name}.status_alias")
+        if "status_verb" in h:
+            if type(h["status_verb"]) is not bool:
+                raise _bad(name, "status_verb must be true or false")
+            item["status_verb"] = h["status_verb"]
         out.append(item)
     return out
 

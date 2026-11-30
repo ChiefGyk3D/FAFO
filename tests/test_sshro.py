@@ -78,7 +78,7 @@ def test_argv_is_list_with_hardening_options_and_fixed_command():
 
 
 def test_every_op_is_one_fixed_string():
-    assert set(OPS) == {"loadavg", "meminfo", "df", "workers", "keepawake", "ping"}
+    assert set(OPS) == {"loadavg", "meminfo", "df", "workers", "keepawake", "ping", "status"}
     for op, cmd in OPS.items():
         argv = build_argv(SshHost(alias="runner-a"), op)
         assert argv[-1] == cmd

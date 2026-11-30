@@ -542,3 +542,47 @@ def test_status_alias_reaches_the_runner_host_without_a_key(tmp_path):
     host = src.cfg.runners[0]
     assert host.status is not None and host.status.alias == "a-status"
     assert host.status.key_path is None and host.status.user is None
+
+
+# --- status_verb: one `status` call, a local runner ----------------------------------------
+
+
+def test_status_verb_defaults_off_and_true_reaches_the_runner_host(tmp_path):
+    from fafo.registry import build
+
+    base = '[sources.runners]\nrepos = ["o/r"]\n\n[[sources.runners.hosts]]\nname = "a"\nssh = "a.example.invalid"\n'
+    off = load_config(write(tmp_path, base))
+    assert "status_verb" not in off.sources["runners"].options["hosts"][0]
+    on = load_config(write(tmp_path, base + "status_verb = true\n"))
+    res = build(on, {"FAFO_GITHUB_TOKEN": "x"})
+    (src,) = [s for s in res.sources if s.name == "runners"]
+    assert src.cfg.runners[0].status_verb is True
+
+
+@pytest.mark.parametrize("value", ['"yes"', "1", "[true]"])
+def test_status_verb_must_be_a_bool(tmp_path, value):
+    with pytest.raises(ConfigError, match="status_verb"):
+        load_config(write(tmp_path, f'[[sources.runners.hosts]]\nname = "a"\nssh = "a"\nstatus_verb = {value}\n'))
+
+
+@pytest.mark.parametrize("extra", ['keepawake = true\n', ''])
+def test_status_verb_needs_ssh_and_excludes_keepawake(tmp_path, extra):
+    from fafo.registry import build
+
+    text = f'[sources.runners]\nrepos = ["o/r"]\n\n[[sources.runners.hosts]]\nname = "a"\nstatus_verb = true\n{extra}'
+    if extra:
+        text = text.replace('name = "a"\n', 'name = "a"\nssh = "a"\n')
+    cfg = load_config(write(tmp_path, text))
+    with pytest.raises(ConfigError, match="status_verb"):
+        build(cfg, {"FAFO_GITHUB_TOKEN": "x"})
+
+
+def test_status_verb_excludes_status_alias(tmp_path):
+    from fafo.registry import build
+
+    text = (
+        '[sources.runners]\nrepos = ["o/r"]\n\n[[sources.runners.hosts]]\nname = "a"\n'
+        'ssh = "a"\nstatus_verb = true\nstatus_alias = "a-status"\n'
+    )
+    with pytest.raises(ConfigError, match="status_verb"):
+        build(load_config(write(tmp_path, text)), {"FAFO_GITHUB_TOKEN": "x"})

@@ -9,13 +9,13 @@ release may change behavior, and the notes say so.
 
 ### Added
 
+- Local runner mode (#172): `status_verb = true` on a `[[sources.runners.hosts]]` entry reads load, memory, disk and the keep-awake facts from one `status` call on a forced-command read-only ssh account. The row is labeled a local runner and its busy or idle state is inferred from load alone. Snapshot runner rows gain `mode` (additive).
 - Project attribution from activity (#185): a session started from a shared parent folder is grouped under the
   repo its recent tool calls work on, marked `(from activity)`. Paths come from the newest tool calls in the
   transcript tail already read for the TASK label (paths only; a worktree maps back to its repo). A repo needs
   `attribution_min_hits` (3) paths and `attribution_min_share` (70) percent, else the folder group stays.
   `attribution_window` (40, 0 = off) sets the window; all three are options of `[sources.claude]`.
   `project_source` gains the value `activity` (older readers refuse such a snapshot, as the schema is strict).
-
 - Projects have three labeled blocks (#182): MAIN (its sessions, labeled with the session's own AI), OTHER AI (an
   Ollama call from one of its sessions, a Codex or Gemini process one of its sessions owns, a Copilot task of the
   repo) and CI (runner jobs of the repo). Rows attach only when the source names the project (a session pid, an

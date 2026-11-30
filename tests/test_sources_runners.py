@@ -650,3 +650,132 @@ def test_module_docs_do_not_claim_job_dirs_and_image_are_unread():
 
     assert "are not read" not in (mod.__doc__ or "")
     assert "status_alias" in (mod.__doc__ or "")
+
+
+# --- status_verb: one `status` call on a forced-command account, a local runner ------------
+
+STATUS_TEXT = """== uptime ==
+ 22:24:37 up 3 days,  7:26,  2 users,  load average: 0.16, 0.06, 0.06
+== load ==
+0.16 0.06 0.06 1/1403 4051547
+== memory ==
+               total        used        free      shared  buff/cache   available
+Mem:            92Gi        12Gi        66Gi       1.3Gi        20Gi        79Gi
+Swap:           19Gi       4.8Mi        19Gi
+== disk ==
+/           1.8T  110G  1.6T   7%
+== lid and idle policy (merged logind config) ==
+HandleLidSwitch=ignore
+== sleep targets ==
+sleep.target: masked
+== wifi (device, type, state only) ==
+wlp3s0:wifi:connected
+power save: off
+== runner units ==
+ra-runner-sweep.timer: active=active enabled=enabled
+ra-runner-egress.service: active=active enabled=enabled
+"""
+JUNK = "Could not chdir to home directory /nonexistent: No such file or directory\n"
+
+
+def verb_cfg():
+    return cfg(runners=[RunnerHost("runner-a", SshHost("runner-a.example.invalid"), None, status_verb=True)])
+
+
+def verb_ssh(seen, text=STATUS_TEXT, exc=None):
+    def fake(host, op, timeout_s=6.0):
+        seen.append((host.alias, op, timeout_s))
+        if exc:
+            raise exc
+        return text
+
+    return fake
+
+
+def verb_row(text=STATUS_TEXT, exc=None, gh=None):
+    seen: list = []
+    src = RunnersSource(verb_cfg(), gh or FakeGh(), ssh=verb_ssh(seen, text, exc))
+    (r,) = collect(src).runners
+    return r, seen, src
+
+
+def test_status_verb_makes_one_status_call_and_maps_fields():
+    r, seen, src = verb_row()
+    assert [s[:2] for s in seen] == [("runner-a.example.invalid", "status")] and seen[0][2] <= 6.0
+    assert r.load == pytest.approx(0.16)
+    assert r.mem == pytest.approx(100 * 12 / 92, abs=0.1)
+    assert r.disk == pytest.approx(7.0)
+    assert (r.lid, r.wifi, r.egress) == ("ignore", "off", "active")
+    assert r.mode == "local" and r.state == "idle"
+    assert src.note == ""
+
+
+def test_status_verb_tolerates_leading_junk_line():
+    r, _, src = verb_row(JUNK + STATUS_TEXT)
+    assert r.load == pytest.approx(0.16) and r.disk == pytest.approx(7.0)
+    assert src.note == ""
+
+
+def test_status_verb_busy_is_inferred_from_load_only():
+    r, _, _ = verb_row(STATUS_TEXT.replace("0.16 0.06 0.06 1/1403", "3.50 1.00 1.00 1/1403"))
+    assert r.state == "busy" and r.mode == "local" and r.job == "" and r.repo == ""
+
+
+def test_status_verb_unparseable_sections_are_unknown_not_an_exception():
+    r, _, src = verb_row("== load ==\nnonsense\n== memory ==\nMem: x y\n== disk ==\n\n")
+    assert (r.load, r.mem, r.disk) == (-1.0, -1.0, -1.0)
+    assert (r.lid, r.wifi, r.egress) == ("unknown", "unknown", "unknown")
+    assert r.state == "unknown"
+    assert "unreadable" in src.note and "runner-a" in src.note
+
+
+def test_status_verb_empty_output_is_unknown():
+    r, _, _ = verb_row("")
+    assert r.load == -1.0 and r.state == "unknown"
+
+
+def test_status_verb_ssh_failure_is_a_note_not_a_failed_source():
+    r, seen, src = verb_row(exc=SshError("ssh status timed out after 6s"))
+    assert len(seen) == 1  # never retried
+    assert (r.load, r.mem, r.disk) == (-1.0, -1.0, -1.0)
+    assert "runner-a" in src.note and "timed out" in src.note
+
+
+def test_status_verb_note_never_carries_raw_output():
+    _, _, src = verb_row("== load ==\nSECRETWORD\n")
+    assert "SECRETWORD" not in src.note
+
+
+def test_status_verb_hostile_values_are_unknown():
+    text = STATUS_TEXT.replace("HandleLidSwitch=ignore", "HandleLidSwitch=ig" + ESC + "[31mnore").replace(
+        "ra-runner-egress.service: active=active", "ra-runner-egress.service: active=" + "a" * 50
+    )
+    r, _, _ = verb_row(text)
+    assert r.lid == "unknown" and r.egress == "unknown"
+
+
+def test_status_verb_off_by_default_uses_the_old_verbs():
+    seen: list = []
+    src = RunnersSource(cfg(), FakeGh(), ssh=ping_ssh(seen))
+    (r,) = collect(src).runners
+    assert "status" not in [s[1] for s in seen] and r.mode == ""
+
+
+def test_status_verb_op_is_the_fixed_word():
+    from fafo.sshro import OPS, build_argv
+
+    assert OPS["status"] == "status"
+    assert build_argv(SshHost("runner-a.example.invalid"), "status")[-1] == "status"
+
+
+@pytest.mark.parametrize("lid", ["hybrid-sleep", "suspend-then-hibernate", "poweroff"])
+def test_status_verb_lid_value_may_contain_hyphens(lid):
+    r, _, _ = verb_row(STATUS_TEXT.replace("HandleLidSwitch=ignore", f"HandleLidSwitch={lid}"))
+    assert r.lid == lid
+
+
+def test_status_verb_row_is_load_only_even_when_github_has_a_matching_job():
+    gh = FakeGh({("o/r", "in_progress"): [run_of(1, "CI")]}, {("o/r", 1): [job()]})
+    r, _, _ = verb_row(gh=gh)
+    assert (r.repo, r.workflow, r.job, r.step, r.step_n, r.step_total, r.elapsed) == ("", "", "", "", 0, 0, 0.0)
+    assert r.mode == "local" and r.state == "idle"

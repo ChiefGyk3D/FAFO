@@ -195,6 +195,12 @@ enabled = true
 ## exists. Same character rules as ssh; no options (its key and user come from ssh config).
 ## One call per poll, never retried in the same poll. Values show as unknown when unreadable.
 # status_alias = "runner-a-status.example.invalid"
+## Optional, needs ssh, excludes keepawake and status_alias: a LOCAL runner whose ssh alias is a forced-command
+## read-only account that only answers the `status` verb. FAFO makes ONE call with that verb per
+## poll and reads load, memory, disk and the keep-awake facts from its sections. There is no job
+## data, so the row says "local runner" and its busy or idle state is inferred from load alone.
+## Off by default. A section that cannot be read shows as unknown.
+# status_verb = false
 #@ END example
 
 #@ BEGIN example

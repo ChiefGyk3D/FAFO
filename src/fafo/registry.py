@@ -181,6 +181,12 @@ def _runners(scfg: SourceCfg, cfg: Config, env: Mapping[str, str]) -> Source:
             raise ConfigError("sources.runners.hosts: 'key_path' needs an 'ssh' alias")
         if h.get("keepawake") and "ssh" not in h:
             raise ConfigError("sources.runners.hosts: 'keepawake' needs an 'ssh' alias")
+        if h.get("status_verb") and (
+            "ssh" not in h or h.get("keepawake") or "status_alias" in h
+        ):
+            raise ConfigError(
+                "sources.runners.hosts: 'status_verb' needs an 'ssh' alias and excludes 'keepawake' and 'status_alias'"
+            )
         ssh = None
         if "ssh" in h:
             kp = h.get("key_path")
@@ -193,6 +199,7 @@ def _runners(scfg: SourceCfg, cfg: Config, env: Mapping[str, str]) -> Source:
                 repos=h.get("repos"),
                 keepawake=bool(h.get("keepawake")),
                 status=status,
+                status_verb=bool(h.get("status_verb")),
             )
         )
     gh, token_env = _client(scfg, env)
