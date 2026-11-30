@@ -228,7 +228,10 @@ def test_missing_and_bad_session_ids_fail_closed(tmp_path):
 
 
 def test_unchanged_file_is_not_reread(tmp_path, monkeypatch):
-    put(tmp_path, [line(5)])
+    f = put(tmp_path, [line(5)])
+    with open(f, "a", encoding="utf-8") as fh:
+        fh.write('{"half a line')  # no newline: the offset stays short of the size
+    os.utime(f, (T0, T0))
     m = meter(tmp_path)
     scan(m, tmp_path)
     calls = []
@@ -285,8 +288,7 @@ def test_per_tick_byte_budget_spreads_a_big_file_over_ticks(tmp_path, monkeypatc
     put(tmp_path, lines)
     one = len(lines[0]) + 1
     monkeypatch.setattr(usage, "MAX_LINE", one + 10)
-    monkeypatch.setattr(usage, "MAX_CHUNK", one * 10)
-    m = meter(tmp_path, max_bytes_per_tick=one * 10)
+    m = meter(tmp_path, max_bytes_per_tick=one * 10)  # only the budget bounds a tick here
     scan(m, tmp_path, now=T0 + 100)
     first = sess_total(m)[0]
     assert 0 < first <= 10
@@ -355,6 +357,13 @@ def test_ring_is_bounded_in_rows_and_days(tmp_path, monkeypatch):
     days = sorted({d for d, *_ in m.data().rows})
     assert len(m.data().rows) <= 3 and "2023-10-01" not in days
     assert days[-1] == "2023-11-14"  # the newest days stay
+
+
+def test_rows_older_than_keep_days_are_dropped(tmp_path):
+    put(tmp_path, [line(1, mid="o", ts="2023-10-01T00:00:00Z"), line(2, mid="n", ts="2023-11-10T00:00:00Z")])
+    m = meter(tmp_path)
+    scan(m, tmp_path)
+    assert [d for d, *_ in m.data().rows] == ["2023-11-10"]
 
 
 def test_ring_loader_drops_hostile_rows_and_files(tmp_path):
@@ -430,7 +439,8 @@ def test_day_cap_counts_today_only():
 
 def test_no_cap_means_no_attention_and_no_percent():
     lines, attn = build_usage(data_of(10**9), UsagePolicy(), [(SID, "a")], T0)
-    assert attn == [] and all(x.level == "" and "cap" not in x.text for x in lines)
+    assert attn == [] and lines  # the counts still show
+    assert all(x.level == "" and "cap" not in x.text for x in lines)
 
 
 def test_cap_warn_pct_is_configurable():
