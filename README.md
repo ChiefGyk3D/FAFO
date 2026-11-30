@@ -543,10 +543,11 @@ or message content. They are kept in `usage_days.json` beside the snapshot (one 
 session, mode 0600, written the same safe way as the quota history, at most 14 days). Reading is bounded:
 the first read of a long transcript starts 8 MiB from its end, a tick reads at most `max_bytes_per_tick`
 bytes from at most `max_files_per_tick` files, an unchanged file is not read again, and a transcript that is a
-symlink, not yours or not a regular file gives no data. A scan stops after half a second, and a session with no
-transcript costs the same file budget as one that has it. A repeated streamed message is counted once; a
-transcript with more than 20,000 distinct messages stops counting new ones and its line says `[capped]`. A
-line dated impossibly, in the future or past the 14 days counts on the file's own day instead.
+symlink, not yours or not a regular file gives no data. A scan stops starting new transcript lookups after half a second (a soft limit, checked between lookups and
+not inside one), and a session with no transcript costs the same file budget as one that has it. A repeated streamed message is counted once; a
+transcript with more than 20,000 distinct messages adds the later ones unchecked, so its figure can read high
+(never low) and the line says `[inexact]`. Timestamps are read as ISO 8601 with a numeric offset or Z and
+converted to UTC; one that is malformed, in the future or past the 14 days counts on the file's own day.
 
 A cap counts input + output + cache creation tokens (cache reads are shown, not counted). Set `day_cap` and
 `session_cap` per provider in `[usage.<provider>]` (0 = no cap); NEEDS ATTENTION lists a session or the day at

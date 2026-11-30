@@ -667,15 +667,15 @@ def test_f2_ring_loader_rejects_impossible_days(tmp_path):
     assert [r[0] for r in read_usage(f).rows] == [DAY0]
 
 
-def test_f3_saturated_file_stops_counting_new_ids_and_never_double_counts(tmp_path, monkeypatch):
+def test_f3_saturated_file_counts_overflow_ids_and_flags_the_total_inexact(tmp_path, monkeypatch):
     monkeypatch.setattr(usage, "MAX_KEYS", 5)
     ids = [f"m{i}" for i in range(7)]
-    put(tmp_path, [line(1, mid=i) for i in ids] + [line(1, mid="m0")])  # an evicted-era repeat
+    put(tmp_path, [line(1, mid=i) for i in ids] + [line(1, mid="m0")])
     m = meter(tmp_path)
     scan(m, tmp_path)
-    assert sess_total(m)[0] == 5  # five distinct ids, the repeat of m0 replaced, not added
+    assert sess_total(m)[0] == 7  # 5 exact ids (m0 replaced, not added) + 2 overflow ids, none lost
     lines, _ = build_usage(m.data(), UsagePolicy(), [(SID, "a")], T0 + 100)
-    assert any("capped" in x.text for x in lines)
+    assert any("inexact" in x.text for x in lines)
     scan(meter(tmp_path), tmp_path)  # a second meter reads the ring: the marker persists
     assert SID in read_usage(tmp_path / "snap" / usage.USAGE_NAME).capped
 
@@ -685,7 +685,7 @@ def test_f3_below_the_limit_nothing_is_marked(tmp_path):
     m = meter(tmp_path)
     scan(m, tmp_path)
     lines, _ = build_usage(m.data(), UsagePolicy(), [(SID, "a")], T0 + 100)
-    assert not any("capped" in x.text for x in lines)
+    assert not any("inexact" in x.text for x in lines)
 
 
 def test_f4_a_backward_clock_step_still_flushes(tmp_path, monkeypatch):
@@ -738,3 +738,81 @@ def test_f5_a_rewrite_that_grows_with_an_older_mtime_restarts(tmp_path):
     os.utime(f, (T0 - 100, T0 - 100))
     scan(m, tmp_path, now=T0 + 200)
     assert sess_total(m)[0] == 17
+
+
+# -- Daybreak round 2 (#195) -----------------------------------------------------------------
+WIDE = "".join(chr(0xFF10 + int(c)) for c in "2026") + "-01-01"  # fullwidth digits
+
+
+def test_r24_overflow_usage_is_never_silently_low(tmp_path, monkeypatch):
+    monkeypatch.setattr(usage, "MAX_KEYS", 2)
+    put(tmp_path, [line(4, mid="a"), line(4, mid="b"), line(5, mid="a"), line(1_000_000, mid="c")])
+    m = meter(tmp_path)
+    scan(m, tmp_path)
+    assert sess_total(m)[0] >= 1_000_009
+    lines, attn = build_usage(m.data(), policy(sess=100), [(SID, "a")], T0 + 100)
+    row = next(x for x in lines if x.label.startswith("session"))
+    assert row.level == "crit" and "inexact" in row.text
+    assert any(a.severity == "crit" for a in attn)
+
+
+def test_r25_marker_clears_when_the_file_is_replaced(tmp_path, monkeypatch):
+    monkeypatch.setattr(usage, "MAX_KEYS", 1)
+    f = put(tmp_path, [line(1, mid="a"), line(1, mid="b")])
+    m = meter(tmp_path)
+    scan(m, tmp_path)
+    assert SID in m.data().capped
+    f.unlink()
+    put(tmp_path, [line(1, mid="z")], mtime=T0 + 50)  # a new file, a new inode
+    scan(m, tmp_path, now=T0 + 300)
+    assert SID not in m.data().capped
+
+
+def test_r25_daily_line_is_marked_only_for_the_provider_with_a_capped_session():
+    d = UsageData(((DAY0, "claude", SID, (1, 0, 0, 0)), (DAY0, "other", SID2, (1, 0, 0, 0)),
+                   ("2023-11-13", "other", SID3, (1, 0, 0, 0))), frozenset({SID, SID3}))
+    lines, _ = build_usage(d, UsagePolicy(), [], T0)
+    by = {x.label: x.text for x in lines}
+    assert "inexact" in by["claude today"] and "inexact" not in by["other today"]  # SID3 is another day
+
+
+def test_r22_day_checks_are_ascii_only():
+    assert not usage._valid_day(WIDE)
+    assert usage._valid_day("2026-01-01") == "2026-01-01"
+    assert usage._valid_row([WIDE, "claude", SID, 1, 1, 1, 1]) is None
+
+
+def test_r22_trim_enforces_both_bounds():
+    rows = {("9999-12-31", "claude", "sid"): (1, 0, 0, 0), ("0001-01-01", "claude", "old"): (1, 0, 0, 0),
+            ("2026-11-30", "claude", "ok"): (1, 0, 0, 0)}
+    usage.UsageMeter._trim(rows, 1796000000.0)  # 2026-11-30
+    assert list(rows) == [("2026-11-30", "claude", "ok")]
+
+
+def test_r22_ring_loader_drops_rows_outside_the_window(tmp_path):
+    d = tmp_path / "snap"
+    d.mkdir(mode=0o700)
+    f = d / usage.USAGE_NAME
+    f.write_text(json.dumps({"v": 1, "rows": [["9999-12-31", "claude", SID, 1, 1, 1, 1],
+                                                ["2020-01-01", "claude", SID, 1, 1, 1, 1],
+                                                [DAY0, "claude", SID, 1, 1, 1, 1]]}))
+    f.chmod(0o600)
+    assert [r[0] for r in read_usage(f, T0).rows] == [DAY0]
+    assert len(read_usage(f).rows) == 3  # without a clock only the shape is checked
+    m = UsageMeter(f, UsagePolicy())
+    m._scan("claude", tmp_path, [], T0)
+    assert [r[0] for r in m.data().rows] == [DAY0]
+
+
+@pytest.mark.parametrize("ts,day", [
+    ("2026-11-30T23:30:00-05:00", "2026-12-01"), ("2026-12-01T00:30:00+01:00", "2026-11-30"),
+    ("2026-11-30T10:00:00.123456Z", "2026-11-30"), ("2026-11-30T10:00:00+0530", "2026-11-30"),
+    ("2026-11-30tgarbage", "FB"), ("2026-11-30 extra", "FB"), ("2026-11-30t10:00:00Z", "FB"),
+    ("2026-11-30 10:00:00Z", "FB"), ("2026-11-30T10:00:00Z junk", "FB"), ("2026-11-30T25:00:00Z", "FB"),
+    ("2026-11-30T10:00:60Z", "FB"), ("2026-11-30T10:00:00+99:99", "FB"), ("2026-11-30T10:00:00", "FB"),
+    ("2026-11-30T10:00:00Z" + " " * 40, "FB"), ("2026-11-30", "FB"),
+    (WIDE[:4] + "-11-30T10:00:00Z", "FB"), ("9999-12-31T23:59:59-23:59", "FB"),
+])
+def test_r23_timestamps_use_a_bounded_grammar_and_utc(ts, day):
+    got = usage._parse_line(line(1, ts=ts).encode(), "2026-11-15", ("2026-11-01", "2026-12-02"))[1]
+    assert got == ("2026-11-15" if day == "FB" else day)

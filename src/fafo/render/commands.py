@@ -210,7 +210,7 @@ def _cmd_table(args: argparse.Namespace) -> int:
     snap = read_snapshot(_snapshot_path(args))
     sid = _current_id(args.session, snap)
     helpers = _helper_policy(args)
-    usage = read_usage(usage_path(_snapshot_path(args))) if helpers.usage.enabled else None
+    usage = read_usage(usage_path(_snapshot_path(args)), _now()) if helpers.usage.enabled else None
     views = build_views(
         snap, _now(), current_session_id=sid, helpers=helpers, show_all=args.all, usage=usage
     )

@@ -1405,5 +1405,5 @@ def read_views(
         dead_after_s=dead_after_s,
         helpers=helpers,
         sparks=sparks,
-        usage=read_usage(usage_path) if usage_path is not None and policy.usage.enabled else None,
+        usage=read_usage(usage_path, now) if usage_path is not None and policy.usage.enabled else None,
     )

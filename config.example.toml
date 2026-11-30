@@ -345,7 +345,8 @@ enabled = true
 ## day at cap_warn_pct (warning) and at 100 percent (critical), only when that cap is set.
 ## Prices (USD per million tokens, yours: none is built in and none is fetched) add a spend
 ## estimate; a price left out counts as 0. max_files_per_tick and max_bytes_per_tick bound the
-## reading per collector tick.
+## reading per collector tick, and a scan stops starting new transcript lookups after 0.5 seconds
+## (a soft limit: checked between lookups, not inside a single filesystem call).
 #@ BEGIN example
 # [usage]
 # enabled = true

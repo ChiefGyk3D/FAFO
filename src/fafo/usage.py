@@ -14,15 +14,21 @@ most `max_bytes_per_tick` bytes from at most `max_files_per_tick` files, and a f
 where the last tick stopped; a shrink, an older mtime, or a change of mtime or ctime with no growth
 (an in-place rewrite) throws the file's state away and reads it again. Repeated lines of one assistant
 message (the transcript writes one per streamed block) are counted once, the last one winning. A file
-with more than MAX_KEYS distinct message ids stops counting new ids (never evicting, so nothing is
-counted twice) and is marked capped; the usage line says so. A scan stops at TICK_DEADLINE_S, and a
-lookup that finds no transcript spends the same file budget as a read.
+with more than MAX_KEYS distinct message ids keeps its exact id set and adds every further id to the
+totals unchecked: the figure can only read high, never silently low, and the line is marked inexact
+(the marker clears when the file is rewritten or replaced). A scan stops starting new lookups at
+TICK_DEADLINE_S, and a lookup that finds no transcript spends the same file budget as a read. The
+deadline is a soft limit, checked between lookups and not inside one: a single blocking filesystem
+call cannot be interrupted, and a worker thread would add more surface than it removes.
 
 Day totals live in a small ring beside the snapshot (usage_days.json): one row per (UTC day,
 provider, session id) with four integers, written through history.py's safe write path (owner-only
 0600, temp file and rename relative to a directory descriptor) and read through its bounded reader.
 The write throttle uses the monotonic clock; the wall clock only picks the UTC day. A line's day must
 be a real calendar day inside the retention window (plus one day ahead), else the file's day is used.
+Timestamps are read with a bounded ISO 8601 grammar (uppercase T, optional fraction, Z or a numeric
+offset, 40 characters at most) and converted to UTC before the day is taken. Ring rows outside the
+window are dropped on load and on every scan.
 A row only ever grows (max per field), so a restart that re-reads a shorter tail cannot lower it.
 At most KEEP_DAYS days and MAX_ROWS rows are kept, oldest first out.
 
@@ -47,7 +53,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from . import transcript as _tr
@@ -80,7 +86,13 @@ MAX_TICK_BYTES = 64 * 1024 * 1024
 PROVIDER_CLAUDE = "claude"
 
 _NAME = re.compile(r"[A-Za-z0-9_.-]{1,32}")
-_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
+_DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")  # ASCII digits only: the days compare as text
+# ISO 8601 with an uppercase T, optional fraction, then Z or a numeric offset. Nothing else.
+_STAMP = re.compile(
+    r"([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.[0-9]{1,9})?"
+    r"(?:Z|([+-])([0-9]{2}):?([0-9]{2}))"
+)
+MAX_STAMP = 40
 _ID = re.compile(r"[A-Za-z0-9_-]{1,128}", re.ASCII)
 
 Tokens = tuple[int, int, int, int]  # input, output, cache read, cache creation
@@ -149,6 +161,36 @@ def _valid_day(text: object) -> str | None:
     except ValueError:
         return None
     return text
+
+
+def _stamp_day(ts: object) -> str | None:
+    """The UTC day of an ISO 8601 timestamp in the bounded grammar above, else None."""
+    if type(ts) is not str or len(ts) > MAX_STAMP:
+        return None
+    m = _STAMP.fullmatch(ts)
+    if m is None:
+        return None
+    y, mo, d, h, mi, s = (int(m.group(i)) for i in range(1, 7))
+    try:
+        local = datetime(y, mo, d, h, mi, s)
+        off = timedelta(0)
+        if m.group(7):
+            oh, om = int(m.group(8)), int(m.group(9))
+            if oh > 23 or om > 59:
+                return None
+            off = timedelta(hours=oh, minutes=om) * (1 if m.group(7) == "+" else -1)
+        return (local - off).strftime("%Y-%m-%d")
+    except (ValueError, OverflowError):
+        return None
+
+
+def _window(now: object) -> tuple[str, str] | None:
+    """The days a row may carry: KEEP_DAYS back to one day ahead of now (UTC), or None."""
+    t = _finite(now)
+    if t is None:
+        return None
+    lo, hi = _day_of(t - KEEP_DAYS * 86400), _day_of(t + 86400)
+    return (lo, hi) if lo is not None and hi is not None else None
 
 
 def _day_of(epoch: object) -> str | None:
@@ -288,7 +330,7 @@ def _parse_line(
         _int(usage.get("cache_read_input_tokens")), _int(usage.get("cache_creation_input_tokens")),
     )
     ts = doc.get("timestamp")
-    day = _valid_day(ts[:10]) if type(ts) is str else None
+    day = _stamp_day(ts)
     if day is None or (window is not None and not window[0] <= day <= window[1]):
         day = fallback_day  # not a real day, or outside the retention window: the file's day
     mid, rid = msg.get("id"), doc.get("requestId")
@@ -305,6 +347,7 @@ class _File:
     def __init__(self) -> None:
         self.tick = 0
         self.last: tuple[int, int, int] | None = None  # size, mtime_ns, ctime_ns last seen
+        self.reset = False  # the state was thrown away (rewrite, rotation): read by the meter
         self.clear(None)
 
     def clear(self, ident: tuple[int, int] | None) -> None:
@@ -326,9 +369,12 @@ class _File:
                     self.days[old[0]] = _sub(self.days[old[0]], old[1])
                 self.keys.move_to_end(key)
             elif len(self.keys) >= MAX_KEYS:
-                self.capped = True  # never evict: an evicted id seen again would count twice
-                return
-            self.keys[key] = (day, t)
+                # Past the id limit: keep the exact set as it is and add every further id to the
+                # totals unchecked. A repeat of such an id counts again, so the figure can only be
+                # high, never silently low; the file is marked inexact.
+                self.capped = True
+            else:
+                self.keys[key] = (day, t)
         self.total = _add(self.total, t)
         if day in self.days or len(self.days) < MAX_DAYS_PER_FILE:
             self.days[day] = _add(self.days.get(day, _ZERO), t)
@@ -353,6 +399,7 @@ def _advance(
         size < prev[0] or stamps[0] < prev[1] or (size == prev[0] and stamps != prev[1:])
     )
     if rewritten or st.ident != (fst.st_dev, fst.st_ino) or st.offset is None or size < st.offset:
+        st.reset = st.reset or st.ident is not None  # a new generation of the file
         st.clear((fst.st_dev, fst.st_ino))
         st.offset = max(0, size - MAX_INITIAL)
         st.skip_first = st.offset > 0
@@ -423,8 +470,9 @@ class UsageData:
     capped: frozenset[str] = frozenset()
 
 
-def read_usage(path: Path) -> UsageData:
-    """Rows of the ring file; empty for a missing or unusable file. Never raises."""
+def read_usage(path: Path, now: object = None) -> UsageData:
+    """Rows of the ring file; empty for a missing or unusable file. With a clock, rows outside the
+    retention window (KEEP_DAYS back, one day ahead) are dropped too. Never raises."""
     try:
         data = _read_bytes(Path(path))
         if data is None:
@@ -435,6 +483,9 @@ def read_usage(path: Path) -> UsageData:
     if type(doc) is not dict or doc.get("v") != VERSION or type(doc.get("rows")) is not list:
         return UsageData()
     rows = [r for r in map(_valid_row, doc["rows"][:MAX_ROWS * 2]) if r is not None]
+    win = _window(now) if now is not None else None
+    if win is not None:
+        rows = [r for r in rows if win[0] <= r[0] <= win[1]]
     raw_capped = doc.get("capped")
     capped = frozenset(
         s for s in (raw_capped[:MAX_CAPPED] if type(raw_capped) is list else ())
@@ -492,7 +543,7 @@ class UsageMeter:
         if not pol.enabled or today is None or _NAME.fullmatch(provider) is None:
             return
         if self._rows is None:
-            ring = read_usage(self._path)
+            ring = read_usage(self._path, now)
             self._rows = {(d, p, s): t for d, p, s, t in ring.rows}
             self._capped = set(ring.capped)
         rows = self._rows
@@ -506,7 +557,7 @@ class UsageMeter:
         sids.sort(key=lambda s: self._files[s].tick if s in self._files else -1)
         budget, files_left = pol.max_bytes_per_tick, pol.max_files_per_tick
         deadline = _mono() + TICK_DEADLINE_S
-        window = (_day_of(now - KEEP_DAYS * 86400) or "", _day_of(now + 86400) or "9999-12-31")
+        window = _window(now)
         for sid in sids:
             if files_left <= 0 or budget < 1 or _mono() >= deadline:
                 break
@@ -524,6 +575,11 @@ class UsageMeter:
             finally:
                 chain.close()
             budget -= used
+            if st.reset:  # the marker belongs to the file generation that earned it
+                st.reset = False
+                if sid in self._capped:
+                    self._capped.discard(sid)
+                    self._dirty = True
             if st.capped and sid not in self._capped:
                 self._capped.add(sid)
                 self._dirty = True
@@ -544,9 +600,10 @@ class UsageMeter:
 
     @staticmethod
     def _trim(rows: dict[Key, Tokens], now: float) -> None:
-        cutoff = _day_of(now - KEEP_DAYS * 86400) or ""
-        for key in [k for k in rows if k[0] < cutoff]:
-            del rows[key]
+        win = _window(now)
+        if win is not None:  # both bounds: an old row and a row dated ahead of the clock go
+            for key in [k for k in rows if not win[0] <= k[0] <= win[1]]:
+                del rows[key]
         if len(rows) > MAX_ROWS:
             for key in sorted(rows)[: len(rows) - MAX_ROWS]:
                 del rows[key]
@@ -602,7 +659,7 @@ def _text(t: Tokens, cap: int, pct: float | None, prices: Prices | None, capped:
     if pct is not None:
         text += f" {pct:.0f}% of {_tok(cap)} cap"
     if capped:
-        text += " [capped: later ids not counted]"
+        text += " [inexact: id limit reached, may count high]"
     return sanitize_text(text + _cost(t, prices), 160)
 
 
@@ -624,10 +681,13 @@ def _build_usage(
         return [], []
     warn = policy.cap_warn_pct
     day_tot: dict[str, Tokens] = {}
+    day_capped: set[str] = set()  # providers with a capped session that contributes today
     sess_tot: dict[tuple[str, str], Tokens] = {}
     for day, prov, sid, t in data.rows:
         if day == today:
             day_tot[prov] = _add(day_tot.get(prov, _ZERO), t)
+            if sid in data.capped:
+                day_capped.add(prov)
         sess_tot[(prov, sid)] = _add(sess_tot.get((prov, sid), _ZERO), t)
     lines: list[UsageLine] = []
     attn: list[AttentionItem] = []
@@ -643,7 +703,7 @@ def _build_usage(
         level, pct = _level(counted(day_tot[prov]), cap.day_cap, warn)
         lines.append(UsageLine(sanitize_text(f"{prov} today", 40),
                                _text(day_tot[prov], cap.day_cap, pct, cap.prices,
-                                     bool(data.capped)), level))
+                                     prov in day_capped), level))
         note(level, f"{sanitize_text(prov, 32)} today", day_tot[prov], cap.day_cap, pct)
     picked: list[tuple[int, int, str, UsageLine]] = []
     seen: set[str] = set()
