@@ -360,10 +360,16 @@ def test_ring_is_bounded_in_rows_and_days(tmp_path, monkeypatch):
 
 
 def test_rows_older_than_keep_days_are_dropped(tmp_path):
-    put(tmp_path, [line(1, mid="o", ts="2023-10-01T00:00:00Z"), line(2, mid="n", ts="2023-11-10T00:00:00Z")])
+    d = tmp_path / "snap"
+    d.mkdir(mode=0o700)
+    ring = d / usage.USAGE_NAME
+    ring.write_text(json.dumps({"v": 1, "rows": [["2023-10-01", "claude", SID2, 1, 1, 1, 1],
+                                                   ["2023-11-10", "claude", SID2, 2, 0, 0, 0]]}))
+    ring.chmod(0o600)
+    put(tmp_path, [line(4, mid="n")])
     m = meter(tmp_path)
     scan(m, tmp_path)
-    assert [d for d, *_ in m.data().rows] == ["2023-11-10"]
+    assert sorted(d for d, *_ in m.data().rows) == ["2023-11-10", DAY0]
 
 
 def test_ring_loader_drops_hostile_rows_and_files(tmp_path):
@@ -596,3 +602,139 @@ def test_math_is_total_for_subnormals_and_nan_in_levels():
     assert usage._level(10**15, 1, 80.0)[0] == "crit"
     assert usage._level(0, 0, 80.0) == ("", None)
     assert not math.isnan(usage._level(5, 10, 80.0)[1])
+
+
+# -- Daybreak round 1 (#195) -----------------------------------------------------------------
+def test_f1_failed_lookups_consume_the_file_budget(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(usage._tr, "_locate_cached", lambda *a: calls.append(a) or None)
+    m = meter(tmp_path, max_files_per_tick=1)
+    m._scan("claude", Path("/nonexistent"), [f"s{i}" for i in range(64)], 1796000000.0)
+    assert len(calls) == 1
+
+
+def test_f1_missing_sessions_rotate_and_do_not_starve_a_real_one(tmp_path, monkeypatch):
+    put(tmp_path, [line(4)], sid=SID3)
+    real = usage._tr._locate_cached
+    tried = []
+    monkeypatch.setattr(usage._tr, "_locate_cached", lambda sid, *a: tried.append(sid) or real(sid, *a))
+    m = meter(tmp_path, max_files_per_tick=1)
+    ids = ("gone1", "gone2", SID3)
+    for k in range(6):
+        scan(m, tmp_path, sids=ids, now=T0 + 100 + k)
+    assert sorted(tried) == sorted(ids * 2)  # a fair turn each: two attempts apiece over six ticks
+    assert sess_total(m, SID3)[0] == 4
+
+
+def test_f1_tick_deadline_stops_a_slow_discovery(tmp_path, monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(usage, "_mono", lambda: clock[0])
+    calls = []
+
+    def slow(*a):
+        calls.append(a)
+        clock[0] += 0.3
+
+    monkeypatch.setattr(usage._tr, "_locate_cached", slow)
+    m = meter(tmp_path, max_files_per_tick=64)
+    scan(m, tmp_path, sids=[f"s{i}" for i in range(40)])
+    assert 1 <= len(calls) <= 3 and usage.TICK_DEADLINE_S == 0.5
+
+
+def test_f2_impossible_dates_are_rejected():
+    for ts in ("9999-99-99T00:00:00Z", "2026-02-30T00:00:00Z", "0000-00-00", "2026-13-01T00:00:00Z"):
+        raw = line(1, ts=ts).encode()
+        assert usage._parse_line(raw, "2026-11-30")[1] == "2026-11-30", ts
+    assert usage._parse_line(line(1, ts="2026-11-29T01:02:03Z").encode(), "2026-11-30")[1] == "2026-11-29"
+
+
+def test_f2_future_and_expired_days_fall_back_to_the_file_day(tmp_path):
+    put(tmp_path, [line(1, mid="f", ts="2023-12-30T00:00:00Z"), line(2, mid="o", ts="2020-01-01T00:00:00Z"),
+                   line(4, mid="t", ts="2023-11-15T00:00:00Z")])  # tomorrow is tolerated
+    m = meter(tmp_path)
+    scan(m, tmp_path)
+    by_day = {d: t[0] for d, _p, _s, t in m.data().rows}
+    assert by_day == {DAY0: 1 + 2, "2023-11-15": 4}
+
+
+def test_f2_ring_loader_rejects_impossible_days(tmp_path):
+    d = tmp_path / "snap"
+    d.mkdir(mode=0o700)
+    f = d / usage.USAGE_NAME
+    f.write_text(json.dumps({"v": 1, "rows": [["9999-99-99", "claude", SID, 1, 1, 1, 1],
+                                                [DAY0, "claude", SID, 1, 1, 1, 1]]}))
+    f.chmod(0o600)
+    assert [r[0] for r in read_usage(f).rows] == [DAY0]
+
+
+def test_f3_saturated_file_stops_counting_new_ids_and_never_double_counts(tmp_path, monkeypatch):
+    monkeypatch.setattr(usage, "MAX_KEYS", 5)
+    ids = [f"m{i}" for i in range(7)]
+    put(tmp_path, [line(1, mid=i) for i in ids] + [line(1, mid="m0")])  # an evicted-era repeat
+    m = meter(tmp_path)
+    scan(m, tmp_path)
+    assert sess_total(m)[0] == 5  # five distinct ids, the repeat of m0 replaced, not added
+    lines, _ = build_usage(m.data(), UsagePolicy(), [(SID, "a")], T0 + 100)
+    assert any("capped" in x.text for x in lines)
+    scan(meter(tmp_path), tmp_path)  # a second meter reads the ring: the marker persists
+    assert SID in read_usage(tmp_path / "snap" / usage.USAGE_NAME).capped
+
+
+def test_f3_below_the_limit_nothing_is_marked(tmp_path):
+    put(tmp_path, [line(1, mid="a"), line(1, mid="b")])
+    m = meter(tmp_path)
+    scan(m, tmp_path)
+    lines, _ = build_usage(m.data(), UsagePolicy(), [(SID, "a")], T0 + 100)
+    assert not any("capped" in x.text for x in lines)
+
+
+def test_f4_a_backward_clock_step_still_flushes(tmp_path, monkeypatch):
+    m = meter(tmp_path)
+    flushes = []
+    monkeypatch.setattr(m, "_flush", lambda rows, now: flushes.append(now))
+    monkeypatch.setattr(usage, "_mono", lambda: 50.0)
+    m._dirty = True
+    m._last_write = 100.0
+    m._scan("claude", tmp_path, [], 50.0)
+    assert len(flushes) == 1
+
+
+def test_f4_the_flush_is_throttled_by_the_monotonic_clock(tmp_path, monkeypatch):
+    m = meter(tmp_path)
+    flushes = []
+    monkeypatch.setattr(m, "_flush", lambda rows, now: flushes.append(now))
+    mono = [1000.0]
+    monkeypatch.setattr(usage, "_mono", lambda: mono[0])
+    m._dirty = True
+    m._scan("claude", tmp_path, [], T0)
+    m._dirty = True
+    mono[0] += 1.0
+    m._scan("claude", tmp_path, [], T0 + 5000.0)  # the wall clock jumped forward: still throttled
+    assert len(flushes) == 1
+    mono[0] += usage.WRITE_INTERVAL_S
+    m._scan("claude", tmp_path, [], T0)  # and a wall clock that stepped back changes nothing
+    assert len(flushes) == 2
+
+
+def test_f5_an_in_place_rewrite_with_the_same_size_and_mtime_is_seen(tmp_path):
+    f = put(tmp_path, [line(11)])
+    m = meter(tmp_path)
+    scan(m, tmp_path)
+    before = f.stat().st_size
+    with open(f, "r+", encoding="utf-8") as fh:  # same inode, same length
+        fh.write(line(22) + "\n")
+    os.utime(f, (T0, T0))
+    assert f.stat().st_size == before
+    scan(m, tmp_path, now=T0 + 200)
+    assert sess_total(m)[0] == 22
+
+
+def test_f5_a_rewrite_that_grows_with_an_older_mtime_restarts(tmp_path):
+    f = put(tmp_path, [line(5, mid="m0")], mtime=T0)
+    m = meter(tmp_path)
+    scan(m, tmp_path)
+    with open(f, "w", encoding="utf-8") as fh:  # same inode, longer, older mtime
+        fh.write(line(9, mid="m1") + "\n" + line(8, mid="m2") + "\n")
+    os.utime(f, (T0 - 100, T0 - 100))
+    scan(m, tmp_path, now=T0 + 200)
+    assert sess_total(m)[0] == 17

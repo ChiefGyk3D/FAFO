@@ -11,12 +11,18 @@ reader's descriptor chain (no symlink after the projects directory, owned by thi
 file), the first read of a long file starts at most MAX_INITIAL bytes from its end, a tick reads at
 most `max_bytes_per_tick` bytes from at most `max_files_per_tick` files, and a file whose
 (device, inode, size, mtime) has not changed is not read again. A file that only grew is read from
-where the last tick stopped. Repeated lines of one assistant message (the transcript writes one per
-streamed block) are counted once, the last one winning.
+where the last tick stopped; a shrink, an older mtime, or a change of mtime or ctime with no growth
+(an in-place rewrite) throws the file's state away and reads it again. Repeated lines of one assistant
+message (the transcript writes one per streamed block) are counted once, the last one winning. A file
+with more than MAX_KEYS distinct message ids stops counting new ids (never evicting, so nothing is
+counted twice) and is marked capped; the usage line says so. A scan stops at TICK_DEADLINE_S, and a
+lookup that finds no transcript spends the same file budget as a read.
 
 Day totals live in a small ring beside the snapshot (usage_days.json): one row per (UTC day,
 provider, session id) with four integers, written through history.py's safe write path (owner-only
 0600, temp file and rename relative to a directory descriptor) and read through its bounded reader.
+The write throttle uses the monotonic clock; the wall clock only picks the UTC day. A line's day must
+be a real calendar day inside the retention window (plus one day ahead), else the file's day is used.
 A row only ever grows (max per field), so a restart that re-reads a shorter tail cannot lower it.
 At most KEEP_DAYS days and MAX_ROWS rows are kept, oldest first out.
 
@@ -41,6 +47,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 
 from . import transcript as _tr
@@ -65,7 +72,9 @@ MAX_FILES_CACHED = 256
 MAX_SESSIONS = 64
 MAX_SESSION_LINES = 5
 MAX_PROVIDERS = 8
+MAX_CAPPED = 256
 WRITE_INTERVAL_S = 10.0
+TICK_DEADLINE_S = 0.5  # discovery plus reads of one scan, on the monotonic clock
 MIN_TICK_BYTES = 1024 * 1024  # a tick must be able to hold one maximal line
 MAX_TICK_BYTES = 64 * 1024 * 1024
 PROVIDER_CLAUDE = "claude"
@@ -77,6 +86,10 @@ _ID = re.compile(r"[A-Za-z0-9_-]{1,128}", re.ASCII)
 Tokens = tuple[int, int, int, int]  # input, output, cache read, cache creation
 Prices = tuple[float, float, float, float]  # USD per million tokens, same order
 _ZERO: Tokens = (0, 0, 0, 0)
+
+
+def _mono() -> float:
+    return time.monotonic()  # a seam for the tests: deadlines and the write throttle
 
 
 # -- total helpers ---------------------------------------------------------------------------
@@ -125,6 +138,17 @@ def _tok(n: int) -> str:
         if n >= div:
             return f"{n / div:.1f}{unit}"
     return str(n)
+
+
+def _valid_day(text: object) -> str | None:
+    """text when it is a real calendar day written YYYY-MM-DD, else None (9999-99-99, 02-30)."""
+    if type(text) is not str or _DAY.fullmatch(text) is None:
+        return None
+    try:
+        date(int(text[:4]), int(text[5:7]), int(text[8:]))
+    except ValueError:
+        return None
+    return text
 
 
 def _day_of(epoch: object) -> str | None:
@@ -240,7 +264,9 @@ def parse_usage(data: object) -> UsagePolicy:
 # -- reading one transcript ------------------------------------------------------------------
 
 
-def _parse_line(raw: bytes, fallback_day: str) -> tuple[bytes | None, str, Tokens] | None:
+def _parse_line(
+    raw: bytes, fallback_day: str, window: tuple[str, str] | None = None
+) -> tuple[bytes | None, str, Tokens] | None:
     """(one-count key or None, UTC day, tokens) for a line with a usage object, else None. Only
     the usage integers, the ids that make the key and the timestamp's date are read."""
     if len(raw) > MAX_LINE or b'"usage"' not in raw:
@@ -262,7 +288,9 @@ def _parse_line(raw: bytes, fallback_day: str) -> tuple[bytes | None, str, Token
         _int(usage.get("cache_read_input_tokens")), _int(usage.get("cache_creation_input_tokens")),
     )
     ts = doc.get("timestamp")
-    day = ts[:10] if type(ts) is str and _DAY.fullmatch(ts[:10]) else fallback_day
+    day = _valid_day(ts[:10]) if type(ts) is str else None
+    if day is None or (window is not None and not window[0] <= day <= window[1]):
+        day = fallback_day  # not a real day, or outside the retention window: the file's day
     mid, rid = msg.get("id"), doc.get("requestId")
     key = None
     if type(mid) is str and 0 < len(mid) <= 200:
@@ -276,16 +304,18 @@ class _File:
 
     def __init__(self) -> None:
         self.tick = 0
+        self.last: tuple[int, int, int] | None = None  # size, mtime_ns, ctime_ns last seen
         self.clear(None)
 
     def clear(self, ident: tuple[int, int] | None) -> None:
         self.ident = ident
-        self.sig: tuple[int, int, int, int] | None = None
+        self.sig: tuple[int, int, int, int, int] | None = None
         self.offset: int | None = None
         self.skip_first = False
         self.total: Tokens = _ZERO
         self.days: dict[str, Tokens] = {}
         self.keys: OrderedDict[bytes, tuple[str, Tokens]] = OrderedDict()
+        self.capped = False  # more distinct message ids than MAX_KEYS: new ids are not counted
 
     def add(self, key: bytes | None, day: str, t: Tokens) -> None:
         if key is not None:
@@ -295,22 +325,34 @@ class _File:
                 if old[0] in self.days:
                     self.days[old[0]] = _sub(self.days[old[0]], old[1])
                 self.keys.move_to_end(key)
+            elif len(self.keys) >= MAX_KEYS:
+                self.capped = True  # never evict: an evicted id seen again would count twice
+                return
             self.keys[key] = (day, t)
-            while len(self.keys) > MAX_KEYS:
-                self.keys.popitem(last=False)
         self.total = _add(self.total, t)
         if day in self.days or len(self.days) < MAX_DAYS_PER_FILE:
             self.days[day] = _add(self.days.get(day, _ZERO), t)
 
 
-def _advance(st: _File, chain: _tr._Chain, budget: int) -> tuple[int, bool]:
-    """Read what is new in the open file, at most `budget` bytes. (bytes read, changed)."""
+def _advance(
+    st: _File, chain: _tr._Chain, budget: int, window: tuple[str, str] | None = None
+) -> tuple[int, bool]:
+    """Read what is new in the open file, at most `budget` bytes. (bytes read, changed).
+
+    The file is only trusted to have been appended to: any shrink, any older mtime, and any change
+    of mtime or ctime with no growth (an in-place rewrite) throws the file's state away and reads
+    it again from the capped tail."""
     fst = chain.st
-    sig = (fst.st_dev, fst.st_ino, fst.st_size, fst.st_mtime_ns)
+    sig = (fst.st_dev, fst.st_ino, fst.st_size, fst.st_mtime_ns, fst.st_ctime_ns)
     if st.sig == sig:
         return 0, False
     size = fst.st_size
-    if st.ident != (fst.st_dev, fst.st_ino) or st.offset is None or size < st.offset:
+    stamps = (fst.st_mtime_ns, fst.st_ctime_ns)
+    prev, st.last = st.last, (size, *stamps)
+    rewritten = prev is not None and (
+        size < prev[0] or stamps[0] < prev[1] or (size == prev[0] and stamps != prev[1:])
+    )
+    if rewritten or st.ident != (fst.st_dev, fst.st_ino) or st.offset is None or size < st.offset:
         st.clear((fst.st_dev, fst.st_ino))
         st.offset = max(0, size - MAX_INITIAL)
         st.skip_first = st.offset > 0
@@ -347,7 +389,7 @@ def _advance(st: _File, chain: _tr._Chain, budget: int) -> tuple[int, bool]:
     else:
         fallback = _day_of(fst.st_mtime) or "1970-01-01"
         for raw in data[:end].split(b"\n"):
-            parsed = _parse_line(raw, fallback)
+            parsed = _parse_line(raw, fallback, window)
             if parsed is not None:
                 st.add(*parsed)
                 changed = True
@@ -365,7 +407,7 @@ def _valid_row(row: object) -> Row | None:
     if type(row) is not list or len(row) != 7:
         return None
     day, prov, sid = row[0], row[1], row[2]
-    if not (type(day) is str and _DAY.fullmatch(day) and type(prov) is str and _NAME.fullmatch(prov)
+    if not (_valid_day(day) is not None and type(prov) is str and _NAME.fullmatch(prov)
             and type(sid) is str and _ID.fullmatch(sid)):
         return None
     n = row[3:]
@@ -377,6 +419,8 @@ def _valid_row(row: object) -> Row | None:
 @dataclass(frozen=True)
 class UsageData:
     rows: tuple[Row, ...] = ()
+    # sessions whose transcript had more distinct message ids than MAX_KEYS: the rest not counted
+    capped: frozenset[str] = frozenset()
 
 
 def read_usage(path: Path) -> UsageData:
@@ -391,7 +435,12 @@ def read_usage(path: Path) -> UsageData:
     if type(doc) is not dict or doc.get("v") != VERSION or type(doc.get("rows")) is not list:
         return UsageData()
     rows = [r for r in map(_valid_row, doc["rows"][:MAX_ROWS * 2]) if r is not None]
-    return UsageData(tuple(rows[:MAX_ROWS]))
+    raw_capped = doc.get("capped")
+    capped = frozenset(
+        s for s in (raw_capped[:MAX_CAPPED] if type(raw_capped) is list else ())
+        if type(s) is str and _ID.fullmatch(s)
+    )
+    return UsageData(tuple(rows[:MAX_ROWS]), capped)
 
 
 def usage_path(snapshot_path: Path) -> Path:
@@ -401,9 +450,13 @@ def usage_path(snapshot_path: Path) -> Path:
 Key = tuple[str, str, str]  # day, provider, session id
 
 
-def _encode(rows: dict[Key, Tokens]) -> bytes:
+def _encode(rows: dict[Key, Tokens], capped: set[str] | frozenset[str] = frozenset()) -> bytes:
     out = [[d, p, s, *t] for (d, p, s), t in sorted(rows.items())]
-    return json.dumps({"v": VERSION, "rows": out}, separators=(",", ":"), allow_nan=False).encode()
+    live = sorted({s for _d, _p, s in rows} & set(capped))[:MAX_CAPPED]
+    doc: dict[str, object] = {"v": VERSION, "rows": out}
+    if live:
+        doc["capped"] = live
+    return json.dumps(doc, separators=(",", ":"), allow_nan=False).encode()
 
 
 class UsageMeter:
@@ -414,14 +467,15 @@ class UsageMeter:
         self._policy = policy
         self._files: OrderedDict[str, _File] = OrderedDict()
         self._rows: dict[Key, Tokens] | None = None
+        self._capped: set[str] = set()
         self._dirty = False
-        self._last_write = 0.0
+        self._last_write: float | None = None  # monotonic clock; None = never written
         self._seq = 0
         self._warned = False
 
     def data(self) -> UsageData:
         rows = self._rows or {}
-        return UsageData(tuple((d, p, s, t) for (d, p, s), t in rows.items()))
+        return UsageData(tuple((d, p, s, t) for (d, p, s), t in rows.items()), frozenset(self._capped))
 
     def scan(self, provider: str, projects: Path, session_ids: Iterable[object], now: float) -> None:
         """One tick. Never raises."""
@@ -438,7 +492,9 @@ class UsageMeter:
         if not pol.enabled or today is None or _NAME.fullmatch(provider) is None:
             return
         if self._rows is None:
-            self._rows = {(d, p, s): t for d, p, s, t in read_usage(self._path).rows}
+            ring = read_usage(self._path)
+            self._rows = {(d, p, s): t for d, p, s, t in ring.rows}
+            self._capped = set(ring.capped)
         rows = self._rows
         sids: list[str] = []
         for s in session_ids:
@@ -449,23 +505,28 @@ class UsageMeter:
         self._seq += 1
         sids.sort(key=lambda s: self._files[s].tick if s in self._files else -1)
         budget, files_left = pol.max_bytes_per_tick, pol.max_files_per_tick
+        deadline = _mono() + TICK_DEADLINE_S
+        window = (_day_of(now - KEEP_DAYS * 86400) or "", _day_of(now + 86400) or "9999-12-31")
         for sid in sids:
-            if files_left <= 0 or budget < 1:
+            if files_left <= 0 or budget < 1 or _mono() >= deadline:
                 break
+            files_left -= 1  # a lookup that finds nothing costs the same as a read
+            st = self._files.setdefault(sid, _File())
+            self._files.move_to_end(sid)
+            while len(self._files) > MAX_FILES_CACHED:
+                self._files.popitem(last=False)
+            st.tick = self._seq  # tried: a missing session goes to the back of the line too
             chain = _tr._locate_cached(sid, projects, now)
             if chain is None:
                 continue
-            files_left -= 1
             try:
-                st = self._files.setdefault(sid, _File())
-                self._files.move_to_end(sid)
-                while len(self._files) > MAX_FILES_CACHED:
-                    self._files.popitem(last=False)
-                st.tick = self._seq
-                used, changed = _advance(st, chain, budget)
+                used, changed = _advance(st, chain, budget, window)
             finally:
                 chain.close()
             budget -= used
+            if st.capped and sid not in self._capped:
+                self._capped.add(sid)
+                self._dirty = True
             if changed:
                 for day, t in st.days.items():
                     key = (day, provider, sid)
@@ -475,7 +536,10 @@ class UsageMeter:
                         rows[key] = new
                         self._dirty = True
         self._trim(rows, now)
-        if self._dirty and now - self._last_write >= WRITE_INTERVAL_S:
+        mono = _mono()  # the throttle never reads the wall clock, which can step either way
+        last = self._last_write
+        if self._dirty and (last is None or mono < last or mono - last >= WRITE_INTERVAL_S):
+            self._last_write = mono  # a failing write is throttled like a good one
             self._flush(rows, now)
 
     @staticmethod
@@ -488,13 +552,12 @@ class UsageMeter:
                 del rows[key]
 
     def _flush(self, rows: dict[Key, Tokens], now: float) -> None:
-        self._last_write = now  # a failing write is throttled like a good one
         try:
-            payload = _encode(rows)
+            payload = _encode(rows, self._capped)
             while len(payload) > MAX_BYTES and rows:
                 for key in sorted(rows)[: max(1, len(rows) // 10)]:
                     del rows[key]
-                payload = _encode(rows)
+                payload = _encode(rows, self._capped)
             _write(self._path, payload)
             self._dirty = False
         except _ParentRefused:
@@ -531,13 +594,15 @@ def _cost(t: Tokens, prices: Prices | None) -> str:
     return f" est ${total:,.2f}" if math.isfinite(total) and total < 1e12 else ""
 
 
-def _text(t: Tokens, cap: int, pct: float | None, prices: Prices | None) -> str:
+def _text(t: Tokens, cap: int, pct: float | None, prices: Prices | None, capped: bool = False) -> str:
     text = (
         f"{_tok(counted(t))} tok (in {_tok(t[0])}, out {_tok(t[1])}, "
         f"cache read {_tok(t[2])}, cache new {_tok(t[3])})"
     )
     if pct is not None:
         text += f" {pct:.0f}% of {_tok(cap)} cap"
+    if capped:
+        text += " [capped: later ids not counted]"
     return sanitize_text(text + _cost(t, prices), 160)
 
 
@@ -577,7 +642,8 @@ def _build_usage(
         cap = policy.cap(prov)
         level, pct = _level(counted(day_tot[prov]), cap.day_cap, warn)
         lines.append(UsageLine(sanitize_text(f"{prov} today", 40),
-                               _text(day_tot[prov], cap.day_cap, pct, cap.prices), level))
+                               _text(day_tot[prov], cap.day_cap, pct, cap.prices,
+                                     bool(data.capped)), level))
         note(level, f"{sanitize_text(prov, 32)} today", day_tot[prov], cap.day_cap, pct)
     picked: list[tuple[int, int, str, UsageLine]] = []
     seen: set[str] = set()
@@ -595,7 +661,7 @@ def _build_usage(
             level, pct = _level(counted(t), cap.session_cap, warn)
             note(level, f"session {label}", t, cap.session_cap, pct)
             line = UsageLine(sanitize_text(f"session {label}", 40),
-                             _text(t, cap.session_cap, pct, cap.prices), level)
+                             _text(t, cap.session_cap, pct, cap.prices, sid in data.capped), level)
             picked.append(({"crit": 0, "warn": 1}.get(level, 2), -counted(t), label, line))
     picked.sort(key=lambda p: p[:3])
     lines.extend(p[3] for p in picked[:MAX_SESSION_LINES])
