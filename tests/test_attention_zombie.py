@@ -206,8 +206,17 @@ def test_zombie_roundtrips_and_false_is_left_out_of_the_file(tmp_path):
 
 
 def test_old_snapshot_without_zombie_key_reads_false(tmp_path):
+    import json
+    import os
+
     path = tmp_path / "s.json"
-    write_snapshot(path, snap(procs=[proc(2, "x")]))
+    write_snapshot(path, snap(procs=[proc(2, "x", zombie=True)]))
+    doc = json.loads(path.read_text())
+    del doc["procs"][0]["zombie"]  # what an older writer produced
+    path.unlink()
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(doc, f)
     assert read_snapshot(path).procs[0].zombie is False
 
 
