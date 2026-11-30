@@ -470,6 +470,31 @@ main repo. Anything less keeps the folder group. `attribution_window = 0` turns 
 with such a session carries `project_source` = `activity`, which readers that predate it refuse
 (the schema is strict), so run the collector and readers from the same release.
 
+### Needs attention
+
+When something needs a person, `fafo table`, the Claude pane and the terminal UI (Sessions page) start with a
+read-only `NEEDS ATTENTION` block. Each line says why and carries only ids, kinds, numbers and short reasons,
+never prompt text. The block is derived from the snapshot the collector already wrote: it adds no polling and no
+reads. It is left out entirely when nothing qualifies. Lines are ordered most urgent first (`!!` critical, `!`
+warning), then oldest first, and the block is capped (`max_lines`, default 8) with a `+N more` line.
+
+| Rule | Listed when |
+| --- | --- |
+| stuck | a Claude session is busy, its CPU time is flat, and the session is older than `busy_minutes` (30) |
+| runaway | a process or session is at or above `cpu_pct` (85); the line gives kind, pid and CPU |
+| orphan | a shell older than `orphan_minutes` (60) whose only child is a bare `sleep` |
+| source | a source is down or stale, or its last good read is older than `stale_factor` (3) times its `interval_s` |
+| runner | a runner row is down (critical) or unknown |
+| quota | a quota window is at or above `quota_pct` (90); 100 is critical |
+
+Limits of what the snapshot knows: it records when a session process started, not when it became busy, and no
+per-session progress signal exists besides the CPU activity word. So "stuck" uses the session's age as a stand-in
+for the busy time and the line says `busy start not recorded`; a session whose CPU activity is unknown is never
+listed. Hung agents and collector stalls are not detected here: a stale collector shows as its usual banner, and
+source ages are measured against the snapshot time. Thresholds live in the `[attention]` table of
+`config.example.toml`; `enabled = false` turns the block off. In the terminal UI a filter hides the
+block, and `fafo json` is unchanged (`views.json` carries `attention` and `attention_hidden`).
+
 ### Snapshot compatibility
 
 The snapshot is strict JSON with a version number. Version 2 (current) adds `llms`, the list of

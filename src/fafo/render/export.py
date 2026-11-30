@@ -22,12 +22,14 @@ Quota levels: a `quota` row may carry `windows` (each `name`, `text`, `stale` an
 
 Project groups (additive; schema stays 2): `projects` lists each project in display order with `name`, `summary` (`7 sessions: 2 busy, 4 idle, 1 unknown`), `total`, `issue`, `busy`, `pids` (the shown sessions, in order) and `hidden`. Each session may carry `label` (the name, with the pid when two share it), `cpu_total` and `rss_total` (the session and all its processes), `issue` (`python 96%`, or empty) and `issue_children` (only the processes over a limit, each with a `reason`). The collapsed-by-default choice is made once, in view.shown_children; the pane lists `issue_children` unless the person expanded the project, then `children`. A reader that does not know these keys draws the flat list. Project blocks (additive; schema stays 2): each project also carries `main` (the own session's agent), `other_ai` and `ci` (up to 16 rows each: `kind`, `text`, `state`, `stale`), their one-line counts `other_ai_summary` and `ci_summary` (empty when the block has no rows) and the rows past the cap, `other_ai_hidden` and `ci_hidden`; a process row may carry `other_ai` (another AI's process, listed in OTHER AI instead of under its session); a runner row carries `project_key` and `project` (the name); renderers show `job under <project> CI` in place of its job fields.
 
+NEEDS ATTENTION (additive; schema stays 2): `attention` lists the lines a person should look at (`severity` crit or warn, `kind`, `text`, `age` in seconds), most urgent first and already capped; `attention_hidden` counts the lines past the cap. An empty list means nothing needs a look. A reader that does not know these keys is unaffected.
+
 SIZE RULE: the file ALWAYS fits MAX_BYTES (2 MiB), measured on the encoded bytes. The file is
 encoded with ensure_ascii=True, so it is pure ASCII and bytes equal characters, a non-ASCII
 character costs 6 bytes (12 for a character outside the BMP) and the measurement counts that.
 When over the bound, trim in this order: children per session to 20, children to 0, display
 sessions, unattached group rows, runners, and as the LAST resort entries from the END of the
-pid-sorted index. If even that cannot fit, a minimal document with empty lists is written.
+pid-sorted index. If even that cannot fit, a minimal document with empty lists is written; it keeps the NEEDS ATTENTION lines that still fit under the bound (the rest count in `attention_hidden`).
 
 All strings come out of build_views already sanitized; json.dumps with ensure_ascii escapes
 anything that is left, so the encoded file never holds a raw control character.
@@ -119,6 +121,8 @@ def views_to_dict(
         if not row["windows"]:
             row.pop("windows")
     doc["age_s"] = _finite(views.age_s)
+    for a in doc["attention"]:
+        a["age"] = _finite(a["age"]) or 0.0
     for node in doc["sessions"]:
         node["is_current"] = False
         # The summary (collapsed, collapsed_names) stays; the folded rows are TUI-only.
@@ -231,6 +235,16 @@ def encode_bounded(doc: dict) -> bytes:
         banner=None, health=[], host={}, sessions=[], sessions_hidden=0, unattached=[],
         llm=None, llms=[], llms_hidden=0, runners=[], runners_hidden=0, quota=[],
     )
+    # The attention lines are already capped (a few short lines); keep as many as still fit, and
+    # count the rest in attention_hidden, so the pane shows NEEDS ATTENTION exactly when the
+    # snapshot is too large to draw anything else.
+    lines = list(doc.get("attention", []))
+    hidden = doc.get("attention_hidden", 0)
+    minimal.update(attention=lines, attention_hidden=hidden)
+    while lines and len(_encode(minimal)) > MAX_BYTES:
+        lines.pop()
+        hidden += 1
+        minimal["attention_hidden"] = hidden
     return _encode(minimal)
 
 

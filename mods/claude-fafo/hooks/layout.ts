@@ -637,6 +637,15 @@ export function buildLines(shown: Shown, w: number, budget: number): Line[] {
     })
   }
 
+  // NEEDS ATTENTION: read-only, first after the warnings above; omitted when empty
+  if (views.attention.length > 0) {
+    head.push({ text: fit('NEEDS ATTENTION', w), bold: true, color: 'warning', dim: collectorDown })
+    for (const a of views.attention) {
+      head.push({ text: fit('  ' + a.text, w), color: a.crit ? 'error' : 'warning', dim: collectorDown })
+    }
+    if (views.attentionHidden > 0) head.push({ text: fit(`  +${views.attentionHidden} more`, w), dim: true })
+  }
+
   const h = views.health.map(s => `${s.name} ${s.status}${s.age ? ' ' + s.age : ''}`)
   if (h.length > 0) head.push({ text: fit(h.join(' | '), w), dim: collectorDown })
   if (views.host.length > 0) head.push({ text: fit(views.host.join(' '), w), dim: collectorDown })

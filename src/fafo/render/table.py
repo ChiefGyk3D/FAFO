@@ -320,6 +320,15 @@ def format_table(
     if views.banner is not None:
         lines.append(views.banner.text)
 
+    if views.attention:
+        lines.append("")
+        lines.append("NEEDS ATTENTION")
+        for a in views.attention:
+            mark = "!!" if a.severity == "crit" else "! "
+            lines.append(clip(f"  {mark} {a.text}", width))
+        if views.attention_hidden:
+            lines.append(f"  +{views.attention_hidden} more")
+
     lines.append("")
     lines.append("SESSIONS")
     if views.sessions:

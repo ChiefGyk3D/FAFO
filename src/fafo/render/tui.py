@@ -306,6 +306,12 @@ def build_sessions_page(
     project (or all) is expanded with `e`; the decision is view.shown_children."""
     items: list[Item] = []
     add = items.append
+    if views.attention and not needle:  # read-only block, first; a filter hides it
+        add(Item("line", ("attn", "head"), "NEEDS ATTENTION", "head"))
+        for i, a in enumerate(views.attention):
+            add(Item("line", ("attn", i), f"  {a.text}", "down" if a.severity == "crit" else "waiting"))
+        if views.attention_hidden:
+            add(Item("line", ("attn", "more"), f"  +{views.attention_hidden} more", "stale"))
     for g in views.projects:
         members = [n for n in project_sessions(views, g) if _matches(n, needle)]
         if needle and not members:
@@ -882,8 +888,13 @@ class FafoApp(App[int]):
         if idx is None:
             idx = min(self.sel_idx, len(items) - 1) if items else 0
             if self.sel_key is None and self.view_idx == V_SESSIONS:
-                # first start: the cursor begins on a session, not on a project header
-                idx = next((n for n, it in enumerate(items) if it.kind != "head"), idx)
+                # first start: the cursor begins on a session, not on a project header or on
+                # the read-only NEEDS ATTENTION lines above them
+                idx = next(
+                    (n for n, it in enumerate(items)
+                     if it.kind != "head" and not (it.kind == "line" and it.key[:1] == ("attn",))),
+                    idx,
+                )
         self.page = page
         self.sel_idx = max(0, idx)
         self.sel_key = items[self.sel_idx].key if items else None

@@ -12,10 +12,11 @@ import hashlib
 import math
 from collections import Counter
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from ..activity import clean_activity
+from ..attention import AttentionItem, AttentionPolicy, compute_attention
 from ..config import DEFAULT_BORING_PROCS as DEFAULT_BORING
 from ..model import (
     DEFAULT_LLM_NAME,
@@ -227,13 +228,20 @@ class HelperPolicy:
 
     collapse: bool = True
     boring: frozenset[str] = frozenset(DEFAULT_BORING)
+    # The NEEDS ATTENTION thresholds ride with this policy: every caller already passes it.
+    attention: AttentionPolicy = field(default_factory=AttentionPolicy)
 
 
 def policy_from_config(cfg: object) -> HelperPolicy:
     """The policy for a loaded Config (its two helper options)."""
+    attention = getattr(cfg, "attention", AttentionPolicy())
+    intervals = tuple(
+        (str(name), float(sc.interval_s)) for name, sc in getattr(cfg, "sources", {}).items()
+    )
     return HelperPolicy(
         collapse=bool(getattr(cfg, "collapse_helpers", True)),
         boring=frozenset(getattr(cfg, "boring_procs", DEFAULT_BORING)),
+        attention=replace(attention, intervals=intervals),
     )
 
 
@@ -460,6 +468,10 @@ class Views:
     jobs: JobsView | None = None
     totals: TotalsView | None = None  # None without a snapshot
     leases: str = ""  # one display line; empty unless the llm_leases source is ok and reported
+    # NEEDS ATTENTION lines (already sanitized, capped at the policy's max_lines), most urgent
+    # first; empty means the block is left out. attention_hidden counts the lines past the cap.
+    attention: list[AttentionItem] = field(default_factory=list)
+    attention_hidden: int = 0
 
 
 def _snapshot_status(
@@ -1219,6 +1231,8 @@ def build_views(
     jobs = _jobs_view(snap.jobs) if snap.jobs is not None else None
     leases = _leases_line(snap, now)
     totals = _totals_view(snap, snap.llms)  # all servers: TOTAL is summed over the snapshot
+    attn_all = compute_attention(snap, now, policy.attention)
+    attn_cap = max(1, policy.attention.max_lines)
     return Views(
         status=status,
         age_s=age,
@@ -1240,6 +1254,8 @@ def build_views(
         jobs=jobs,
         totals=totals,
         leases=leases,
+        attention=attn_all[:attn_cap],
+        attention_hidden=max(0, len(attn_all) - attn_cap),
     )
 
 
