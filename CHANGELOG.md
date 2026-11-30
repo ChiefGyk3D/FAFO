@@ -9,6 +9,7 @@ release may change behavior, and the notes say so.
 
 ### Fixed
 
+- Needs-attention source rule (#220): `fafo-tui` run on its own (its `main`) now loads the config and passes each source's `interval_s` to the attention policy, so a slow source such as `runners` at 30 seconds is judged against 3x its own interval (90 seconds) instead of the 2 second default (6 seconds), which had flagged healthy sources as stale. A source with no configured interval keeps the 2 second default.
 - Claude pane mod (#211): the `prompt.submit` hook now has a `.catch`, as the `ui.close` hook already did, so `claude plugin validate` no longer reports a gating hook without one. The hook only observes: if a hook below it fails, it is treated as absent and the prompt passes through unchanged, with no error text shown. Its TypeScript test was not run for this change.
 - Runners (#157): every ssh call in one poll (host load, memory, disk and workers, keep-awake, status verb, status alias) now shares the one poll deadline. Each call gets only the time left, capped at the default ssh deadline, and is skipped with a per-host note when under a second remains, so one slow host can no longer overrun the poll. Nothing is retried in the same poll.
 

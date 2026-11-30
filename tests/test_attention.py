@@ -379,3 +379,35 @@ def test_config_rejects_bad_values(tmp_path, body):
 def test_config_attention_must_be_a_table(tmp_path):
     with pytest.raises(ConfigError):
         load_config(write(tmp_path, "attention = 3\n"))
+
+
+def _runners_attention(age, interval):
+    pol = AttentionPolicy(intervals=(("runners", interval),) if interval else ())
+    return run(snap(health=[SourceHealth("runners", "ok", NOW - age, "")]), pol)
+
+
+def test_stale_limit_scales_with_the_source_interval():  # #220
+    assert _runners_attention(24, 30.0) == []  # limit is 3 x 30 = 90s
+    assert _runners_attention(89, 30.0) == []
+    flagged = _runners_attention(91, 30.0)
+    assert len(flagged) == 1 and "limit 1m" in flagged[0].text
+
+
+def test_fast_source_and_unknown_source_keep_the_old_limit():  # #220
+    assert _runners_attention(5, 2.0) == []
+    assert "limit 6s" in _runners_attention(7, 2.0)[0].text
+    assert "limit 6s" in _runners_attention(7, None)[0].text  # no configured interval
+
+
+def test_tui_entry_point_passes_the_config_source_intervals(tmp_path, monkeypatch):  # #220
+    import fafo.config as fconfig
+    from fafo.render import tui
+
+    cfg = load_config(write(tmp_path, "[sources.runners]\ninterval_s = 30\n"))
+    monkeypatch.setattr(fconfig, "load_config", lambda _p=None: cfg)
+    seen = {}
+    monkeypatch.setattr(
+        tui, "run_tui", lambda path, sid, refresh, helpers=None: seen.update(h=helpers) or 0
+    )
+    assert tui.main([]) == 0
+    assert dict(seen["h"].attention.intervals)["runners"] == 30.0
