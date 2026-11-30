@@ -35,7 +35,9 @@ class FakeMem:
 
 
 class FakeProc:
-    def __init__(self, pid, ppid=0, argv=(), cwd=None, rss=2048, cpu=1.5, created=1_700_000_100.0):
+    def __init__(self, pid, ppid=0, argv=(), cwd=None, rss=2048, cpu=1.5, created=1_700_000_100.0,
+                 state="sleeping"):
+        self._state = state
         self._pid, self._ppid, self._argv, self._cwd = pid, ppid, list(argv), cwd
         self._rss, self._cpu, self._created = rss, cpu, created
         self.table: dict[int, FakeProc] = {}
@@ -49,6 +51,9 @@ class FakeProc:
 
     def cmdline(self):
         return self._argv
+
+    def status(self):
+        return self._state
 
     def name(self):
         return os.path.basename(self._argv[0]) if self._argv else ""

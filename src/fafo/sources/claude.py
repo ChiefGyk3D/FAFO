@@ -27,6 +27,7 @@ from ..proccache import ProcCache
 from ..redact import mask_credentials, redact_argv, sanitize_text
 from ..source import Ctx, SourceResult
 from ..transcript import MODES, recent_paths, task_label
+from ..zombie import is_zombie, safe_call, zombie_name
 
 DEFAULT_DIR = Path("~/.claude/sessions")
 MAX_FILE_BYTES = 64 * 1024
@@ -351,7 +352,23 @@ class ClaudeSource:
         self._seen.add(key)
         return self.cache.cpu(key[0], key[1], proc=p)
 
+    def _zombie_row(self, p: Any, session_pid: int) -> tuple[Proc, str | None] | None:
+        """A zombie keeps its pid and parent only; every other reading is optional and safe-defaulted."""
+        try:
+            pid = int(p.pid)
+        except Exception:  # noqa: BLE001
+            return None
+        name = zombie_name(p)
+        created = max(0.0, safe_call(p.create_time, float, 0.0))
+        ppid = safe_call(p.ppid, int, 0)
+        return Proc(
+            pid=pid, ppid=ppid, session_pid=session_pid, agent=_agent_of([], name), cmd=name,
+            cpu=0.0, rss=0, started=created, zombie=True,
+        ), None
+
     def _proc_row(self, p: Any, session_pid: int) -> tuple[Proc, str | None] | None:
+        if is_zombie(p):  # first: a zombie's cmdline, cwd and memory raise or read empty
+            return self._zombie_row(p, session_pid)
         try:
             argv = [a for a in p.cmdline() if isinstance(a, str)]
             try:
