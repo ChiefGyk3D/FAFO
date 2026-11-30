@@ -9,7 +9,7 @@ What each rule can honestly say (the snapshot decides):
   per-session progress signal exists besides the CPU activity word. So a session is listed when it
   is busy, its CPU time is flat (activity idle) and the session is older than the limit. The line
   says so ("busy start not recorded"). Unknown activity is never listed.
-- waiting: a session whose state is waiting (input needed) for longer than the limit. The snapshot
+- waiting: a session whose state is waiting (input needed) for at least the limit. The snapshot
   has no waiting-since time, so the session's age stands in for it and the line says so ("wait
   start not recorded"). The line carries the session name and the age only, never prompt text.
 - runaway: a process or session at or above the CPU limit.
