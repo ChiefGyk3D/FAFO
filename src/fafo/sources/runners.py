@@ -17,10 +17,16 @@ ssh call with one line per fact, are validated against small shapes, and a fact 
 be read is "unknown" with a note naming it (never guessed). They are read only when the host's other
 ssh checks succeeded in the same poll.
 
+Poll deadline: one monotonic deadline is taken at the start of each poll and every ssh call in it
+(host load, memory, disk and workers, keep-awake, status verb, status alias) gets only the time
+left, capped at the default ssh deadline. A call is skipped with a per-host note when under a
+second remains (after a short margin kept for the kill and reap of a timed-out call), and
+nothing is retried in the same poll.
+
 Job directory count and runner image (off unless a host sets status_alias, a second read-only
 ssh alias that is a forced-command account running only the runner's status verb): one call
 per poll, never retried in the same poll. It gets only the poll time still left, and is skipped
-with a note when under a second is left. The count is capped, and the image is one of present,
+with a note when under a second remains. The count is capped, and the image is one of present,
 missing or unknown. A fact that cannot be read is "unknown" and never guessed. The job names are
 not read, only the count.
 
@@ -60,7 +66,10 @@ _LID_WORD = re.compile(r"([a-z-]{1,32})")
 _KA_WIFI = re.compile(r"Power save:\s*(on|off)", re.IGNORECASE)
 _KA_EGRESS = re.compile(r"[a-z]{1,16}")
 _KA_LINE = re.compile(r"(lid|wifi|egress)=(.*)")
-MIN_PING_BUDGET_S = 1.0  # under this much poll time left, the status call is skipped
+MIN_PING_BUDGET_S = 1.0  # under this much usable poll time, an ssh call is skipped
+# Held back from every call's budget: after a timeout ssh_ro still kills the child's process
+# group and reaps it, which takes a moment past the call's own deadline.
+CLEANUP_MARGIN_S = 0.5
 MAX_JOB_DIRS = 100_000  # a count above this is not believed: the fact is unknown
 _PING_JOBS = re.compile(r"jobs=(\d{1,7})")
 _PING_IMAGE = re.compile(r"image=(present|missing)")
@@ -361,19 +370,38 @@ class RunnersSource:
 
     # -- ssh side ----------------------------------------------------------------------------
 
-    def _host(self, host: RunnerHost, notes: list[str]) -> tuple[float, float, float, bool | None, bool]:
-        """(load, mem, disk, listener present or None if unknown, worker present)."""
+    def _budget(self, deadline: float) -> float | None:
+        """The time for the next ssh call: what is left before the poll `deadline` minus
+        CLEANUP_MARGIN_S (the kill and reap after a timeout), capped at the default ssh deadline.
+        None when under MIN_PING_BUDGET_S remains after the margin (the call is skipped)."""
+        usable = deadline - self._monotonic() - CLEANUP_MARGIN_S
+        if usable < MIN_PING_BUDGET_S:
+            return None
+        return min(DEFAULT_TIMEOUT_S, usable)
+
+    def _host(
+        self, host: RunnerHost, notes: list[str], deadline: float
+    ) -> tuple[float, float, float, bool | None, bool]:
+        """(load, mem, disk, listener present or None if unknown, worker present). Every call
+        gets only the poll time still left; an exhausted budget skips the rest with one note."""
         if host.ssh is None:
             return UNKNOWN, UNKNOWN, UNKNOWN, None, False
         load = mem = disk = UNKNOWN
         listener: bool | None = None
         worker = False
         try:
-            load = _parse_load(self._ssh(host.ssh, "loadavg"))
-            mem = _parse_mem(self._ssh(host.ssh, "meminfo"))
-            disk = _parse_disk(self._ssh(host.ssh, "df"))
-            procs = self._ssh(host.ssh, "workers")
-            listener, worker = _scan_procs(procs)
+            vals: list[str] = []
+            for op in ("loadavg", "meminfo", "df", "workers"):
+                budget = self._budget(deadline)
+                if budget is None:
+                    notes.append(f"{_txt(host.name)}: ssh skipped, no poll time left")
+                    break
+                vals.append(self._ssh(host.ssh, op, timeout_s=budget))
+            else:
+                load = _parse_load(vals[0])
+                mem = _parse_mem(vals[1])
+                disk = _parse_disk(vals[2])
+                listener, worker = _scan_procs(vals[3])
         except SshError as exc:
             notes.append(f"{_txt(host.name)}: ssh {_txt(str(exc))}")
         except (ValueError, KeyError, IndexError):
@@ -383,15 +411,22 @@ class RunnersSource:
             listener, worker = None, False
         return load, mem, disk, listener, worker
 
-    def _keepawake(self, host: RunnerHost, notes: list[str], skip: bool) -> tuple[str, str, str]:
+    def _keepawake(
+        self, host: RunnerHost, notes: list[str], skip: bool, deadline: float
+    ) -> tuple[str, str, str]:
         """(lid, wifi, egress) from one ssh call. ("", "", "") when the host did not opt in.
-        `skip` is set when the host's ssh already failed this poll: it is not retried."""
+        `skip` is set when the host's ssh already failed this poll: it is not retried. The call
+        gets only the poll time still left, and is skipped with a note when under a second remains."""
         if not host.keepawake:
             return "", "", ""
         if host.ssh is None or skip:
             return KA_UNKNOWN, KA_UNKNOWN, KA_UNKNOWN
+        budget = self._budget(deadline)
+        if budget is None:
+            notes.append(f"{_txt(host.name)}: keep-awake skipped, no poll time left")
+            return KA_UNKNOWN, KA_UNKNOWN, KA_UNKNOWN
         try:
-            raw = _parse_keepawake(self._ssh(host.ssh, "keepawake"))
+            raw = _parse_keepawake(self._ssh(host.ssh, "keepawake", timeout_s=budget))
         except SshError as exc:
             notes.append(f"{_txt(host.name)}: keep-awake ssh {_txt(str(exc))}")
             return KA_UNKNOWN, KA_UNKNOWN, KA_UNKNOWN
@@ -409,16 +444,15 @@ class RunnersSource:
         """(jobs, image) from the ping verb on the second alias, one call, never retried.
         (None, "") when the host did not set status_alias; `skip` as for keep-awake. The call
         gets only the poll time still left before `deadline`, capped at the default ssh deadline,
-        and is skipped with a note when under a second is left."""
+        and is skipped with a note when under a second remains."""
         if host.status is None:
             return None, ""
         if skip:
             return None, KA_UNKNOWN
-        remaining = deadline - self._monotonic()
-        if remaining < MIN_PING_BUDGET_S:
+        budget = self._budget(deadline)
+        if budget is None:
             notes.append(f"{_txt(host.name)}: status alias skipped, no poll time left")
             return None, KA_UNKNOWN
-        budget = min(DEFAULT_TIMEOUT_S, remaining)
         try:
             text = self._ssh(host.status, "ping", timeout_s=budget)
         except SshError as exc:
@@ -438,12 +472,12 @@ class RunnersSource:
         unknown = (UNKNOWN, UNKNOWN, UNKNOWN, KA_UNKNOWN, KA_UNKNOWN, KA_UNKNOWN)
         if host.ssh is None:
             return unknown
-        remaining = deadline - self._monotonic()
-        if remaining < MIN_PING_BUDGET_S:
+        budget = self._budget(deadline)
+        if budget is None:
             notes.append(f"{_txt(host.name)}: status skipped, no poll time left")
             return unknown
         try:
-            text = self._ssh(host.ssh, "status", timeout_s=min(DEFAULT_TIMEOUT_S, remaining))
+            text = self._ssh(host.ssh, "status", timeout_s=budget)
         except SshError as exc:
             notes.append(f"{_txt(host.name)}: status ssh {_txt(str(exc))}")
             return unknown
@@ -481,10 +515,10 @@ class RunnersSource:
                 jobs, image = self._status(host, notes, skip=False, deadline=deadline)
             else:
                 notes_before = len(notes)
-                load, mem, disk, listener, worker = self._host(host, notes)
+                load, mem, disk, listener, worker = self._host(host, notes, deadline)
                 # the host's own ssh failed this poll: the keep-awake and status calls are not retried
                 primary_failed = len(notes) > notes_before
-                lid, wifi, egress = self._keepawake(host, notes, skip=primary_failed)
+                lid, wifi, egress = self._keepawake(host, notes, skip=primary_failed, deadline=deadline)
                 jobs, image = self._status(host, notes, skip=primary_failed, deadline=deadline)
             repo = wf = jobname = step = ""
             step_n = step_total = 0

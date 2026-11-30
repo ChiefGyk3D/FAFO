@@ -7,6 +7,10 @@ release may change behavior, and the notes say so.
 
 ## [Unreleased]
 
+### Fixed
+
+- Runners (#157): every ssh call in one poll (host load, memory, disk and workers, keep-awake, status verb, status alias) now shares the one poll deadline. Each call gets only the time left, capped at the default ssh deadline, and is skipped with a per-host note when under a second remains, so one slow host can no longer overrun the poll. Nothing is retried in the same poll.
+
 ### Added
 
 - Needs-attention waiting rule (#204): a session whose state is waiting (input needed) for at least `waiting_minutes` (new `[attention]` key, default 30, range 1 to 10080) is listed as a warning, for example `src-a8 waiting for input 4h25m`. The snapshot has no waiting-since time, so session age stands in and the line says so. No prompt text.
