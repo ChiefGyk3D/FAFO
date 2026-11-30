@@ -45,6 +45,7 @@ from .view import (
     Views,
     age_text,
     helper_summary,
+    policy_from_config,
     project_header,
     project_sessions,
     read_views,
@@ -1388,12 +1389,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    path = args.snapshot
-    if path is None:
-        from ..config import load_config
+    from ..config import load_reader_config
 
-        path = load_config(None).snapshot_path
-    return run_tui(path, args.session, args.refresh)
+    cfg = load_reader_config(None)
+    path = args.snapshot if args.snapshot is not None else cfg.snapshot_path
+    # The policy carries each source's own interval, so a 30 s source is not judged by 2 s (#220).
+    return run_tui(path, args.session, args.refresh, policy_from_config(cfg))
 
 
 if __name__ == "__main__":

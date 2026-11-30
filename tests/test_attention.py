@@ -379,3 +379,73 @@ def test_config_rejects_bad_values(tmp_path, body):
 def test_config_attention_must_be_a_table(tmp_path):
     with pytest.raises(ConfigError):
         load_config(write(tmp_path, "attention = 3\n"))
+
+
+def _runners_attention(age, interval):
+    pol = AttentionPolicy(intervals=(("runners", interval),) if interval else ())
+    return run(snap(health=[SourceHealth("runners", "ok", NOW - age, "")]), pol)
+
+
+def test_stale_limit_scales_with_the_source_interval():  # #220
+    assert _runners_attention(24, 30.0) == []  # limit is 3 x 30 = 90s
+    assert _runners_attention(89, 30.0) == []
+    flagged = _runners_attention(91, 30.0)
+    assert len(flagged) == 1 and "limit 1m" in flagged[0].text
+
+
+def test_fast_source_and_unknown_source_keep_the_old_limit():  # #220
+    assert _runners_attention(5, 2.0) == []
+    assert "limit 6s" in _runners_attention(7, 2.0)[0].text
+    assert "limit 6s" in _runners_attention(7, None)[0].text  # no configured interval
+
+
+def test_tui_entry_point_passes_the_config_source_intervals(tmp_path, monkeypatch):  # #220
+    import fafo.config as fconfig
+    from fafo.render import tui
+
+    cfg = load_config(write(tmp_path, "[sources.runners]\ninterval_s = 30\n"))
+    monkeypatch.setattr(fconfig, "load_reader_config", lambda _p=None: cfg)
+    seen = {}
+    monkeypatch.setattr(
+        tui, "run_tui", lambda path, sid, refresh, helpers=None: seen.update(h=helpers) or 0
+    )
+    assert tui.main([]) == 0
+    assert dict(seen["h"].attention.intervals)["runners"] == 30.0
+
+
+def _fake_home(tmp_path, monkeypatch, body=None):
+    home = tmp_path / "home"
+    (home / ".config" / "fafo").mkdir(parents=True)
+    if body is not None:
+        (home / ".config" / "fafo" / "fafo.toml").write_text(body, encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.delenv("FAFO_CONFIG", raising=False)
+
+
+def test_reader_without_config_flag_reads_the_default_config(tmp_path, monkeypatch):  # #220
+    import argparse
+
+    from fafo.render.commands import _helper_policy
+
+    _fake_home(tmp_path, monkeypatch, "[sources.runners]\ninterval_s = 30\n")
+    pol = _helper_policy(argparse.Namespace(config=None)).attention
+    assert dict(pol.intervals)["runners"] == 30.0
+    assert run(snap(health=[SourceHealth("runners", "ok", NOW - 24, "")]), pol) == []
+
+
+def test_default_config_path_env_override_and_missing_file(tmp_path, monkeypatch):  # #220
+    import argparse
+
+    from fafo.config import resolve_config_path
+    from fafo.render.commands import _helper_policy
+
+    _fake_home(tmp_path, monkeypatch)  # no file: silent fallback to built-in defaults
+    assert resolve_config_path(None) is None
+    pol = _helper_policy(argparse.Namespace(config=None)).attention
+    assert dict(pol.intervals)["runners"] == 2.0
+    other = write(tmp_path, "[sources.runners]\ninterval_s = 11\n")
+    monkeypatch.setenv("FAFO_CONFIG", str(other))
+    assert resolve_config_path(None) == other
+    explicit = tmp_path / "x.toml"
+    assert resolve_config_path(explicit) == explicit  # a given path always wins
