@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from . import activity
+from .attention import AttentionPolicy
 from .redact import ARGS_MODES, _secret_name
 from .repospec import valid_repo
 
@@ -46,7 +47,7 @@ MAX_SHOW_VALUE_ARGS = 32
 _VALUE_FLAG = re.compile(r"-{1,2}[A-Za-z][A-Za-z0-9-]{0,30}")
 TOP_KEYS = {
     "snapshot_path", "show_args", "show_value_args", "args_mode", "sources", "aliases",
-    "collapse_helpers", "boring_procs",
+    "collapse_helpers", "boring_procs", "attention",
 }
 DEFAULT_BORING_PROCS = (
     "sleep", "tail", "bash", "sh", "zsh", "dash", "cat", "head", "wc", "grep", "timeout",
@@ -56,22 +57,32 @@ MAX_BORING = 64
 _PROC_NAME = re.compile(r"[A-Za-z0-9._-]{1,32}")
 SOURCE_KEYS = {"enabled", "interval_s", "timeout_s"}
 TASK_LABEL_MODES = ("off", "activity", "prompt")
+# Attribution from recent activity (sources.claude): option -> (lowest, highest, unit).
+# A window of 0 turns the feature off.
+ATTRIBUTION_LIMITS = {
+    "attribution_window": (0, 1000, "of tool calls"),
+    "attribution_min_hits": (1, 1000, "of paths"),
+    "attribution_min_share": (50, 100, "of percent"),
+}
 SECRET_WORDS = ("token", "password", "secret", "key")
 
 # Source-specific option keys, per source. Anything else is an unknown key.
 OPTION_KEYS: dict[str, frozenset[str]] = {
-    "claude": frozenset({"sessions_dir", "task_labels"}),
+    "claude": frozenset({
+        "sessions_dir", "task_labels", "attribution_window", "attribution_min_hits",
+        "attribution_min_share",
+    }),
     "claude_quota": frozenset({"usage_cache"}),
     "codex": frozenset({"active_cpu_pct", "strict_file_modes"}),
     "codex_quota": frozenset({"codex_home", "stale_after_s"}),
     "ollama": frozenset({"url", "admission_log", "servers"}),
-    "runners": frozenset({"repos", "token_env", "token_file", "hosts"}),
+    "runners": frozenset({"repos", "token_env", "token_file", "hosts", "ssh_config"}),
     "copilot": frozenset({"repos", "session_paths", "token_env", "token_file"}),
     "codex_jobs": frozenset({"jobs_dir", "window_minutes", "show_titles", "strict_file_modes"}),
     "ledger": frozenset({"ledger_path", "strict_file_modes"}),
     "llm_leases": frozenset({"state_path", "stale_after_s"}),
 }
-HOST_KEYS = frozenset({"name", "ssh", "key_path", "repos", "keepawake", "status_alias"})
+HOST_KEYS = frozenset({"name", "ssh", "key_path", "repos", "keepawake", "status_alias", "status_verb"})
 MAX_PATH_LEN = 4096
 MAX_URL_LEN = 2048
 MAX_LIST = 100
@@ -107,6 +118,7 @@ class Config:
     boring_procs: tuple[str, ...] = DEFAULT_BORING_PROCS
     args_mode: str = "allowlist"
     show_value_args: frozenset[str] = frozenset(DEFAULT_SHOW_VALUE_ARGS)
+    attention: AttentionPolicy = field(default_factory=AttentionPolicy)
     _alias_re: re.Pattern[str] | None = field(default=None, repr=False, compare=False)
     _alias_map: dict[str, str] = field(default_factory=dict, repr=False, compare=False)
 
@@ -264,6 +276,10 @@ def _parse_hosts(value: object) -> list[dict[str, Any]]:
             item["keepawake"] = h["keepawake"]
         if "status_alias" in h:
             item["status_alias"] = _opt_label(h["status_alias"], f"{name}.status_alias")
+        if "status_verb" in h:
+            if type(h["status_verb"]) is not bool:
+                raise _bad(name, "status_verb must be true or false")
+            item["status_verb"] = h["status_verb"]
         out.append(item)
     return out
 
@@ -314,6 +330,11 @@ def _parse_options(source: str, body: dict) -> dict[str, Any]:
             out[k] = _opt_path(v, n)
         elif k == "stale_after_s":
             out[k] = _positive_number(v, n)
+        elif k in ATTRIBUTION_LIMITS:
+            lo, hi, what = ATTRIBUTION_LIMITS[k]
+            if type(v) is not int or not lo <= v <= hi:
+                raise _bad(n, f"must be a whole number {what} from {lo} to {hi}")
+            out[k] = v
         elif k == "task_labels":
             if v not in TASK_LABEL_MODES:
                 raise _bad(n, "must be one of: " + ", ".join(TASK_LABEL_MODES))
@@ -330,6 +351,8 @@ def _parse_options(source: str, body: dict) -> dict[str, Any]:
             out[k] = _opt_env(v, n)
         elif k == "token_file":
             out[k] = _opt_abs_path(v, n)
+        elif k == "ssh_config":
+            out[k] = v if v in ("auto", "system") else _opt_abs_path(v, n)
         elif k == "servers":
             out[k] = _parse_ollama_servers(v)
         elif k == "hosts":
@@ -441,6 +464,40 @@ def _parse_helpers(data: dict) -> tuple[bool, tuple[str, ...]]:
     return collapse, tuple(names)
 
 
+# [attention] option -> (lowest, highest, unit); every value but enabled is a number in range.
+ATTENTION_LIMITS = {
+    "busy_minutes": (1, 1440, "minutes"),
+    "cpu_pct": (1, 100, "percent"),
+    "orphan_minutes": (1, 10080, "minutes"),
+    "stale_factor": (1.5, 100, "times the interval"),
+    "quota_pct": (1, 100, "percent"),
+    "max_lines": (1, 32, "lines"),
+}
+
+
+def _parse_attention(data: object) -> AttentionPolicy:
+    if data is None:
+        return AttentionPolicy()
+    if not isinstance(data, dict):
+        raise _bad("attention", "must be a table")
+    for k in data:
+        if k != "enabled" and k not in ATTENTION_LIMITS:
+            raise _bad("attention", f"unknown key '{k}'")
+    enabled = data.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise _bad("attention.enabled", "must be true or false")
+    values: dict[str, float | int] = {}
+    for key, (low, high, unit) in ATTENTION_LIMITS.items():
+        if key not in data:
+            continue
+        v = data[key]
+        ok = type(v) is int if key == "max_lines" else type(v) in (int, float)
+        if not ok or not low <= v <= high or (isinstance(v, float) and not math.isfinite(v)):
+            raise _bad(f"attention.{key}", f"must be a number from {low} to {high} {unit}")
+        values[key] = v if key == "max_lines" else float(v)
+    return AttentionPolicy(enabled=enabled, **values)
+
+
 def load_config(path: Path | None) -> Config:
     data: dict = {}
     if path is not None:
@@ -475,6 +532,8 @@ def load_config(path: Path | None) -> Config:
 
     collapse_helpers, boring_procs = _parse_helpers(data)
 
+    attention = _parse_attention(data.get("attention"))
+
     args_mode = data.get("args_mode", "allowlist")
     if not isinstance(args_mode, str) or args_mode not in ARGS_MODES:
         raise ConfigError("'args_mode' must be \"allowlist\" or \"safe\"")
@@ -496,6 +555,7 @@ def load_config(path: Path | None) -> Config:
         boring_procs=boring_procs,
         args_mode=args_mode,
         show_value_args=show_value,
+        attention=attention,
         _alias_re=_compile_aliases(aliases),
         _alias_map=alias_map,
     )

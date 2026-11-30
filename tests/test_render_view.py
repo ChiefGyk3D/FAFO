@@ -357,3 +357,15 @@ def test_long_project_name_keeps_marker_within_cap():
         got = project_label("p" * n, "last")
         assert got.endswith("~") and len(got) <= 64, n
     assert project_label("p" * 200, "live") == "p" * 64
+
+
+def test_local_runner_reads_as_local_with_an_inferred_state():
+    from fafo.render.view import runner_facts
+
+    r = Runner("r1", "idle", "", "", "", "", 0, 0, 0.0, 0.2, 10.0, 7.0, mode="local")
+    rv = build_views(snap(runners=[r]), NOW).runners[0]
+    assert rv.mode == "local"
+    text = runner_facts(rv)
+    assert "local runner" in text and "inferred" in text
+    ci = Runner("r1", "idle", "", "", "", "", 0, 0, 0.0, 0.2, 10.0, 7.0)
+    assert runner_facts(build_views(snap(runners=[ci]), NOW).runners[0]) == ""

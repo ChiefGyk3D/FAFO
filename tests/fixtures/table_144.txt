@@ -3,6 +3,9 @@ TOTAL  claude 6 procs 12% cpu  codex 0 active 0 idle  ollama 1 loaded 1 in-fligh
 sources: claude ok 2s  runners stale 6s
 you are here: src-2 | beta-service | input needed | pid 200 | waiting
 
+NEEDS ATTENTION
+  !  source runners stale, last ok 4s before the snapshot
+
 SESSIONS
   beta-service  1 session: waiting
   > src-2        waiting    input needed       1h12m  cpu 4%  522M  1 helpers

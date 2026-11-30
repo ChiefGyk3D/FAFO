@@ -68,6 +68,21 @@ timeout_s = 5
 # keyword phrases), so it may still show other sensitive prose on screen and in screenshots;
 # use it only if you are comfortable with that.
 # task_labels = "activity"
+## Project from activity. When a session runs from a parent folder, its group is named after
+## that folder. The collector then looks at the paths in the session's newest tool calls (read
+## from the last 64 KB of its transcript; only absolute paths are taken, nothing else is kept
+## or logged) and maps each to its repository (a worktree maps back to its main repo). If one
+## repo has at least attribution_min_hits of them and at least attribution_min_share percent of
+## the paths that sit in a repo, the session is grouped under that repo and marked
+## "(from activity)". Otherwise the folder group stays: nothing is guessed. Sessions that
+## already sit in a repo are never changed.
+## attribution_window: how many of the newest tool calls to look at (0 to 1000; 0 turns this
+## off). Default 40.
+# attribution_window = 40
+## attribution_min_hits: fewest paths a repo needs (1 to 1000). Default 3.
+# attribution_min_hits = 3
+## attribution_min_share: smallest share in percent (50 to 100). Default 70.
+# attribution_min_share = 70
 
 ## Claude quota: the 5-hour and weekly usage windows, read from a JSON cache file that another
 ## tool writes (FAFO never writes it). Off until this table exists; usage_cache is required.
@@ -160,6 +175,12 @@ enabled = true
 ## file (not a symlink) owned by you, mode 0600 or tighter, at most 8 KB, holding only the
 ## token. When both are set the file wins; a missing file falls back to the variable.
 # token_file = "/run/user/1000/fafo-github-token"
+## Which ssh config file the read-only ssh calls use. "auto" (default) passes -F ~/.ssh/config when
+## that is a regular file (not a symlink) you own and nobody else can write; otherwise ssh uses its
+## normal config. Under a sandboxed systemd service (ProtectSystem) the root-owned /etc/ssh files
+## look owned by nobody and ssh refuses every call; -F avoids reading them. "system" never passes -F.
+## An absolute path uses that file under the same checks; a missing or unsafe file is a config error.
+# ssh_config = "auto"
 ##
 ## One table per runner host.
 # [[sources.runners.hosts]]
@@ -180,6 +201,12 @@ enabled = true
 ## exists. Same character rules as ssh; no options (its key and user come from ssh config).
 ## One call per poll, never retried in the same poll. Values show as unknown when unreadable.
 # status_alias = "runner-a-status.example.invalid"
+## Optional, needs ssh, excludes keepawake and status_alias: a LOCAL runner whose ssh alias is a forced-command
+## read-only account that only answers the `status` verb. FAFO makes ONE call with that verb per
+## poll and reads load, memory, disk and the keep-awake facts from its sections. There is no job
+## data, so the row says "local runner" and its busy or idle state is inferred from load alone.
+## Off by default. A section that cannot be read shows as unknown.
+# status_verb = false
 #@ END example
 
 #@ BEGIN example
@@ -253,6 +280,28 @@ enabled = true
 # interval_s = 5
 # state_path = "~/path/to/lease-state.json"
 # stale_after_s = 600
+#@ END example
+
+## NEEDS ATTENTION: a read-only block shown first in the table, the Claude pane and the terminal UI,
+## listing what a person should look at, one line each with the reason (ids, kinds and numbers only,
+## never prompt text). Derived from the snapshot already collected: no extra polling. Left out
+## entirely when nothing qualifies. Shown by default; every value below is the default.
+## busy_minutes: a Claude session that is busy, has flat CPU time and is older than this. The snapshot
+## records when a process started, not when it became busy, and the line says so.
+## cpu_pct: a process or session at or above this percent of one core (a runaway).
+## orphan_minutes: a shell older than this whose only child is a bare sleep.
+## stale_factor: a source whose last good read is older than this many times its interval_s (a source
+## that is down or stale is always listed). A runner that is down or unknown, and a quota window at
+## or above quota_pct, are listed too. max_lines caps the block; the rest shows as "+N more".
+#@ BEGIN example
+# [attention]
+# enabled = true
+# busy_minutes = 30
+# cpu_pct = 85
+# orphan_minutes = 60
+# stale_factor = 3
+# quota_pct = 90
+# max_lines = 8
 #@ END example
 
 # Hostnames and IPs are replaced by these aliases before anything is written.

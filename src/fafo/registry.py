@@ -36,7 +36,7 @@ from .sources.ollama import OllamaSource, ServerSpec
 from .sources.quota_claude import ClaudeQuotaSource
 from .sources.quota_codex import DEFAULT_STALE_AFTER_S, CodexQuotaSource
 from .sources.runners import RunnerHost, RunnersCfg, RunnersSource
-from .sshro import SshHost
+from .sshro import SshError, SshHost, resolve_ssh_config
 
 DEFAULT_TOKEN_ENV = "GITHUB_TOKEN"
 
@@ -83,6 +83,9 @@ def _claude(scfg: SourceCfg, cfg: Config, env: Mapping[str, str]) -> Source:
         args_mode=cfg.args_mode,
         value_flags=cfg.show_value_args,
         task_labels=scfg.options.get("task_labels", "activity"),
+        attribution_window=scfg.options.get("attribution_window", 40),
+        attribution_min_hits=scfg.options.get("attribution_min_hits", 3),
+        attribution_min_share=scfg.options.get("attribution_min_share", 70),
     )
 
 
@@ -173,16 +176,29 @@ def _client(scfg: SourceCfg, env: Mapping[str, str]) -> tuple[GhClient | None, s
 def _runners(scfg: SourceCfg, cfg: Config, env: Mapping[str, str]) -> Source:
     repos = list(_need("runners", "repos", scfg))
     hosts: list[RunnerHost] = []
+    ssh_config = scfg.options.get("ssh_config", "auto")
+    try:
+        resolve_ssh_config(ssh_config)  # an explicit path that is missing or unsafe fails the build
+    except SshError as exc:
+        raise ConfigError(f"sources.runners.ssh_config: {exc}") from None
     for h in scfg.options.get("hosts", []):
         if "key_path" in h and "ssh" not in h:
             raise ConfigError("sources.runners.hosts: 'key_path' needs an 'ssh' alias")
         if h.get("keepawake") and "ssh" not in h:
             raise ConfigError("sources.runners.hosts: 'keepawake' needs an 'ssh' alias")
+        if h.get("status_verb") and (
+            "ssh" not in h or h.get("keepawake") or "status_alias" in h
+        ):
+            raise ConfigError(
+                "sources.runners.hosts: 'status_verb' needs an 'ssh' alias and excludes 'keepawake' and 'status_alias'"
+            )
         ssh = None
         if "ssh" in h:
             kp = h.get("key_path")
-            ssh = SshHost(alias=h["ssh"], key_path=os.path.expanduser(kp) if kp else None)
-        status = SshHost(alias=h["status_alias"]) if "status_alias" in h else None
+            ssh = SshHost(
+                alias=h["ssh"], key_path=os.path.expanduser(kp) if kp else None, ssh_config=ssh_config
+            )
+        status = SshHost(alias=h["status_alias"], ssh_config=ssh_config) if "status_alias" in h else None
         hosts.append(
             RunnerHost(
                 name=h["name"],
@@ -190,6 +206,7 @@ def _runners(scfg: SourceCfg, cfg: Config, env: Mapping[str, str]) -> Source:
                 repos=h.get("repos"),
                 keepawake=bool(h.get("keepawake")),
                 status=status,
+                status_verb=bool(h.get("status_verb")),
             )
         )
     gh, token_env = _client(scfg, env)

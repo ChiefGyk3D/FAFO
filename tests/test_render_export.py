@@ -7,7 +7,7 @@ import os
 import stat
 import threading
 
-from fafo.model import SNAPSHOT_VERSION, Proc, Session, Snapshot, Stamped
+from fafo.model import SNAPSHOT_VERSION, Proc, Runner, Session, Snapshot, Stamped
 from fafo.render import export
 from fafo.render.export import views_to_dict, write_views
 from fafo.render.view import build_views
@@ -302,6 +302,44 @@ def test_minimal_fallback_when_nothing_else_fits(monkeypatch):
     doc = json.loads(raw)
     assert doc["schema"] == 2 and doc["session_index"] == [] and doc["session_index_count"] == 3
     assert doc["session_index_truncated"] is True
+
+
+def _attention_snapshot(n_runners):
+    s = big_snapshot(3)
+    s.runners = [
+        Runner(f"runner-{i}", "down", "", "", "", "", 0, 0, 0.0, 0.5, 10.0, 10.0)
+        for i in range(n_runners)
+    ]
+    return s
+
+
+def test_minimal_fallback_keeps_attention_that_fits(monkeypatch):
+    s = _attention_snapshot(8)
+    views = build_views(s, NOW)
+    assert len(views.attention) == 8
+    monkeypatch.setattr(export, "MAX_BYTES", 400)  # the existing minimal case: no room for a line
+    tight = json.loads(export.encode_bounded(views_to_dict(views, snapshot=s, generated=NOW)))
+    assert tight["session_index"] == [] and tight["attention"] == []
+    assert tight["attention_hidden"] == 8  # counted, not silently lost
+    monkeypatch.setattr(export, "MAX_BYTES", 700)  # room for a few lines
+    raw = export.encode_bounded(views_to_dict(views, snapshot=s, generated=NOW))
+    assert len(raw) <= 700
+    doc = json.loads(raw)
+    assert doc["session_index"] == []  # the minimal document was used
+    kept = doc["attention"]
+    assert 0 < len(kept) < 8  # some fit, the rest are counted, never silently lost
+    assert doc["attention_hidden"] == 8 - len(kept)
+    assert kept[0]["text"] == "runner runner-0 down"
+
+
+def test_minimal_fallback_with_a_roomy_bound_keeps_every_line(monkeypatch):
+    s = _attention_snapshot(2)
+    views = build_views(s, NOW)
+    full = views_to_dict(views, snapshot=s, generated=NOW)
+    monkeypatch.setattr(export, "MAX_BYTES", 650)
+    doc = json.loads(export.encode_bounded(full))
+    assert doc["session_index"] == []  # the minimal path was taken
+    assert len(doc["attention"]) == 2 and doc["attention_hidden"] == 0
 
 
 def test_write_creates_missing_parents_owner_only(tmp_path):

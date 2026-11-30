@@ -12,10 +12,11 @@ import hashlib
 import math
 from collections import Counter
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from ..activity import clean_activity
+from ..attention import AttentionItem, AttentionPolicy, compute_attention
 from ..config import DEFAULT_BORING_PROCS as DEFAULT_BORING
 from ..model import (
     DEFAULT_LLM_NAME,
@@ -68,6 +69,7 @@ _GROUP_ORDER = ("codex", "gemini", "other")
 _CAP_NAME = 64
 _CAP_ID = 128
 _CAP_PROJECT = 64
+ACTIVITY_MARK = " (from activity)"
 _CAP_TASK = 120
 _CAP_CMD = 200
 _CAP_SHORT = 64
@@ -226,13 +228,20 @@ class HelperPolicy:
 
     collapse: bool = True
     boring: frozenset[str] = frozenset(DEFAULT_BORING)
+    # The NEEDS ATTENTION thresholds ride with this policy: every caller already passes it.
+    attention: AttentionPolicy = field(default_factory=AttentionPolicy)
 
 
 def policy_from_config(cfg: object) -> HelperPolicy:
     """The policy for a loaded Config (its two helper options)."""
+    attention = getattr(cfg, "attention", AttentionPolicy())
+    intervals = tuple(
+        (str(name), float(sc.interval_s)) for name, sc in getattr(cfg, "sources", {}).items()
+    )
     return HelperPolicy(
         collapse=bool(getattr(cfg, "collapse_helpers", True)),
         boring=frozenset(getattr(cfg, "boring_procs", DEFAULT_BORING)),
+        attention=replace(attention, intervals=intervals),
     )
 
 
@@ -367,6 +376,7 @@ class RunnerView:
     stale: bool = False
     jobs: int | None = None  # second-alias facts; shown only when known (see runner_facts)
     image: str = ""
+    mode: str = ""  # "local": a local runner whose state is inferred from load
     # Key of the project whose CI block lists this runner's job ("" when it cannot be tied to
     # one); the renderers then point to that CI block instead of repeating the job.
     project_key: str = ""
@@ -458,6 +468,10 @@ class Views:
     jobs: JobsView | None = None
     totals: TotalsView | None = None  # None without a snapshot
     leases: str = ""  # one display line; empty unless the llm_leases source is ok and reported
+    # NEEDS ATTENTION lines (already sanitized, capped at the policy's max_lines), most urgent
+    # first; empty means the block is left out. attention_hidden counts the lines past the cap.
+    attention: list[AttentionItem] = field(default_factory=list)
+    attention_hidden: int = 0
 
 
 def _snapshot_status(
@@ -549,6 +563,8 @@ def project_label(value: str, source: str, cap: int = _CAP_PROJECT) -> str:
     of an idle session (the name is cut to cap - 1 first so the marker always fits)."""
     if source == "last":
         return _s(value, cap - 1) + "~"
+    if source == "activity":  # attributed from the session's recent tool calls, not its folder
+        return _s(value, max(cap - len(ACTIVITY_MARK), 1)) + ACTIVITY_MARK
     return _s(value, cap)
 
 
@@ -954,6 +970,8 @@ def _llm_view(
 def runner_facts(r) -> str:
     """Second-alias facts for one runner row, or "" when none is known. Only shown when present."""
     parts = []
+    if r.mode == "local":
+        parts.append("local runner, state inferred from load")
     if r.jobs is not None:
         parts.append(f"{r.jobs} job dir{'' if r.jobs == 1 else 's'}")
     if r.image in ("present", "missing"):  # "unknown" (unreadable) is never a fact
@@ -1195,6 +1213,7 @@ def build_views(
             stale=all_stale,
             jobs=r.jobs,
             image=_s(r.image, 16),
+            mode=_s(r.mode, 16),
         )
         for r in snap.runners[:MAX_RUNNERS]
     ]
@@ -1212,6 +1231,8 @@ def build_views(
     jobs = _jobs_view(snap.jobs) if snap.jobs is not None else None
     leases = _leases_line(snap, now)
     totals = _totals_view(snap, snap.llms)  # all servers: TOTAL is summed over the snapshot
+    attn_all = compute_attention(snap, now, policy.attention)
+    attn_cap = max(1, policy.attention.max_lines)
     return Views(
         status=status,
         age_s=age,
@@ -1233,6 +1254,8 @@ def build_views(
         jobs=jobs,
         totals=totals,
         leases=leases,
+        attention=attn_all[:attn_cap],
+        attention_hidden=max(0, len(attn_all) - attn_cap),
     )
 
 

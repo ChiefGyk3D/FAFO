@@ -48,11 +48,14 @@ _AGENT_TOOLS = ("Task", "Agent")
 _cache: OrderedDict[tuple[str, str, str], tuple[int, int, float, str | None]] = OrderedDict()
 # (projects dir, session id) -> (project directory name or None, clock time of the scan). Bounded.
 _paths: OrderedDict[tuple[str, str], tuple[str | None, float]] = OrderedDict()
+# (projects dir, session id, window) -> (size, mtime_ns, paths). Bounded.
+_pcache: OrderedDict[tuple[str, str, int], tuple[int, int, list[str]]] = OrderedDict()
 
 
 def clear_cache() -> None:
     _cache.clear()
     _paths.clear()
+    _pcache.clear()
 
 
 class _Chain:
@@ -409,3 +412,96 @@ def _task_label(sid: str, projects: Path, mode: str, now: float) -> str:
         return ""
     suffix = _age_suffix(now - mtime) if mode == "activity" else ""
     return _final(raw, MAX_LABEL - len(suffix)) + suffix
+
+
+# -- recent paths (attribution, #185) -----------------------------------------------------------
+MAX_WINDOW = 1000
+MAX_PATHS_PER_CALL = 8
+MAX_PATH = 4096
+_PATH_KEYS = ("file_path", "notebook_path", "path")
+_ABS_RE = re.compile(r"(?<![\w./~$-])/[A-Za-z0-9._+@/-]+", re.ASCII)
+
+
+def _clean_path(value: Any) -> str | None:
+    if type(value) is not str or not value.startswith("/") or len(value) > MAX_PATH:
+        return None
+    if any(ord(c) < 32 or ord(c) == 127 for c in value):
+        return None
+    return value
+
+
+def _call_paths(inp: Any) -> list[str]:
+    """Absolute paths named by one tool call's input. Only path-shaped values are kept; no other
+    text of the call is looked at beyond the absolute-path tokens of a shell command."""
+    if type(inp) is not dict:
+        return []
+    out: list[str] = []
+    for key in _PATH_KEYS:
+        p = _clean_path(inp.get(key))
+        if p is not None:
+            out.append(p)
+    cmd = inp.get("command")
+    if type(cmd) is str:
+        for m in _ABS_RE.finditer(cmd[:8192]):
+            p = _clean_path(m.group(0).rstrip("/") or "/")
+            if p is not None and p != "/":
+                out.append(p)
+    return out[:MAX_PATHS_PER_CALL]
+
+
+def _recent_paths(data: bytes, window: int) -> list[str]:
+    out: list[str] = []
+    calls = 0
+    for doc in _entries_newest_first(data):
+        if doc.get("type") != "assistant":
+            continue
+        content = _content(doc)
+        if type(content) is not list:
+            continue
+        for block in reversed(content):
+            if type(block) is not dict or block.get("type") != "tool_use":
+                continue
+            calls += 1
+            out.extend(_call_paths(block.get("input")))
+            if calls >= window:
+                return out
+    return out
+
+
+def recent_paths(session_id: str, projects_dir: Path, window: int, now: float) -> list[str]:
+    """Absolute paths named by the newest `window` tool calls in the last 64 KB of the session
+    transcript, newest first, or [] for any failure. Only paths are extracted; nothing else of
+    the transcript is kept, returned or logged. Never raises."""
+    try:
+        return _recent_paths_of(session_id, Path(projects_dir), window, now)
+    except Exception:  # noqa: BLE001 - attribution is optional; nothing may escape
+        return []
+
+
+def _recent_paths_of(sid: str, projects: Path, window: int, now: float) -> list[str]:
+    if type(sid) is not str or _ID_RE.fullmatch(sid) is None:
+        return []
+    if type(window) is not int or window < 1:
+        return []
+    window = min(window, MAX_WINDOW)
+    chain = _locate_cached(sid, projects, now)
+    if chain is None:
+        return []
+    try:
+        st = chain.st
+        key = (os.path.abspath(projects), sid, window)
+        hit = _pcache.get(key)
+        if hit is not None and hit[0] == st.st_size and hit[1] == st.st_mtime_ns:
+            _pcache.move_to_end(key)
+            return list(hit[2])
+        data = _read_tail(chain)
+        if data is None:
+            return []
+        paths = _recent_paths(data, window)
+        _pcache[key] = (st.st_size, st.st_mtime_ns, paths)
+        _pcache.move_to_end(key)
+        while len(_pcache) > CACHE_MAX:
+            _pcache.popitem(last=False)
+        return list(paths)
+    finally:
+        chain.close()

@@ -188,6 +188,9 @@ function rowLevel(q: Record<string, unknown>): QuotaLevel | null {
   return levels.reduce((a, b) => (LEVEL_RANK[b] > LEVEL_RANK[a] ? b : a))
 }
 
+// One NEEDS ATTENTION line from the collector's views (additive keys; older files carry none).
+export type AttentionRow = { crit: boolean; text: string }
+
 export type Views = {
   generated: number | null
   status: string
@@ -204,6 +207,8 @@ export type Views = {
   runners: Runner[]
   quota: string[]
   quotaRows: QuotaRow[]
+  attention: AttentionRow[]
+  attentionHidden: number
   index: IndexRow[]
   indexTruncated: boolean
   indexHidden: number
@@ -378,6 +383,10 @@ export function parseViews(text: string): ParseResult {
         stale: q.stale === true,
       }))
       .filter(r => r.text !== ''),
+    attention: rows(top.attention, 32)
+      .map(a => ({ crit: a.severity === 'crit', text: clean(a.text, 160) }))
+      .filter(a => a.text !== ''),
+    attentionHidden: Math.max(0, Math.floor(num(top.attention_hidden) ?? 0)),
     indexTruncated: top.session_index_truncated === true,
     indexHidden: Math.max(
       0,

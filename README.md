@@ -365,7 +365,11 @@ dead server never hides the others; its last rows stay and show their age. Each 
 
 Runner keep-awake: `keepawake = true` on a runner host (it needs `ssh`) reads three facts in one call over the same read-only ssh alias: the live logind `HandleLidSwitch` value, the Wi-Fi power save state and the `ActiveState` of the `ra-runner-egress.service` unit. The commands are fixed in `src/fafo/sshro.py`. It is off by default, and a value that cannot be read is `unknown`. The snapshot carries them on each runner row as `lid`, `wifi` and `egress`; the terminal UI and the line do not show them yet, and job directory counts and the runner image are not read. An older reader refuses a snapshot that has these fields, so upgrade the readers with the collector.
 
+Runner ssh config: `ssh_config` under `[sources.runners]` is `auto` (default: pass `-F ~/.ssh/config` when it is a regular file you own that others cannot write), `system` (never pass `-F`) or an absolute path (same checks, refused with a config error otherwise). It keeps ssh working in a sandboxed systemd service, where the root-owned `/etc/ssh` files look owned by nobody.
+
 Runner job directories and image: `status_alias = "ALIAS"` on a runner host reads the job directory count and the runner image from the runner's status verb, over a second read-only ssh alias. That alias is a forced-command account that runs only the status verb; the alias takes the same characters as `ssh` and no options. It is off by default, makes one call per poll and is never retried in the same poll. A fact that cannot be read is `unknown`, and each fact is kept apart from the others. The snapshot carries `jobs` and `image` on each runner row. The table and the terminal UI show them only when known. As with keep-awake, an older reader refuses a snapshot that has these fields.
+
+Local runner: `status_verb = true` on a runner host (needs `ssh`, excludes `keepawake` and `status_alias`) makes one call with the fixed `status` verb of a forced-command read-only account and reads load, memory, disk and the keep-awake facts from its sections. There is no job data, so the row is labeled a local runner and its busy or idle state is inferred from load alone (busy at 1.0 or more). A section that cannot be read is `unknown`, a failed call is a note, and the call is never retried in the same poll. The snapshot carries `mode` on each runner row.
 
 Helper processes: a session that runs many short helpers (`sleep`, `tail`, shells) would fill
 the screen, so the table, the terminal UI and the Claude pane show one summary row per session,
@@ -454,6 +458,42 @@ age suffix such as `(5m ago)`. `"off"` shows the state
 only. `"prompt"` shows the first 60 characters of your last message. Masking is best effort
 (token shapes and keyword phrases such as `password: ...`), so it may still display other
 sensitive prose, on screen and in screenshots. Use it only if you are comfortable with that.
+
+### Project from activity
+
+A session started from a shared parent folder is grouped under that folder's name. FAFO then looks
+at the absolute paths in the session's newest tool calls (`attribution_window`, default 40; the
+last 64 KB of the transcript, paths only) and, when one repo has at least `attribution_min_hits`
+(3) of them and at least `attribution_min_share` (70) percent of the paths that sit in a repo,
+groups the session under that repo and marks it `(from activity)`. A worktree maps back to its
+main repo. Anything less keeps the folder group. `attribution_window = 0` turns it off. A snapshot
+with such a session carries `project_source` = `activity`, which readers that predate it refuse
+(the schema is strict), so run the collector and readers from the same release.
+
+### Needs attention
+
+When something needs a person, `fafo table`, the Claude pane and the terminal UI (Sessions page) start with a
+read-only `NEEDS ATTENTION` block. Each line says why and carries only ids, kinds, numbers and short reasons,
+never prompt text. The block is derived from the snapshot the collector already wrote: it adds no polling and no
+reads. It is left out entirely when nothing qualifies. Lines are ordered most urgent first (`!!` critical, `!`
+warning), then oldest first, and the block is capped (`max_lines`, default 8) with a `+N more` line.
+
+| Rule | Listed when |
+| --- | --- |
+| stuck | a Claude session is busy, its CPU time is flat, and the session is older than `busy_minutes` (30) |
+| runaway | a process or session is at or above `cpu_pct` (85); the line gives kind, pid and CPU |
+| orphan | a shell older than `orphan_minutes` (60) whose only child is a bare `sleep` |
+| source | a source is down or stale, or its last good read is older than `stale_factor` (3) times its `interval_s` |
+| runner | a runner row is down (critical) or unknown |
+| quota | a quota window is at or above `quota_pct` (90); 100 is critical |
+
+Limits of what the snapshot knows: it records when a session process started, not when it became busy, and no
+per-session progress signal exists besides the CPU activity word. So "stuck" uses the session's age as a stand-in
+for the busy time and the line says `busy start not recorded`; a session whose CPU activity is unknown is never
+listed. Hung agents and collector stalls are not detected here: a stale collector shows as its usual banner, and
+source ages are measured against the snapshot time. Thresholds live in the `[attention]` table of
+`config.example.toml`; `enabled = false` turns the block off. In the terminal UI a filter hides the
+block, and `fafo json` is unchanged (`views.json` carries `attention` and `attention_hidden`).
 
 ### Snapshot compatibility
 
