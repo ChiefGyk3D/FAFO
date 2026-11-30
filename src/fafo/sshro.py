@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import re
 import selectors
+import stat
 import subprocess
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -71,6 +72,8 @@ class SshHost:
     alias: str
     key_path: str | None = None
     user: str | None = None
+    # "auto" (the safe ~/.ssh/config via -F when it exists), "system" (never -F) or an absolute path.
+    ssh_config: str = "auto"
 
 
 Runner = Callable[[Sequence[str], float, Mapping[str, str]], "tuple[int, bytes]"]
@@ -87,12 +90,66 @@ def _target(host: SshHost) -> str:
     return f"{host.user}@{alias}"
 
 
-def build_argv(host: SshHost, op: str) -> list[str]:
-    """The local argv for one allowlisted op. Raises ValueError for anything else."""
+def resolve_ssh_config(
+    mode: str,
+    *,
+    home: str | None = None,
+    uid: int | None = None,
+    lstat: Callable[[str], os.stat_result] = os.lstat,
+) -> str | None:
+    """The file to pass to ssh as -F, or None for no -F.
+
+    "auto": ~/.ssh/config when it is a regular file (not a symlink) owned by the current user and
+    not group or world writable, else None. "system": None. An absolute path: that file under the
+    same checks; SshError when it fails them. A service sandboxed with ProtectSystem sees the
+    root-owned /etc/ssh files as owned by nobody and ssh refuses them; -F skips the system config.
+    """
+    if not isinstance(mode, str) or not mode or chr(0) in mode:
+        raise SshError("invalid ssh_config")
+    if mode == "system":
+        return None
+    explicit = mode != "auto"
+    if explicit:
+        if not mode.startswith("/"):
+            raise SshError("ssh_config must be auto, system or an absolute path")
+        path = mode
+    else:
+        path = os.path.join(home if home is not None else os.path.expanduser("~"), ".ssh", "config")
+    me = os.geteuid() if uid is None else uid
+    try:
+        st = lstat(path)
+    except OSError:
+        st = None
+    ok = st is not None and stat.S_ISREG(st.st_mode) and st.st_uid == me and not st.st_mode & 0o022
+    if ok:
+        return path
+    if explicit:
+        raise SshError("ssh_config file is missing, a symlink, not yours, or group or world writable")
+    return None
+
+
+def build_argv(
+    host: SshHost,
+    op: str,
+    ssh_config: str | None = None,
+    *,
+    home: str | None = None,
+    uid: int | None = None,
+    lstat: Callable[[str], os.stat_result] = os.lstat,
+) -> list[str]:
+    """The local argv for one allowlisted op. Raises ValueError for anything else.
+
+    `ssh_config` overrides `host.ssh_config` (see resolve_ssh_config); home, uid and lstat are test seams.
+    """
     if not isinstance(op, str) or op not in OPS:
         raise ValueError("operation not allowed")
     target = _target(host)
     argv = list(_BASE_ARGV)
+    conf = resolve_ssh_config(
+        host.ssh_config if ssh_config is None else ssh_config, home=home, uid=uid, lstat=lstat
+    )
+    if conf is not None:
+        argv += ["-F", conf]
     if host.key_path is not None:
         if not isinstance(host.key_path, str) or not host.key_path or "\x00" in host.key_path:
             raise ValueError("invalid key path")

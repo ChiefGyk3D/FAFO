@@ -75,7 +75,7 @@ OPTION_KEYS: dict[str, frozenset[str]] = {
     "codex": frozenset({"active_cpu_pct", "strict_file_modes"}),
     "codex_quota": frozenset({"codex_home", "stale_after_s"}),
     "ollama": frozenset({"url", "admission_log", "servers"}),
-    "runners": frozenset({"repos", "token_env", "token_file", "hosts"}),
+    "runners": frozenset({"repos", "token_env", "token_file", "hosts", "ssh_config"}),
     "copilot": frozenset({"repos", "session_paths", "token_env", "token_file"}),
     "codex_jobs": frozenset({"jobs_dir", "window_minutes", "show_titles", "strict_file_modes"}),
     "ledger": frozenset({"ledger_path", "strict_file_modes"}),
@@ -349,6 +349,8 @@ def _parse_options(source: str, body: dict) -> dict[str, Any]:
             out[k] = _opt_env(v, n)
         elif k == "token_file":
             out[k] = _opt_abs_path(v, n)
+        elif k == "ssh_config":
+            out[k] = v if v in ("auto", "system") else _opt_abs_path(v, n)
         elif k == "servers":
             out[k] = _parse_ollama_servers(v)
         elif k == "hosts":

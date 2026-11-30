@@ -175,6 +175,12 @@ enabled = true
 ## file (not a symlink) owned by you, mode 0600 or tighter, at most 8 KB, holding only the
 ## token. When both are set the file wins; a missing file falls back to the variable.
 # token_file = "/run/user/1000/fafo-github-token"
+## Which ssh config file the read-only ssh calls use. "auto" (default) passes -F ~/.ssh/config when
+## that is a regular file (not a symlink) you own and nobody else can write; otherwise ssh uses its
+## normal config. Under a sandboxed systemd service (ProtectSystem) the root-owned /etc/ssh files
+## look owned by nobody and ssh refuses every call; -F avoids reading them. "system" never passes -F.
+## An absolute path uses that file under the same checks; a missing or unsafe file is a config error.
+# ssh_config = "auto"
 ##
 ## One table per runner host.
 # [[sources.runners.hosts]]
