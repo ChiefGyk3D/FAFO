@@ -405,16 +405,6 @@ MAX_WINDOW = 1000
 MAX_PATHS_PER_CALL = 8
 MAX_PATH = 4096
 _PATH_KEYS = ("file_path", "notebook_path", "path")
-_TOKEN_RE = re.compile(
-    r"(?<![\w./~$}:=@+-])(?:"
-    r"(?P<abs>(?:(?:~|\$HOME|\$\{HOME\})(?=/))?/[A-Za-z0-9._+@/-]+)"
-    r"|(?P<rel>(?:\./)?[A-Za-z0-9_][A-Za-z0-9._+@-]*(?:/[A-Za-z0-9._+@-]+)+))",
-    re.ASCII,
-)
-_CD_RE = re.compile(r"(?:^|(?P<open>\()|[;&|\n])\s*cd\s+(?:--\s+)?[\"']?", re.ASCII)
-_HOME_PREFIXES = ("~", "${HOME}", "$HOME")
-
-
 def _clean_path(value: Any) -> str | None:
     if type(value) is not str or not value.startswith("/") or len(value) > MAX_PATH:
         return None
@@ -437,52 +427,247 @@ def _default_home() -> str | None:
     return _safe_home(os.path.expanduser("~"))
 
 
-def _expand(token: str, home: str | None) -> str | None:
-    """An absolute token, or a ~/ $HOME/ ${HOME}/ token expanded with `home`. No other expansion;
-    a `..` component in an expanded token is refused (it could leave the home)."""
-    for prefix in _HOME_PREFIXES:
-        if token.startswith(prefix + "/"):
-            if home is None or ".." in token.split("/"):
-                return None
-            return _clean_path((home + token[len(prefix):]).rstrip("/") or "/")
-    return _clean_path(token.rstrip("/") or "/")
+_ABS_OK = re.compile(r"/[A-Za-z0-9._+@/-]+", re.ASCII)
+_PART_OK = re.compile(r"[A-Za-z0-9._+@-]+", re.ASCII)
+_ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=", re.ASCII)
+_VAR_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*", re.ASCII)
+_WORD_END = frozenset(" \t\n;&|()<>")
+_OPS = frozenset("\n;&|()")
+# Commands whose single-component arguments (no slash) are file names. A bare word after any other
+# command (git status, python build.py, make test, npm ci) is a subcommand or a script argument, and
+# whether a name exists on disk is not checked here, so those never count. For grep, rg and sed the
+# first non-option argument is the pattern or the script, not a file, and is skipped.
+_FILE_ARG_CMDS = frozenset({
+    "cat", "ls", "less", "more", "head", "tail", "vi", "vim", "nano", "rm", "cp", "mv", "stat",
+    "file", "wc", "grep", "rg", "sed", "bat", "touch", "mkdir",
+})
+_PATTERN_CMDS = frozenset(("grep", "rg", "sed"))
 
 
 def _under(base: str, token: str) -> str | None:
     """A relative token placed under a known absolute base; `..` is refused, nothing is guessed."""
     parts = [p for p in token.split("/") if p not in ("", ".")]
-    if not parts or ".." in parts:
+    if not parts or ".." in parts or any(_PART_OK.fullmatch(p) is None for p in parts):
         return None
     return _clean_path(base.rstrip("/") + "/" + "/".join(parts))
 
 
+def _abs_ok(text: str) -> str | None:
+    if _ABS_OK.fullmatch(text) is None:
+        return None
+    p = _clean_path(text.rstrip("/") or "/")
+    return p if p != "/" else None
+
+
+def _scan(cmd: str, home: str | None) -> list[tuple[str, str, bool]] | None:
+    """Split a shell command into ("op", char), ("redir", "") and ("word", text, poisoned) items,
+    quote-aware and without running anything. Single quotes keep everything literal. Unquoted, a
+    leading `~` (only before `/` or at the end of a word) and `$HOME` or `${HOME}` (only before `/`
+    or at the end of a word) expand to `home`; in double quotes only `$HOME` and `${HOME}` do, `~`
+    stays literal. Any other `$`, a backslash, a backtick or `~user` poisons the word (it yields no
+    path). A word with `..` after a home expansion is poisoned. An unbalanced quote or a `$(`
+    returns None (no paths at all)."""
+    items: list[Any] = []
+    buf: list[str] = []
+    state = {"in": False, "poison": False, "hx": False, "bad": False}
+
+    def end() -> None:
+        if state["in"]:
+            text = "".join(buf)
+            poison = state["poison"] or (state["hx"] and ".." in text.split("/"))
+            items.append(("word", text, poison))
+        buf.clear()
+        state.update({"in": False, "poison": False, "hx": False})
+
+    def home_var(j: int, in_dq: bool) -> int:
+        """Handle `$` at j; return the next index."""
+        k = j + 1
+        if k < len(cmd) and cmd[k] == "(":
+            state["bad"] = True  # $( ) and $(( )): the text around it cannot be told apart
+            return k
+        if k < len(cmd) and cmd[k] == "{":
+            c = cmd.find("}", k)
+            if c < 0:
+                state["poison"] = True
+                return k
+            name, nxt = cmd[k + 1 : c], c + 1
+        else:
+            m = _VAR_NAME.match(cmd, k)
+            name, nxt = (m.group(0), m.end()) if m else ("", k)
+        ok_next = nxt >= len(cmd) or cmd[nxt] in _WORD_END or cmd[nxt] == "/" or (in_dq and cmd[nxt] == '"')
+        if name == "HOME" and home is not None and ok_next:
+            buf.append(home)
+            state["hx"] = True
+        else:
+            state["poison"] = True
+            if not name:
+                return j + 1
+        return nxt
+
+    i, n = 0, len(cmd)
+    while i < n:
+        c = cmd[i]
+        if c in " \t":
+            end()
+            i += 1
+        elif c in _OPS:
+            end()
+            if c == "&" and cmd[i + 1 : i + 2] == ">":
+                items.append(("redir", ""))
+                i += 2
+                while i < n and cmd[i] in "<>&|":
+                    i += 1
+            else:
+                items.append(("op", c))
+                i += 1
+        elif c in "<>":
+            if state["in"] and "".join(buf).isdigit():
+                buf.clear()
+                state.update({"in": False, "poison": False, "hx": False})  # the fd of 2> or 1>
+            end()
+            items.append(("redir", ""))
+            i += 1
+            while i < n and cmd[i] in "<>&|":
+                i += 1
+        elif c == "'":
+            close = cmd.find("'", i + 1)
+            if close < 0:
+                return None
+            buf.append(cmd[i + 1 : close])
+            state["in"] = True
+            i = close + 1
+        elif c == '"':
+            state["in"] = True
+            i += 1
+            while True:
+                if i >= n:
+                    return None
+                d = cmd[i]
+                if d == '"':
+                    i += 1
+                    break
+                if d == "\\" or d == "`":
+                    state["poison"] = True
+                    i += 2 if d == "\\" else 1
+                elif d == "$":
+                    i = home_var(i, True)
+                else:
+                    buf.append(d)
+                    i += 1
+        elif c == "\\":
+            state["in"] = True
+            state["poison"] = True
+            i += 2
+        elif c == "`":
+            state["in"] = True
+            state["poison"] = True
+            i += 1
+        elif c == "$":
+            state["in"] = True
+            i = home_var(i, False)
+        elif c == "~" and not state["in"]:
+            state["in"] = True
+            if home is not None and (i + 1 >= n or cmd[i + 1] in _WORD_END or cmd[i + 1] == "/"):
+                buf.append(home)
+                state["hx"] = True
+            else:
+                state["poison"] = True  # ~user, or no usable home: never expanded
+            i += 1
+        else:
+            state["in"] = True
+            buf.append(c)
+            i += 1
+    end()
+    return None if state["bad"] else items
+
+
 def _command_paths(cmd: str, home: str | None) -> list[str]:
-    """Paths in one shell command: absolute, ~/ and $HOME/ tokens, plus relative tokens that follow
-    a `cd` to an absolute or home-based directory in the same command. No shell is run."""
-    cmd = cmd[:8192]
-    events: list[tuple[int, int, Any]] = []  # (position, 0 token | 1 cd, match)
-    for m in _TOKEN_RE.finditer(cmd):
-        events.append((m.start(), 0, m))
-    for m in _CD_RE.finditer(cmd):
-        events.append((m.end(), 1, m))
-    events.sort(key=lambda e: (e[0], e[1]))
+    """Paths in one shell command (nothing is run): absolute, ~/ and $HOME/ words, plus relative
+    words that follow a `cd` to an absolute or home-based directory in the same command. The first
+    word of a simple command and option words never count (an absolute executable path does).
+    Separators reset the first-word position. A redirection target counts only when it is a path
+    (absolute or with a slash), never a bare name. A cd inside ( ) leaves the directory unknown.
+    Symlinks are never resolved. An unbalanced quote yields no paths."""
+    items = _scan(cmd[:8192], home)
+    if items is None:
+        return []
     out: list[str] = []
     cwd: str | None = None
-    last: tuple[int, str | None] = (-1, None)  # position and path of the latest token
-    for pos, kind, m in events:
-        if kind == 0:
-            if m.group("abs") is not None:
-                p = _expand(m.group("abs"), home)
-            else:
-                p = _under(cwd, m.group("rel")) if cwd is not None else None
-            if p is not None and p != "/":
+    paren = 0
+    first, redir, cd_done, pattern_seen = True, False, False, False
+    word_cmd: str | None = None
+
+    def rel_or_abs(text: str, bare_ok: bool) -> str | None:
+        if text.startswith("/"):
+            return _abs_ok(text)
+        if cwd is None or (not bare_ok and "/" not in text):
+            return None
+        return _under(cwd, text)
+
+    for item in items:
+        kind = item[0]
+        if kind == "op":
+            first, cd_done, pattern_seen, word_cmd = True, False, False, None
+            if item[1] == "(":
+                paren += 1
+            elif item[1] == ")":
+                paren = max(0, paren - 1)
+            continue
+        if kind == "redir":
+            redir = True
+            continue
+        text, poison = item[1], item[2]
+        if redir:
+            redir = False
+            p = None if poison else rel_or_abs(text, False)
+            if p is not None:
                 out.append(p)
-            last = (pos, p)
+            continue
+        if first:
+            if not poison and _ASSIGN.match(text):
+                value = text.split("=", 1)[1]
+                p = _abs_ok(value) if value.startswith("/") else None
+                if p is not None:
+                    out.append(p)
+                continue  # FOO=bar cmd: the command word is still to come
+            first = False
+            word_cmd = None if poison else text
+            if not poison and text.startswith("/"):
+                p = _abs_ok(text)
+                if p is not None:
+                    out.append(p)
+            continue
+        if word_cmd == "cd":
+            if cd_done or (text.startswith("-") and text != "-" and not poison):
+                continue
+            cd_done = True
+            p = None
+            if not poison and text != "-":
+                p = rel_or_abs(text, True)
+            cwd = p if paren == 0 else None
+            if p is not None:
+                out.append(p)
+            continue
+        if poison:
+            continue
+        if text.startswith("-"):
+            if text.startswith("--") and "=" in text:
+                value = text.split("=", 1)[1]
+                p = _abs_ok(value) if value.startswith("/") else None
+                if p is not None:
+                    out.append(p)
+            continue
+        if text.startswith("/") or "/" in text:
+            p = rel_or_abs(text, False)
+        elif cwd is not None and word_cmd in _FILE_ARG_CMDS and not text.isdigit() and text not in (".", ".."):
+            if word_cmd in _PATTERN_CMDS and not pattern_seen:
+                pattern_seen = True
+                continue
+            p = _under(cwd, text)
         else:
-            # a cd whose target is not a path token (bare name, `-`, `..`, $VAR) leaves the
-            # directory unknown; a cd inside ( ) is not tracked past the parenthesis
-            target = last[1] if last[0] == pos else None
-            cwd = None if m.group("open") is not None else target
+            p = None
+        if p is not None:
+            out.append(p)
     return out
 
 

@@ -335,3 +335,59 @@ def test_doctor_note_shows_reason_codes_only():
     assert _attr_note(SimpleNamespace(attr_reasons={})) == ""
     assert _attr_note(SimpleNamespace()) == ""
     assert _attr_note(SimpleNamespace(attr_reasons={"/etc/x": 1})) == ""  # an unknown code is never shown
+
+
+# -- quotes and bare arguments (#203 review) -----------------------------------------------------
+def test_single_quotes_keep_tilde_and_home_literal(tmp_path):
+    assert bash_paths(tmp_path, "echo '~/src/repo-a' '$HOME/src/repo-b' '${HOME}/src/repo-c'") == []
+
+
+def test_double_quotes_expand_home_but_not_tilde(tmp_path):
+    assert bash_paths(tmp_path, 'ls "$HOME/src/repo-a" "${HOME}/src/repo-b" "~/src/repo-c"') == [
+        f"{HOME}/src/repo-a", f"{HOME}/src/repo-b"]
+
+
+def test_unbalanced_or_unparseable_commands_yield_nothing(tmp_path):
+    for cmd in ("ls /w/repo-a 'oops", 'ls /w/repo-a "oops', "cd /w/repo-a && ls 'x"):
+        assert bash_paths(tmp_path, cmd) == [], cmd
+
+
+def test_escapes_and_substitutions_are_not_guessed(tmp_path):
+    for cmd in ("ls \\~/a/b", "ls $(pwd)/a/b", "ls `pwd`/a/b", "ls /w/$X/b", "ls /w/${X}/b"):
+        assert bash_paths(tmp_path, cmd) == [], cmd
+
+
+def test_bare_arguments_of_path_commands_resolve_after_cd(tmp_path):
+    assert bash_paths(tmp_path, "cd /w/repo && cat README.md") == ["/w/repo", "/w/repo/README.md"]
+    assert bash_paths(tmp_path, "cd /w/repo && ls src") == ["/w/repo", "/w/repo/src"]
+    assert bash_paths(tmp_path, "cd ~/src/repo-a && head -n 5 notes.txt") == [
+        f"{HOME}/src/repo-a", f"{HOME}/src/repo-a/notes.txt"]
+
+
+def test_command_words_and_options_never_count(tmp_path):
+    assert bash_paths(tmp_path, "cd /w/repo && git status") == ["/w/repo"]
+    assert bash_paths(tmp_path, "cd /w/repo && python build.py --flag value") == ["/w/repo"]
+    assert bash_paths(tmp_path, "cd /w/repo && cat -n README.md") == ["/w/repo", "/w/repo/README.md"]
+    assert bash_paths(tmp_path, "cd /w/repo && make -j8 test") == ["/w/repo"]
+
+
+def test_separators_reset_the_first_word(tmp_path):
+    got = bash_paths(tmp_path, "cd /w/repo && ls || cat a.txt; head b.txt | wc c.txt\nrm d.txt")
+    assert got == ["/w/repo", "/w/repo/a.txt", "/w/repo/b.txt", "/w/repo/c.txt", "/w/repo/d.txt"][:8]
+
+
+def test_pattern_arguments_of_grep_and_sed_do_not_count(tmp_path):
+    assert bash_paths(tmp_path, "cd /w/repo && grep needle file.py") == ["/w/repo", "/w/repo/file.py"]
+    assert bash_paths(tmp_path, "cd /w/repo && sed s-a-b- x.py") == ["/w/repo", "/w/repo/x.py"]
+
+
+def test_bare_arguments_need_a_known_cd(tmp_path):
+    assert bash_paths(tmp_path, "cat README.md") == []
+    assert bash_paths(tmp_path, "cd repo-a && cat README.md") == []
+
+
+def test_redirect_targets_count_only_as_paths(tmp_path):
+    assert bash_paths(tmp_path, "cd /w/repo && echo hi > out.txt") == ["/w/repo"]
+    assert bash_paths(tmp_path, "cd /w/repo && echo hi > logs/out.txt 2>/dev/null") == [
+        "/w/repo", "/w/repo/logs/out.txt", "/dev/null"]
+    assert bash_paths(tmp_path, "cd /w/repo && echo hi >> /w/repo/x.log") == ["/w/repo", "/w/repo/x.log"]
