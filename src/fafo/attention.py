@@ -67,6 +67,7 @@ class AttentionPolicy:
     quota_pct: float = 90.0
     pace_limit: float = 1.5  # quota pace (used / elapsed share) that is listed; 0 turns the rule off
     max_lines: int = 8
+    no_issue: bool = True  # list active work with no issue or PR linked (links.py)
     intervals: tuple[tuple[str, float], ...] = ()
 
 
@@ -339,6 +340,8 @@ def _pace(snap: Snapshot, now: float, pol: AttentionPolicy) -> Iterable[Attentio
 def _no_issue(snap: Snapshot, now: float, pol: AttentionPolicy) -> Iterable[AttentionItem]:
     """Active work with no issue or PR linked. Only a local Claude session in a repo can be judged
     (other agents have no brief or branch FAFO reads), and only while its CPU time is moving."""
+    if not pol.no_issue:
+        return
     for s in snap.sessions:
         if s.agent != "claude" or s.pid <= 0 or s.state != "busy" or s.activity != "active":
             continue

@@ -253,3 +253,33 @@ def test_snapshot_roundtrip_and_old_snapshot_defaults(tmp_path):
 def test_table_without_links_keeps_its_layout():
     views = build_views(snap(sess(issue="", pr="")), NOW)
     assert "LINKS" not in format_table(views, 160)
+
+
+# -- the no_issue toggle --------------------------------------------------------------------
+def test_no_issue_toggle_turns_off_only_that_rule(tmp_path):
+    from dataclasses import replace
+
+    from fafo.config import load_config
+
+    off = tmp_path / "off.toml"
+    off.write_text("[attention]\nno_issue = false\n", encoding="utf-8")
+    assert load_config(off).attention.no_issue is False
+    assert load_config(off).attention.enabled is True
+    default = tmp_path / "default.toml"
+    default.write_text("[attention]\nbusy_minutes = 5\n", encoding="utf-8")
+    assert load_config(default).attention.no_issue is True
+    stuck = sess(activity="idle", issue="#1")  # busy, flat CPU, old enough: the stuck rule
+    s = snap(sess(), replace(stuck, pid=2, session_id="sid-2", started=NOW - 3600))
+    pol = load_config(off).attention
+    assert {i.kind for i in compute_attention(s, NOW, AttentionPolicy())} == {"stuck", "no-issue"}
+    assert [i.kind for i in compute_attention(s, NOW, pol)] == ["stuck"]
+
+
+@pytest.mark.parametrize("body", ["no_issue = 1", 'no_issue = "no"', "no_issue = 0"])
+def test_no_issue_toggle_rejects_non_bool(tmp_path, body):
+    from fafo.config import ConfigError, load_config
+
+    p = tmp_path / "c.toml"
+    p.write_text(f"[attention]\n{body}\n", encoding="utf-8")
+    with pytest.raises(ConfigError):
+        load_config(p)
