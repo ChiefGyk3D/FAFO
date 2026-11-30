@@ -501,6 +501,8 @@ warning), then oldest first, and the block is capped (`max_lines`, default 8) wi
 | waiting | a session is waiting for input (`waiting  input needed`) and is at least `waiting_minutes` (30) minutes old; the line reads `name waiting for input 4h25m` |
 | runaway | a process or session is at or above `cpu_pct` (85); the line gives kind, pid and CPU |
 | orphan | a shell older than `orphan_minutes` (60) whose only child is a bare `sleep` |
+| zombie | processes in kernel state Z, one line per owning session (all unowned ones together) with count and oldest age: `zombie 3 procs under src-8f, oldest 2h10m (reason z-state)` |
+| dead | a process that has run at least `dead_minutes` (60) at `dead_cpu_pct` (50) or more while its owning session shows no tool call for that long: `... (reason cpu-no-tool-calls)`. Session activity comes from the task label's age suffix (capped at 99 minutes, so `dead_minutes` is 1 to 99); a session without it is never flagged. CPU is the one reading in the snapshot, not a history. A process that runaway or orphan lists is not listed again |
 | source | a source is down or stale, or its last good read is older than `stale_factor` (3) times its `interval_s` |
 | runner | a runner row is down (critical) or unknown |
 | quota | a quota window is at or above `quota_pct` (90); 100 is critical |

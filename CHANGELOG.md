@@ -7,6 +7,10 @@ release may change behavior, and the notes say so.
 
 ## [Unreleased]
 
+### Added
+
+- Attention (#219): NEEDS ATTENTION lists zombie processes (kernel state Z, read by the Claude source) as one line per owning session or per unowned group with the count and oldest age (`zombie 3 procs under src-8f, oldest 2h10m`), and processes that look alive but are not: running at least `dead_minutes` (60) at `dead_cpu_pct` (50) or more while the owning session shows no tool call for that long (read from the task label age suffix; a session without it is never flagged). Both carry a reason code (`z-state`, `cpu-no-tool-calls`) and a process runaway or orphan already lists is not listed twice. `Proc` gains `zombie` (additive; left out of the file when false, read as false when missing; older readers refuse a snapshot that carries a zombie row, as the schema is strict). Two new `[attention]` options.
+
 ### Fixed
 
 - Needs-attention source rule (#220): the readers (`fafo table`, `sessions`, `json`, `tui` and `fafo-tui`) now use the config when `--config` is omitted: `$FAFO_CONFIG`, else `$XDG_CONFIG_HOME/fafo/fafo.toml`, else `~/.config/fafo/fafo.toml`, and built-in defaults, with no error, when that file does not exist. Before, a reader run without `--config` did not know each source's `interval_s`, so a healthy 30 second source such as `runners` was judged against the 2 second default and shown as stale at 6 seconds instead of 90. `--config` still wins. The collector (`fafo run`) is unchanged: it still reads only an explicit `--config`.

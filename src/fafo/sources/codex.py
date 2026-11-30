@@ -37,6 +37,7 @@ from ..model import Proc, Session, Stamped
 from ..proccache import ProcCache
 from ..redact import redact_argv, sanitize_text
 from ..source import Ctx, SourceResult
+from ..zombie import is_zombie, safe_call, zombie_name
 
 MAX_ROWS = 128
 MAX_TABLE = 50000  # processes examined per pass
@@ -195,6 +196,7 @@ class Entry:
     argv: tuple[str, ...]
     started: float
     handle: Any
+    zombie: bool = False  # kernel state Z: argv is the process name (or a placeholder)
 
 
 def _base(token: str) -> str:
@@ -364,12 +366,18 @@ def read_table(lister: Lister) -> dict[int, Entry]:
             break
         try:
             pid = int(handle.pid)
-            ppid = int(handle.ppid())
-            argv = tuple(str(a) for a in handle.cmdline())
-            started = float(handle.create_time())
+            zombie = is_zombie(handle)  # first: a zombie's readers raise or read empty
+            if zombie:
+                ppid = safe_call(handle.ppid, int, 0)
+                started = max(0.0, safe_call(handle.create_time, float, 0.0))
+                argv = (zombie_name(handle),)  # comm stands in for the lost command line
+            else:
+                ppid = int(handle.ppid())
+                argv = tuple(str(a) for a in handle.cmdline())
+                started = float(handle.create_time())
         except (psutil.Error, OSError, ValueError, TypeError):
             continue
-        table[pid] = Entry(pid, ppid, argv, started, handle)
+        table[pid] = Entry(pid, ppid, argv, started, handle, zombie)
     return table
 
 
@@ -416,6 +424,18 @@ def collect_procs(
     for pid in sorted(table):
         entry = table[pid]
         if not match(entry.argv):
+            continue
+        if entry.zombie:  # no cpu, memory or command line to read; the state is the finding
+            rows.append(
+                Proc(
+                    pid=pid, ppid=entry.ppid, session_pid=owning_claude(table, entry),
+                    agent=sanitize_text(agent, 32), cmd=sanitize_text(entry.argv[0], 32),
+                    cpu=0.0, rss=0, started=entry.started,
+                    zombie=True,
+                )
+            )
+            if len(rows) + len(sessions) >= MAX_ROWS:
+                break
             continue
         try:
             if cache is None:
