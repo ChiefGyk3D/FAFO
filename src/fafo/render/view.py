@@ -33,6 +33,7 @@ from ..pace import PacePolicy, safe_str, window_pace_text
 from ..pace import _num as pace_num
 from ..redact import sanitize_text
 from ..store import read_snapshot
+from ..usage import UsageData, UsageLine, UsagePolicy, build_usage, read_usage
 
 MAX_SESSIONS = 200
 MAX_CHILDREN = 256  # rows kept per session for children and for expanded helpers; the rest are counted
@@ -234,6 +235,7 @@ class HelperPolicy:
     # The NEEDS ATTENTION thresholds ride with this policy: every caller already passes it.
     attention: AttentionPolicy = field(default_factory=AttentionPolicy)
     pace: PacePolicy = field(default_factory=PacePolicy)  # the quota pace text; see pace.py
+    usage: UsagePolicy = field(default_factory=UsagePolicy)  # token caps; see usage.py
 
 
 def policy_from_config(cfg: object) -> HelperPolicy:
@@ -250,6 +252,7 @@ def policy_from_config(cfg: object) -> HelperPolicy:
             attention, intervals=intervals, pace_limit=pace.pace_warn if pace.enabled else 0.0
         ),
         pace=pace,
+        usage=getattr(cfg, "usage", UsagePolicy()),
     )
 
 
@@ -481,6 +484,8 @@ class Views:
     # first; empty means the block is left out. attention_hidden counts the lines past the cap.
     attention: list[AttentionItem] = field(default_factory=list)
     attention_hidden: int = 0
+    # USAGE lines (token counts against caps; see usage.py): empty means the block is left out.
+    usage: list[UsageLine] = field(default_factory=list)
 
 
 def _snapshot_status(
@@ -1110,6 +1115,7 @@ def build_views(
     helpers: HelperPolicy | None = None,
     show_all: bool = False,
     sparks: Mapping[str, str] | None = None,
+    usage: UsageData | None = None,
 ) -> Views:
     """`show_all` lifts the display caps on sessions, processes and unattached rows (the snapshot
     is already in memory); the counts of rows the snapshot itself left out are unchanged."""
@@ -1262,6 +1268,14 @@ def build_views(
     leases = _leases_line(snap, now)
     totals = _totals_view(snap, snap.llms)  # all servers: TOTAL is summed over the snapshot
     attn_all = compute_attention(snap, now, policy.attention)
+    usage_lines, usage_attn = build_usage(
+        usage, policy.usage,
+        [(s.session_id, s.name) for s in snap.sessions if s.agent == "claude"], now,
+    )
+    if policy.attention.enabled and usage_attn:
+        attn_all = sorted(
+            attn_all + usage_attn, key=lambda i: (0 if i.severity == "crit" else 1, -i.age, i.text)
+        )
     attn_cap = max(1, policy.attention.max_lines)
     return Views(
         status=status,
@@ -1286,6 +1300,7 @@ def build_views(
         leases=leases,
         attention=attn_all[:attn_cap],
         attention_hidden=max(0, len(attn_all) - attn_cap),
+        usage=usage_lines,
     )
 
 
@@ -1371,9 +1386,11 @@ def read_views(
     dead_after_s: float = 60.0,
     helpers: HelperPolicy | None = None,
     history_path: Path | None = None,
+    usage_path: Path | None = None,
 ) -> Views:
     """The only function here that touches the filesystem. history_path, when given, is the
-    quota history file the sparklines are drawn from (a missing or bad file gives none)."""
+    quota history file the sparklines are drawn from (a missing or bad file gives none); usage_path
+    is the token ring file the USAGE block is drawn from (a missing or bad file gives none)."""
     policy = helpers if helpers is not None else HelperPolicy()
     sparks = read_sparks(history_path, now) if history_path is not None and policy.pace.enabled else None
     return build_views(
@@ -1384,4 +1401,5 @@ def read_views(
         dead_after_s=dead_after_s,
         helpers=helpers,
         sparks=sparks,
+        usage=read_usage(usage_path) if usage_path is not None and policy.usage.enabled else None,
     )

@@ -37,6 +37,7 @@ from textual.widgets import Input, Static
 from ..history import HISTORY_NAME
 from ..pace import safe_str
 from ..redact import sanitize_text
+from ..usage import usage_path
 from .view import (
     Group,
     HelperPolicy,
@@ -315,6 +316,11 @@ def build_sessions_page(
             add(Item("line", ("attn", i), f"  {a.text}", "down" if a.severity == "crit" else "waiting"))
         if views.attention_hidden:
             add(Item("line", ("attn", "more"), f"  +{views.attention_hidden} more", "stale"))
+    if views.usage and not needle:  # read-only block, token counts only
+        add(Item("line", ("usage", "head"), "USAGE", "head"))
+        for i, u in enumerate(views.usage):
+            style = "down" if u.level == "crit" else "waiting" if u.level == "warn" else "stale"
+            add(Item("line", ("usage", i), f"  {u.label}  {u.text}", style))
     for g in views.projects:
         members = [n for n in project_sessions(views, g) if _matches(n, needle)]
         if needle and not members:
@@ -693,6 +699,7 @@ class FafoApp(App[int]):
         self.helpers = helpers
         self.snapshot_path = Path(snapshot_path)
         self.history_path = self.snapshot_path.with_name(HISTORY_NAME)  # beside the snapshot
+        self.usage_path = usage_path(self.snapshot_path)
         self.session_id = session_id
         self.refresh_s = refresh_s
         self.views: Views = Views(status="no-collector", age_s=None, message="reading snapshot...")
@@ -793,6 +800,7 @@ class FafoApp(App[int]):
                     views = read_views(
                         self.snapshot_path, now, current_session_id=self.session_id,
                         helpers=self.helpers, history_path=self.history_path,
+                        usage_path=self.usage_path,
                     )
                     if views.age_s is None:
                         error = "snapshot missing or unreadable"

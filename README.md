@@ -519,6 +519,25 @@ sparkline (`24H`) on the terminal UI Quota page. A trend arrow in the table line
 already at the width limit. Configure with `[pace]` in `config.example.toml`; `enabled = false` turns all of
 it off.
 
+### Token usage
+
+A USAGE block shows token totals for the day and for each live Claude session, against caps you set. Counts
+only: the collector reads four integers (input, output, cache read, cache creation) from the transcripts it
+already reads for task labels, and keeps them with the session id and the UTC day, never prompt text, a path
+or message content. They are kept in `usage_days.json` beside the snapshot (one row per day, provider and
+session, mode 0600, written the same safe way as the quota history, at most 14 days). Reading is bounded:
+the first read of a long transcript starts 8 MiB from its end, a tick reads at most `max_bytes_per_tick`
+bytes from at most `max_files_per_tick` files, an unchanged file is not read again, and a transcript that is a
+symlink, not yours or not a regular file gives no data. A repeated streamed message is counted once.
+
+A cap counts input + output + cache creation tokens (cache reads are shown, not counted). Set `day_cap` and
+`session_cap` per provider in `[usage.<provider>]` (0 = no cap); NEEDS ATTENTION lists a session or the day at
+`cap_warn_pct` (80) as a warning and at 100 percent as critical, only when a cap is set. Today only Claude
+transcripts yield counts. A spend estimate appears only if you supply `price_*` values (USD per million
+tokens); no prices are built in and nothing is fetched. The block appears in `fafo table`, the terminal UI
+Sessions page and `views.json` (`usage`, additive) only when there is data. Configure with `[usage]` in
+`config.example.toml`; `enabled = false` turns it all off.
+
 ### Snapshot compatibility
 
 The snapshot is strict JSON with a version number. Version 2 (current) adds `llms`, the list of
