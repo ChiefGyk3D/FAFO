@@ -220,3 +220,118 @@ def test_bad_options_are_config_errors(tmp_path, body):
     with pytest.raises(ConfigError) as ei:
         cfg(tmp_path, body + "\n")
     assert "sources.claude.attribution_" in str(ei.value)
+
+
+# -- tilde, HOME and cd extraction (#203) -------------------------------------------------------
+HOME = "/home/user-a"
+
+
+def bash_paths(tmp_path, command, home=HOME):
+    put(tmp_path, [tool("Bash", command=command)])
+    return recent_paths(SID, tmp_path / "projects", 10, NOW, home=home)
+
+
+def test_tilde_and_home_tokens_expand_with_the_given_home(tmp_path):
+    got = bash_paths(tmp_path, "ls ~/src/repo-a && git -C $HOME/src/repo-b log && cat ${HOME}/src/repo-c/x")
+    assert got == [f"{HOME}/src/repo-a", f"{HOME}/src/repo-b", f"{HOME}/src/repo-c/x"]
+
+
+def test_other_users_and_odd_variables_are_not_expanded(tmp_path):
+    for cmd in ("ls ~user/x/y", "ls ~root/src", "ls $HOMEX/a/b", "ls $OTHER/a/b", "ls ${HOME}x/a",
+                "ls x~/a/b", "ls '~/'"):
+        assert bash_paths(tmp_path, cmd) == [], cmd
+
+
+def test_home_dotdot_is_rejected(tmp_path):
+    assert bash_paths(tmp_path, "cat $HOME/../../etc/passwd ~/a/../../x") == []
+
+
+def test_bad_home_drops_tilde_tokens_only(tmp_path):
+    for bad in ("/", "rel/home", "", "/h" + chr(1)):
+        assert bash_paths(tmp_path, "ls ~/a/b $HOME/c/d /w/c", home=bad) == ["/w/c"], bad
+
+
+def test_cd_absolute_or_tilde_resolves_later_relative_tokens(tmp_path):
+    got = bash_paths(tmp_path, "cd ~/src/repo-a && ls pkg/mod.py && cat ./docs/x.md")
+    assert got == [f"{HOME}/src/repo-a", f"{HOME}/src/repo-a/pkg/mod.py", f"{HOME}/src/repo-a/docs/x.md"]
+    got = bash_paths(tmp_path, 'cd "/w/repo-b"; make -C sub/dir')
+    assert got == ["/w/repo-b", "/w/repo-b/sub/dir"]
+
+
+def test_relative_tokens_without_known_cd_are_not_guessed(tmp_path):
+    assert bash_paths(tmp_path, "ls pkg/mod.py && cat ./a/b") == []
+    assert bash_paths(tmp_path, "cd repo-a && ls pkg/mod.py") == []  # bare relative cd: unknown
+    assert bash_paths(tmp_path, "cd $SOMEWHERE/x && ls pkg/mod.py") == []
+    assert bash_paths(tmp_path, "cd /w/repo-a && cd .. && ls pkg/mod.py") == ["/w/repo-a"]
+    assert bash_paths(tmp_path, "(cd /w/repo-a && true); ls pkg/mod.py") == ["/w/repo-a"]
+    assert bash_paths(tmp_path, "cd - && ls pkg/mod.py") == []
+
+
+def test_relative_dotdot_after_cd_is_rejected(tmp_path):
+    assert bash_paths(tmp_path, "cd /w/repo-a && cat ../repo-b/x") == ["/w/repo-a"]
+
+
+def test_a_relative_cd_after_a_known_cd_stays_under_it(tmp_path):
+    got = bash_paths(tmp_path, "cd /w/repo-a && cd sub/dir && ls f/g.py")
+    assert got == ["/w/repo-a", "/w/repo-a/sub/dir", "/w/repo-a/sub/dir/f/g.py"]
+
+
+def test_cd_into_a_symlink_is_lexical_only(tmp_path):
+    real = tmp_path / "real-repo"
+    real.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    got = bash_paths(tmp_path, f"cd {link} && ls pkg/f.py")
+    assert got == [str(link), f"{link}/pkg/f.py"]  # never resolved; git decides what the dir is
+
+
+def test_long_commands_keep_existing_caps(tmp_path):
+    cmd = "cd ~/src/repo-a && " + " ".join(f"f{i}/x.py" for i in range(2000))
+    assert len(bash_paths(tmp_path, cmd)) <= 8
+    assert bash_paths(tmp_path, "x" * 9000 + " ~/src/repo-a/late") == []  # past the 8192 character cap
+
+
+def test_tilde_paths_attribute_end_to_end(tmp_path):
+    a, = real_dirs(tmp_path, "repo-a")
+    put(tmp_path, [tool("Bash", command=f"cd ~/src/repo-a && ls pkg/f{i}.py") for i in range(3)])
+    paths = recent_paths(SID, tmp_path / "projects", 10, NOW, home=str(tmp_path))
+    git = Git({str(a / "pkg"): str(a)})
+    assert attribute_from_paths(paths, min_hits=3, min_share=70, git=git) == "repo-a"
+
+
+# -- reason codes (#203) ---------------------------------------------------------------------
+def test_reason_codes(tmp_path):
+    a, b = real_dirs(tmp_path, "repo-a", "repo-b")
+    git = Git({str(a / "pkg"): str(a), str(b / "pkg"): str(b)})
+    why = attribution.attribute_from_paths_why
+    pa = [str(a / "pkg" / f"f{i}.py") for i in range(4)]
+    pb = [str(b / "pkg" / f"f{i}.py") for i in range(4)]
+    assert why([], min_hits=3, min_share=70, git=git) == (None, "no-paths")
+    assert why(["/nowhere/x"], min_hits=3, min_share=70, git=git) == (None, "no-repo")
+    assert why(pa[:2], min_hits=3, min_share=70, git=git) == (None, "below-min-hits")
+    assert why(pa + pb, min_hits=3, min_share=70, git=git) == (None, "split-share")
+    assert why(pa, min_hits=3, min_share=70, git=git) == ("repo-a", "attributed")
+
+
+def test_source_counts_reasons_without_paths(tmp_path):
+    a, = real_dirs(tmp_path, "repo-a")
+    d = make_dir(tmp_path)
+    put(tmp_path, [tool("Edit", file_path=str(a / "pkg" / f"f{i}.py")) for i in range(4)])
+    src = source(d, tmp_path, Git({str(a / "pkg"): str(a)}))
+    src.collect(ctx())
+    first = dict(src.attr_reasons)
+    assert first["attributed"] == 1 and first["no-paths"] >= 1  # the others have no transcript
+    assert set(first) == {"attributed", "no-paths"}
+    src.collect(ctx())
+    assert dict(src.attr_reasons) == first  # reset each cycle, not accumulated
+
+
+def test_doctor_note_shows_reason_codes_only():
+    from types import SimpleNamespace
+
+    from fafo.cli import _attr_note
+    assert _attr_note(SimpleNamespace(attr_reasons={"no-paths": 2, "attributed": 1})) == (
+        "attribution=attributed:1,no-paths:2")
+    assert _attr_note(SimpleNamespace(attr_reasons={})) == ""
+    assert _attr_note(SimpleNamespace()) == ""
+    assert _attr_note(SimpleNamespace(attr_reasons={"/etc/x": 1})) == ""  # an unknown code is never shown

@@ -405,7 +405,14 @@ MAX_WINDOW = 1000
 MAX_PATHS_PER_CALL = 8
 MAX_PATH = 4096
 _PATH_KEYS = ("file_path", "notebook_path", "path")
-_ABS_RE = re.compile(r"(?<![\w./~$-])/[A-Za-z0-9._+@/-]+", re.ASCII)
+_TOKEN_RE = re.compile(
+    r"(?<![\w./~$}:=@+-])(?:"
+    r"(?P<abs>(?:(?:~|\$HOME|\$\{HOME\})(?=/))?/[A-Za-z0-9._+@/-]+)"
+    r"|(?P<rel>(?:\./)?[A-Za-z0-9_][A-Za-z0-9._+@-]*(?:/[A-Za-z0-9._+@-]+)+))",
+    re.ASCII,
+)
+_CD_RE = re.compile(r"(?:^|(?P<open>\()|[;&|\n])\s*cd\s+(?:--\s+)?[\"']?", re.ASCII)
+_HOME_PREFIXES = ("~", "${HOME}", "$HOME")
 
 
 def _clean_path(value: Any) -> str | None:
@@ -416,9 +423,72 @@ def _clean_path(value: Any) -> str | None:
     return value
 
 
-def _call_paths(inp: Any) -> list[str]:
+def _safe_home(home: Any) -> str | None:
+    """The session user's own home, or None when it is not a plain absolute directory path."""
+    if type(home) is not str or len(home) > MAX_PATH:
+        return None
+    home = home.rstrip("/")
+    if not home.startswith("/") or any(ord(c) < 32 or ord(c) == 127 for c in home):
+        return None
+    return home if ".." not in home.split("/") else None
+
+
+def _default_home() -> str | None:
+    return _safe_home(os.path.expanduser("~"))
+
+
+def _expand(token: str, home: str | None) -> str | None:
+    """An absolute token, or a ~/ $HOME/ ${HOME}/ token expanded with `home`. No other expansion;
+    a `..` component in an expanded token is refused (it could leave the home)."""
+    for prefix in _HOME_PREFIXES:
+        if token.startswith(prefix + "/"):
+            if home is None or ".." in token.split("/"):
+                return None
+            return _clean_path((home + token[len(prefix):]).rstrip("/") or "/")
+    return _clean_path(token.rstrip("/") or "/")
+
+
+def _under(base: str, token: str) -> str | None:
+    """A relative token placed under a known absolute base; `..` is refused, nothing is guessed."""
+    parts = [p for p in token.split("/") if p not in ("", ".")]
+    if not parts or ".." in parts:
+        return None
+    return _clean_path(base.rstrip("/") + "/" + "/".join(parts))
+
+
+def _command_paths(cmd: str, home: str | None) -> list[str]:
+    """Paths in one shell command: absolute, ~/ and $HOME/ tokens, plus relative tokens that follow
+    a `cd` to an absolute or home-based directory in the same command. No shell is run."""
+    cmd = cmd[:8192]
+    events: list[tuple[int, int, Any]] = []  # (position, 0 token | 1 cd, match)
+    for m in _TOKEN_RE.finditer(cmd):
+        events.append((m.start(), 0, m))
+    for m in _CD_RE.finditer(cmd):
+        events.append((m.end(), 1, m))
+    events.sort(key=lambda e: (e[0], e[1]))
+    out: list[str] = []
+    cwd: str | None = None
+    last: tuple[int, str | None] = (-1, None)  # position and path of the latest token
+    for pos, kind, m in events:
+        if kind == 0:
+            if m.group("abs") is not None:
+                p = _expand(m.group("abs"), home)
+            else:
+                p = _under(cwd, m.group("rel")) if cwd is not None else None
+            if p is not None and p != "/":
+                out.append(p)
+            last = (pos, p)
+        else:
+            # a cd whose target is not a path token (bare name, `-`, `..`, $VAR) leaves the
+            # directory unknown; a cd inside ( ) is not tracked past the parenthesis
+            target = last[1] if last[0] == pos else None
+            cwd = None if m.group("open") is not None else target
+    return out
+
+
+def _call_paths(inp: Any, home: str | None = None) -> list[str]:
     """Absolute paths named by one tool call's input. Only path-shaped values are kept; no other
-    text of the call is looked at beyond the absolute-path tokens of a shell command."""
+    text of the call is looked at beyond the path tokens of a shell command."""
     if type(inp) is not dict:
         return []
     out: list[str] = []
@@ -428,14 +498,11 @@ def _call_paths(inp: Any) -> list[str]:
             out.append(p)
     cmd = inp.get("command")
     if type(cmd) is str:
-        for m in _ABS_RE.finditer(cmd[:8192]):
-            p = _clean_path(m.group(0).rstrip("/") or "/")
-            if p is not None and p != "/":
-                out.append(p)
+        out.extend(_command_paths(cmd, home))
     return out[:MAX_PATHS_PER_CALL]
 
 
-def _recent_paths(data: bytes, window: int) -> list[str]:
+def _recent_paths(data: bytes, window: int, home: str | None = None) -> list[str]:
     out: list[str] = []
     calls = 0
     for doc in _entries_newest_first(data):
@@ -448,23 +515,29 @@ def _recent_paths(data: bytes, window: int) -> list[str]:
             if type(block) is not dict or block.get("type") != "tool_use":
                 continue
             calls += 1
-            out.extend(_call_paths(block.get("input")))
+            out.extend(_call_paths(block.get("input"), home))
             if calls >= window:
                 return out
     return out
 
 
-def recent_paths(session_id: str, projects_dir: Path, window: int, now: float) -> list[str]:
+def recent_paths(
+    session_id: str, projects_dir: Path, window: int, now: float, home: str | None = None
+) -> list[str]:
     """Absolute paths named by the newest `window` tool calls in the last 64 KB of the session
-    transcript, newest first, or [] for any failure. Only paths are extracted; nothing else of
-    the transcript is kept, returned or logged. Never raises."""
+    transcript, newest first, or [] for any failure. `~/`, `$HOME/` and `${HOME}/` tokens expand
+    with `home` (default: the current user's home); other users' homes are never expanded. Only
+    paths are extracted; nothing else of the transcript is kept, returned or logged. Never raises."""
     try:
-        return _recent_paths_of(session_id, Path(projects_dir), window, now)
+        h = _safe_home(home) if home is not None else _default_home()
+        return _recent_paths_of(session_id, Path(projects_dir), window, now, h)
     except Exception:  # noqa: BLE001 - attribution is optional; nothing may escape
         return []
 
 
-def _recent_paths_of(sid: str, projects: Path, window: int, now: float) -> list[str]:
+def _recent_paths_of(
+    sid: str, projects: Path, window: int, now: float, home: str | None = None
+) -> list[str]:
     if type(sid) is not str or _ID_RE.fullmatch(sid) is None:
         return []
     if type(window) is not int or window < 1:
@@ -475,7 +548,7 @@ def _recent_paths_of(sid: str, projects: Path, window: int, now: float) -> list[
         return []
     try:
         st = chain.st
-        key = (os.path.abspath(projects), sid, window)
+        key = (os.path.abspath(projects), sid, window, home)
         hit = _pcache.get(key)
         if hit is not None and hit[0] == st.st_size and hit[1] == st.st_mtime_ns:
             _pcache.move_to_end(key)
@@ -483,7 +556,7 @@ def _recent_paths_of(sid: str, projects: Path, window: int, now: float) -> list[
         data = _read_tail(chain)
         if data is None:
             return []
-        paths = _recent_paths(data, window)
+        paths = _recent_paths(data, window, home)
         _pcache[key] = (st.st_size, st.st_mtime_ns, paths)
         _pcache.move_to_end(key)
         while len(_pcache) > CACHE_MAX:
