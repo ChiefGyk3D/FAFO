@@ -4,6 +4,7 @@ sources: claude ok 2s  runners stale 6s
 you are here: src-2 | beta-service | input needed | pid 200 | waiting
 
 NEEDS ATTENTION
+  !  src-2 waiting for input 1h12m (wait start not recorded)
   !  source runners stale, last ok 4s before the snapshot
 
 SESSIONS

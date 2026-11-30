@@ -78,6 +78,78 @@ def test_session_limit_is_configurable():
     assert kinds(run(s, AttentionPolicy(busy_minutes=5))) == ["stuck"]
 
 
+def test_waiting_session_past_limit_is_listed_with_age_standin():
+    items = run(snap(sessions=[sess(1, state="waiting", up=265 * MIN, name="src-a8")]))
+    assert kinds(items) == ["waiting"]
+    assert items[0].severity == "warn"
+    assert items[0].text.startswith("src-a8 waiting for input 4h25m")
+    assert "wait start not recorded" in items[0].text
+    assert "Bash" not in items[0].text
+
+
+def test_waiting_limit_is_inclusive_and_below_is_not_listed():
+    assert kinds(run(snap(sessions=[sess(1, state="waiting", up=30 * MIN)]))) == ["waiting"]
+    assert run(snap(sessions=[sess(2, state="waiting", up=30 * MIN - 1)])) == []
+
+
+def test_waiting_only_for_waiting_state():
+    for st in ("busy", "idle", ""):
+        got = run(snap(sessions=[sess(1, state=st, activity="active", up=600 * MIN)]))
+        assert [i for i in got if i.kind == "waiting"] == []
+
+
+def test_waiting_cloud_session_without_pid_is_listed_and_says_so():
+    s = sess(0, state="waiting", up=60 * MIN, name="task-1")
+    items = run(snap(sessions=[s]))
+    assert kinds(items) == ["waiting"]
+    assert "task-1 waiting for input 1h" in items[0].text
+    assert "since created" in items[0].text and "wait start not recorded" in items[0].text
+
+
+def test_waiting_cloud_session_boundary_state_and_missing_start():
+    assert kinds(run(snap(sessions=[sess(0, state="waiting", up=30 * MIN)]))) == ["waiting"]
+    assert run(snap(sessions=[sess(0, state="waiting", up=30 * MIN - 1)])) == []
+    assert run(snap(sessions=[sess(0, state="busy", up=600 * MIN, activity="active")])) == []
+    for bad in (0.0, -5.0, None, float("nan")):
+        s = sess(0, state="waiting", up=600 * MIN)
+        s.started = bad
+        assert run(snap(sessions=[s])) == []
+
+
+def test_waiting_limit_is_configurable():
+    s = snap(sessions=[sess(1, state="waiting", up=10 * MIN)])
+    assert run(s) == []
+    assert kinds(run(s, AttentionPolicy(waiting_minutes=5))) == ["waiting"]
+
+
+def test_waiting_disabled_when_attention_disabled():
+    s = snap(sessions=[sess(1, state="waiting", up=600 * MIN)])
+    assert run(s, AttentionPolicy(enabled=False)) == []
+
+
+def test_waiting_orders_with_other_warnings_older_first_crit_first():
+    s = snap(
+        sessions=[sess(1, state="waiting", up=100 * MIN), sess(2, up=40 * MIN)],
+        procs=[proc(9, "node", cpu=99.0, up=70 * MIN)],
+        runners=[runner("runner-a", "down")],
+    )
+    assert kinds(run(s)) == ["runner", "waiting", "runaway", "stuck"]
+
+
+def test_waiting_respects_line_cap_and_more_count():
+    sessions = [sess(i, state="waiting", up=(60 + i) * MIN, name=f"s{i}") for i in range(1, 6)]
+    pol = HelperPolicy(attention=AttentionPolicy(max_lines=2))
+    v = build_views(snap(sessions=sessions), NOW, helpers=pol)
+    assert len(v.attention) == 2 and v.attention_hidden == 3
+    assert "waiting for input" in v.attention[0].text
+    assert any(l.strip() == "+3 more" for l in format_table(v, 80).splitlines())
+
+
+def test_waiting_name_is_sanitized():
+    items = run(snap(sessions=[sess(1, state="waiting", up=90 * MIN, name="ev\x1b[31m\nil")]))
+    assert "\x1b" not in items[0].text and "\n" not in items[0].text
+
+
 def test_runaway_process_shows_kind_and_pid():
     items = run(snap(procs=[proc(77, "python3 <arg>", cpu=92.0), proc(78, "node", cpu=84.9)]))
     assert kinds(items) == ["runaway"]
@@ -275,7 +347,12 @@ def test_config_defaults():
     cfg = load_config(None)
     a = cfg.attention
     assert (a.enabled, a.busy_minutes, a.cpu_pct, a.orphan_minutes, a.stale_factor,
-            a.quota_pct, a.max_lines) == (True, 30.0, 85.0, 60.0, 3.0, 90.0, 8)
+            a.quota_pct, a.max_lines, a.waiting_minutes) == (True, 30.0, 85.0, 60.0, 3.0, 90.0, 8, 30.0)
+
+
+def test_config_reads_waiting_minutes(tmp_path):
+    cfg = load_config(write(tmp_path, "[attention]\nwaiting_minutes = 5\n"))
+    assert cfg.attention.waiting_minutes == 5.0
 
 
 def test_config_reads_table_and_passes_source_intervals(tmp_path):
@@ -291,7 +368,8 @@ def test_config_reads_table_and_passes_source_intervals(tmp_path):
     "enabled = 1", "busy_minutes = 0", "busy_minutes = -1", "cpu_pct = 0", "cpu_pct = 101",
     "quota_pct = 0", "quota_pct = 101", "max_lines = 0", "max_lines = 100",
     "stale_factor = 1", "orphan_minutes = 0", "nope = 1", "busy_minutes = true",
-    "busy_minutes = \"x\"",
+    "busy_minutes = \"x\"", "waiting_minutes = 0", "waiting_minutes = 10081",
+    "waiting_minutes = true",
 ])
 def test_config_rejects_bad_values(tmp_path, body):
     with pytest.raises(ConfigError):
