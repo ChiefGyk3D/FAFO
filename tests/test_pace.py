@@ -827,3 +827,26 @@ def test_collector_views_json_carries_the_history_spark(tmp_path):
     doc = json.loads((tmp_path / "views.json").read_text())
     assert "spark" not in {q["name"]: q for q in doc["quota"]}["claude"]
     assert col.views_write_failures == 0
+
+
+class _HostileQuota(dict):
+    def __iter__(self):
+        raise RuntimeError("hostile")
+
+
+def test_record_never_raises_on_an_unexpected_exception_class(tmp_path):
+    r, _ = ring(tmp_path)
+    assert r.record(_HostileQuota(claude={"5h": 1}), {}) is False
+
+
+@pytest.mark.parametrize(
+    "now", [10**10000, -(10**10000), float("nan"), float("inf"), "12", True, None],
+    ids=["huge", "neghuge", "nan", "inf", "str", "bool", "none"],
+)
+def test_sparks_total_over_an_invalid_now(tmp_path, now):
+    r, clock = ring(tmp_path)
+    for _ in range(3):
+        r.record(QUOTA, {})
+        clock.t += 301
+    assert sparks_from(load_samples(tmp_path / HISTORY_NAME, 2000), now) == {}
+    assert read_sparks(tmp_path / HISTORY_NAME, now) == {}

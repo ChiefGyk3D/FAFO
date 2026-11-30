@@ -247,6 +247,9 @@ class HistoryRing:
                 KeyError, IndexError, AttributeError, NotImplementedError):  # no dir_fd support
             _log.warning("quota history: sample skipped (%d)", 1)
             return False
+        except Exception as exc:  # noqa: BLE001 - the never-raises boundary; class name only, never BaseException
+            _log.warning("quota history: sample skipped (%s)", type(exc).__name__)
+            return False
 
     def _record(self, quota: object, host: object) -> bool:
         pol = self._policy
@@ -287,7 +290,12 @@ class HistoryRing:
 def sparks_from(samples: list[Sample], now: float) -> dict[str, str]:
     """provider -> a SPARK_BUCKETS character line of the last 24 hours of used percent, drawn from
     the provider's longest window (the weekly one when present). A provider with fewer than two
-    samples in the span has no line. Empty buckets are SPARK_GAP."""
+    samples in the span has no line. Empty buckets are SPARK_GAP. {} for a now that is not a finite
+    number."""
+    fnow = _finite(now)
+    if fnow is None:
+        return {}
+    now = fnow
     start = now - SPARK_SPAN_S
     by: dict[tuple[str, str], list[tuple[float, float]]] = {}
     for t, prov, win, used, _ld in samples:
