@@ -689,3 +689,20 @@ def test_prompt_only_a_reminder_falls_back_to_the_earlier_prompt(tmp_path):
 
 def test_prompt_unrelated_angle_text_is_kept(tmp_path):
     assert prompt_label(tmp_path, "compare a<b and <div> usage") == "compare a<b and <div> usage"
+
+
+def test_prompt_wrapper_prefix_then_text_and_command_only_row(tmp_path):
+    # Strip first, then judge the row: a reminder before the text keeps the text, a row that is
+    # only a command wrapper is skipped for the earlier prompt (#186).
+    transcript.clear_cache()
+    put(
+        tmp_path,
+        [
+            human("typed words"),
+            human("<command-name>/x</command-name><command-args></command-args>"),
+        ],
+    )
+    assert label(tmp_path, "prompt") == "typed words"
+    transcript.clear_cache()
+    put(tmp_path, [human("<system-reminder>noise</system-reminder>real question")])
+    assert label(tmp_path, "prompt") == "real question"

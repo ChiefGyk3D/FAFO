@@ -381,6 +381,33 @@ test('summary input: last 8 text messages, redacted, clipped, no tool output, no
   expect(p.length).toBeLessThan(8 * 700 + 800)
 })
 
+test('summary input never carries wrapper tags or reminder text (#186)', async ($, on) => {
+  const rows: Row[] = [
+    user('<pasted_content id="abc-123">fix the parser</pasted_content>'),
+    assistant('looking'),
+    user('<system-reminder>reminder noise</system-reminder>real follow up'),
+    user('<system-reminder>only noise</system-reminder>'),
+  ]
+  const { clock, ctl } = await boot($, on, { messages: () => rows, complete: () => answer(SUMMARY) })
+  await turn($)
+  await settle(clock)
+  const p = ctl.calls[0]?.prompt ?? ''
+  expect(p.includes('pasted_content')).toBe(false)
+  expect(p.includes('reminder noise')).toBe(false)
+  expect(p.includes('only noise')).toBe(false)
+  expect(p.includes('Person: fix the parser')).toBe(true)
+  expect(p.includes('Person: real follow up')).toBe(true)
+})
+
+test('a reminder block before the typed text still yields the typed text (#186)', async ($, on) => {
+  const rows = [user('<system-reminder>noise</system-reminder>real question')]
+  await boot($, on, { messages: () => rows, complete: () => undefined })
+  await turn($)
+  const ui = await draw($)
+  expect((await texts(ui))[0]).toBe('recap: real question')
+  await ui.unmount()
+})
+
 test('summary is cleaned, redacted again and clipped to about 220 characters', async ($, on) => {
   const dirty = `done ${SECRET} ${ESC}[31mred${ESC}[0m ${'word '.repeat(100)}`
   const { clock } = await boot($, on, { messages: () => [user('hi')], complete: () => answer(dirty) })

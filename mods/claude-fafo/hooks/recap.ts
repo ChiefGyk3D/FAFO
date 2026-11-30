@@ -31,9 +31,9 @@ export function lastPrompt(rows: unknown): string | null {
     const r = rows[i] as Row | null
     if (!r || typeof r !== 'object' || r.role !== 'user') continue
     if (Array.isArray(r.toolResults) && r.toolResults.length > 0) continue
-    if (typeof r.text !== 'string' || r.text.trim() === '' || META.test(r.text)) continue
+    if (typeof r.text !== 'string') continue
     const text = stripWrappers(r.text)
-    if (text === '') continue
+    if (text === '' || META.test(text)) continue
     return text
   }
   return null
@@ -77,8 +77,10 @@ export function lastTurns(rows: unknown, n: number = SUMMARY_MESSAGES): Turn[] {
     const r = rows[i] as Row | null
     if (!r || typeof r !== 'object' || (r.role !== 'user' && r.role !== 'assistant')) continue
     if (Array.isArray(r.toolResults) && r.toolResults.length > 0) continue
-    if (typeof r.text !== 'string' || r.text.trim() === '' || META.test(r.text)) continue
-    out.unshift({ role: r.role, text: r.text })
+    if (typeof r.text !== 'string') continue
+    const text = stripWrappers(r.text)
+    if (text === '' || META.test(text)) continue
+    out.unshift({ role: r.role, text })
   }
   return out
 }
