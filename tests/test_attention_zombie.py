@@ -24,6 +24,7 @@ def sess(pid, name="src-8f", task="Bash: ls", state="busy", activity="active"):
         project_rule="adapter", task=task, state=state, branch="main", worktree="/w",
         started=NOW - 5 * 3600, cpu=1.0, rss=100 * MB, name=name, address=f"sid-{pid}",
         activity=activity,
+        issue="#1",  # linked, so the no-issue rule (#192) stays out of these tests
     )
 
 
