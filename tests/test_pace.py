@@ -804,3 +804,26 @@ def test_huge_int_quota_keys_do_not_raise_anywhere(key):
         compute_attention(snap(quota=q), NOW, AttentionPolicy())
     compute_attention(snap(quota={key: 90}), NOW, AttentionPolicy())
     build_views(snap(quota={key: 90}), NOW)
+
+
+def test_collector_views_json_carries_the_history_spark(tmp_path):
+    from test_collector import Counter, fast, make_cfg
+
+    from fafo.collector import Collector
+
+    clock = Clock()
+    cfg = make_cfg(tmp_path, counter=fast())
+    col = Collector(cfg, [Counter()], cfg.snapshot_path, clock=clock)
+    for _ in range(3):
+        col._history.record(QUOTA, {})
+        clock.t += 301
+    col._write_views(snap(quota=QUOTA))
+    doc = json.loads((tmp_path / "views.json").read_text())
+    by = {q["name"]: q for q in doc["quota"]}
+    assert by["claude"].get("spark")
+    # no history file: no spark, and no error
+    (tmp_path / HISTORY_NAME).unlink()
+    col._write_views(snap(quota=QUOTA))
+    doc = json.loads((tmp_path / "views.json").read_text())
+    assert "spark" not in {q["name"]: q for q in doc["quota"]}["claude"]
+    assert col.views_write_failures == 0

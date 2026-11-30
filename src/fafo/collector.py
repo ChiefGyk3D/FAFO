@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, get_args
 
 from .config import Config, SourceCfg
-from .history import HISTORY_NAME, HistoryRing
+from .history import HISTORY_NAME, HistoryRing, read_sparks
 from .model import MAX_LLM_SERVERS, SNAPSHOT_VERSION, Snapshot, SourceHealth, Status
 from .redact import mask_credentials, sanitize_text
 from .render.export import write_views
@@ -357,7 +357,13 @@ class Collector:
         """Write views.json from the snapshot just written. Never raises; logs no values."""
         try:
             now = self._clock()
-            views = build_views(snap, now, helpers=policy_from_config(self._cfg))
+            helpers = policy_from_config(self._cfg)
+            sparks = (
+                read_sparks(self._store_path.with_name(HISTORY_NAME), now)
+                if helpers.pace.enabled
+                else None
+            )
+            views = build_views(snap, now, helpers=helpers, sparks=sparks)
             write_views(self._views_path, views, snapshot=snap, generated=now)
         except Exception as exc:  # noqa: BLE001 - views are optional, the snapshot is not
             self.views_write_failures += 1
