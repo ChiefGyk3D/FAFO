@@ -462,3 +462,34 @@ def test_bad_server_url_names_the_option_and_never_echoes_it(tmp_path):
     with pytest.raises(ConfigError) as ei:
         build_sources(cfg, {})
     assert "sources.ollama.servers" in str(ei.value) and "hunter2" not in str(ei.value)
+
+
+def _runner_hosts(res):
+    src = next(s for s in res.sources if s.name == "runners")
+    return [r.ssh for r in src.cfg.runners]
+
+
+def test_runners_ssh_config_default_and_threaded(tmp_path):
+    body = '[sources.runners]\nrepos = ["o/n"]\n[[sources.runners.hosts]]\nname = "a"\nssh = "a"\n'
+    assert _runner_hosts(build(cfg_from(tmp_path, body), {}))[0].ssh_config == "auto"
+    body = body.replace('repos = ["o/n"]', 'repos = ["o/n"]\nssh_config = "system"')
+    assert _runner_hosts(build(cfg_from(tmp_path, body), {}))[0].ssh_config == "system"
+
+
+def test_runners_ssh_config_bad_explicit_path_is_config_error(tmp_path):
+    missing = tmp_path / "nope"
+    body = f'[sources.runners]\nrepos = ["o/n"]\nssh_config = "{missing}"\n'
+    with pytest.raises(ConfigError) as ei:
+        build_sources(cfg_from(tmp_path, body), {})
+    assert "ssh_config" in str(ei.value)
+
+
+def test_runners_ssh_config_good_explicit_path_builds(tmp_path):
+    f = tmp_path / "cfg"
+    f.write_text("Host x\n")
+    f.chmod(0o600)
+    body = (
+        f'[sources.runners]\nrepos = ["o/n"]\nssh_config = "{f}"\n'
+        '[[sources.runners.hosts]]\nname = "a"\nssh = "a"\n'
+    )
+    assert _runner_hosts(build(cfg_from(tmp_path, body), {}))[0].ssh_config == str(f)

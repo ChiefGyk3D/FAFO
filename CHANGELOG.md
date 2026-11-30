@@ -9,6 +9,7 @@ release may change behavior, and the notes say so.
 
 ### Added
 
+- Runner ssh config (#199): `ssh_config` under `[sources.runners]` (`auto` default, `system`, or an absolute path) passes `-F ~/.ssh/config` when that file is a regular file you own and only you can write. This fixes every ssh call failing with exit 255 ("Bad owner or permissions on /etc/ssh/...") in a sandboxed systemd user service, where root-owned system files appear owned by nobody.
 - Local runner mode (#172): `status_verb = true` on a `[[sources.runners.hosts]]` entry reads load, memory, disk and the keep-awake facts from one `status` call on a forced-command read-only ssh account. The row is labeled a local runner and its busy or idle state is inferred from load alone. Snapshot runner rows gain `mode` (additive).
 - Project attribution from activity (#185): a session started from a shared parent folder is grouped under the
   repo its recent tool calls work on, marked `(from activity)`. Paths come from the newest tool calls in the
