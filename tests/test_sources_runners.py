@@ -627,7 +627,7 @@ def test_ping_gets_only_the_remaining_poll_time():
     r, seen, _ = poll_with_clock({"loadavg": 1.5, "meminfo": 1.5}, source_timeout=5.0)
     pings = [t for op, t in seen if op == PING_OP]
     assert len(pings) == 1
-    assert pings[0] == pytest.approx(2.0)
+    assert pings[0] == pytest.approx(1.5)  # 2.0 s left minus the 0.5 s cleanup margin
     assert (r.jobs, r.image) == (3, "present")
 
 
@@ -649,15 +649,16 @@ def test_ping_budget_is_still_capped_at_six_seconds_on_a_long_poll():
 # --- one poll deadline for every ssh call (#157) -----------------------------------------
 
 
-def real_timeout_ssh(clock, seen, cost):
+def real_timeout_ssh(clock, seen, cost, cleanup=0.0):
     """Like a real ssh: the call spends cost[op] but never more than its own timeout, and a
-    call that would run longer raises the timeout error after spending the whole timeout."""
+    call that would run longer raises the timeout error after spending the whole timeout plus
+    `cleanup` (the kill and reap)."""
 
     def ssh(host, op, timeout_s=6.0):
         seen.append((op, timeout_s))
         spent = cost.get(op, 0.0)
         if spent > timeout_s:
-            clock.t += timeout_s
+            clock.t += timeout_s + cleanup  # the kill and reap runs after the deadline
             raise SshError(f"ssh {op} timed out after {timeout_s:g}s")
         clock.t += spent
         if op == PING_OP:
@@ -669,13 +670,13 @@ def real_timeout_ssh(clock, seen, cost):
     return ssh
 
 
-def deadline_poll(cost, source_timeout, keepawake=True):
+def deadline_poll(cost, source_timeout, keepawake=True, cleanup=0.0):
     clock = FakeMono()
     seen: list = []
     src = RunnersSource(
         status_cfg(keepawake=keepawake),
         FakeGh(),
-        ssh=real_timeout_ssh(clock, seen, cost),
+        ssh=real_timeout_ssh(clock, seen, cost, cleanup),
         monotonic=clock,
     )
     ctx = Ctx(cfg=SourceCfg(timeout_s=source_timeout), clock=lambda: NOW, log=logging.getLogger("test"))
@@ -696,12 +697,13 @@ def test_every_ssh_call_gets_a_timeout_and_the_budget_shrinks_after_a_slow_call(
 def test_budget_is_what_is_left_not_the_default_once_the_poll_is_short():
     _, seen, _, _ = deadline_poll({"loadavg": 2.0, "meminfo": 1.0}, source_timeout=5.0)
     by_op = dict(seen)
-    assert by_op["loadavg"] == pytest.approx(5.0)
-    assert by_op["meminfo"] == pytest.approx(3.0)
-    assert by_op["df"] == pytest.approx(2.0)
-    assert by_op["workers"] == pytest.approx(2.0)
-    assert by_op[KA_OP] == pytest.approx(2.0)
-    assert by_op[PING_OP] == pytest.approx(2.0)
+    # each budget is the time left minus the 0.5 s cleanup margin
+    assert by_op["loadavg"] == pytest.approx(4.5)
+    assert by_op["meminfo"] == pytest.approx(2.5)
+    assert by_op["df"] == pytest.approx(1.5)
+    assert by_op["workers"] == pytest.approx(1.5)
+    assert by_op[KA_OP] == pytest.approx(1.5)
+    assert by_op[PING_OP] == pytest.approx(1.5)
 
 
 def test_host_calls_are_skipped_not_hung_when_the_budget_is_exhausted():
@@ -735,11 +737,52 @@ def test_a_slow_call_times_out_inside_the_poll_and_the_total_stays_within_it():
 def test_total_fake_time_never_exceeds_the_poll_deadline_for_any_slow_mix():
     for slow in ("loadavg", "meminfo", "df", "workers", KA_OP, PING_OP):
         for timeout in (2.0, 5.0, 12.0):
-            _, seen, _, clock = deadline_poll({slow: 99.0}, source_timeout=timeout)
+            _, seen, _, clock = deadline_poll({slow: 99.0}, source_timeout=timeout, cleanup=0.5)
             assert clock.t - 100.0 <= timeout + 1e-9, (slow, timeout)
             assert all(t <= 6.0 for _, t in seen)
             ops = [op for op, _ in seen]
             assert len(ops) == len(set(ops))  # never retried in the same poll
+
+
+def test_a_call_that_times_out_at_its_budget_still_ends_inside_the_poll_with_cleanup_counted():
+    # each op in turn hangs until its timeout, then the fake kill and reap costs 0.5 s
+    for slow in ("loadavg", "meminfo", "df", "workers", KA_OP, PING_OP):
+        for timeout in (2.0, 3.0, 5.0, 8.0, 30.0):
+            _, _, _, clock = deadline_poll({slow: 99.0}, source_timeout=timeout, cleanup=0.5)
+            assert clock.t - 100.0 <= timeout + 1e-9, (slow, timeout, clock.t - 100.0)
+
+
+def test_the_margin_is_applied_at_every_call_site():
+    # 1.4 s poll: after the 0.5 s margin 0.9 s is usable, under the 1 s minimum, so every site skips
+    _, seen, src, _ = deadline_poll({}, source_timeout=1.4)
+    assert seen == []
+    assert src.note.count("no poll time left") >= 1
+    host = RunnerHost("runner-a", SshHost("runner-a"), None, status_verb=True, status=SshHost("s"))
+    seen2: list = []
+    clock = FakeMono()
+
+    def ssh(h, op, timeout_s=6.0):
+        seen2.append((op, timeout_s))
+        return STATUS_TEXT if op == "status" else PING_TEXT
+
+    src2 = RunnersSource(cfg(runners=[host]), FakeGh(), ssh=ssh, monotonic=clock)
+    ctx = Ctx(cfg=SourceCfg(timeout_s=1.4), clock=lambda: NOW, log=logging.getLogger("test"))
+    src2.collect(ctx)
+    assert seen2 == []
+    assert "status skipped, no poll time left" in src2.note
+    assert "status alias skipped, no poll time left" in src2.note
+
+
+def test_skip_threshold_is_one_second_after_the_margin():
+    _, seen, _, _ = deadline_poll({}, source_timeout=1.5)  # exactly 1.0 s usable: runs
+    assert seen and seen[0] == ("loadavg", pytest.approx(1.0))
+    _, seen, _, _ = deadline_poll({}, source_timeout=1.49)  # 0.99 s usable: skipped
+    assert seen == []
+
+
+def test_the_budget_never_exceeds_the_default_cap_with_the_margin():
+    _, seen, _, _ = deadline_poll({}, source_timeout=60.0)
+    assert seen and all(t == pytest.approx(6.0) for _, t in seen)
 
 
 def test_local_mode_and_status_alias_share_the_one_deadline():
@@ -755,11 +798,11 @@ def test_local_mode_and_status_alias_share_the_one_deadline():
         return STATUS_TEXT if op == "status" else PING_TEXT
 
     src = RunnersSource(cfg(runners=[host]), FakeGh(), ssh=ssh, monotonic=clock)
-    ctx = Ctx(cfg=SourceCfg(timeout_s=4.0), clock=lambda: NOW, log=logging.getLogger("test"))
+    ctx = Ctx(cfg=SourceCfg(timeout_s=5.0), clock=lambda: NOW, log=logging.getLogger("test"))
     src.collect(ctx)
     by_op = dict(seen)
-    assert by_op["status"] == pytest.approx(4.0)
-    assert by_op[PING_OP] == pytest.approx(1.0)  # exactly the minimum is left: it still runs
+    assert by_op["status"] == pytest.approx(4.5)  # 5 s minus the 0.5 s cleanup margin
+    assert by_op[PING_OP] == pytest.approx(1.5)  # 2 s left after the slow status, minus the margin
 
 
 def test_module_docs_do_not_claim_job_dirs_and_image_are_unread():
