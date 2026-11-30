@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import psutil
 import pytest
 from claude_helpers import FakeErr, FakeProc
 
@@ -258,3 +259,83 @@ def test_table_shows_zombie_and_dead_lines():
     )
     out = format_table(build_views(s, NOW), 120)
     assert "NEEDS ATTENTION" in out and "zombie 1 proc under src-8f" in out and "cpu-no-tool-calls" in out
+
+
+# -- zombies with unreadable metadata, and every process source (Copilot findings) -----------
+
+ACCESSORS = ["cmdline", "cwd", "memory_info", "create_time", "name", "cpu_percent"]
+
+
+@pytest.mark.parametrize("broken", [[a] for a in ACCESSORS] + [ACCESSORS])
+def test_claude_source_keeps_zombie_row_when_metadata_unreadable(tmp_path, broken):
+    from claude_helpers import LIVE, ctx, make_dir, source
+
+    class Z(FakeProc):
+        pass
+
+    for a in broken:
+        def boom(self, *args, _a=a, **kw):
+            raise FakeErr(f"zombie: {_a}")
+        setattr(Z, a, boom)
+    procs = [FakeProc(4000, 1), Z(5000, 4000, ["x"], state="zombie")]
+    res = source(make_dir(tmp_path, ("4000",)), LIVE, procs).collect(ctx())
+    rows = {p.pid: p for p in res.procs}
+    assert rows[5000].zombie is True and rows[5000].session_pid == 4000
+    assert rows[5000].cpu == 0.0 and rows[5000].rss == 0
+
+
+class _Mem:
+    rss = 4096
+
+
+class ZProc:
+    """A codex-type handle in kernel state Z: argv reads empty (or raises), memory is gone."""
+
+    def __init__(self, pid, ppid, name, raises=False, state="zombie"):
+        self.pid, self._ppid, self._name, self._raises, self._state = pid, ppid, name, raises, state
+
+    def ppid(self):
+        return self._ppid
+
+    def status(self):
+        return self._state
+
+    def name(self):
+        return self._name
+
+    def cmdline(self):
+        if self._raises:
+            raise psutil.ZombieProcess(self.pid)
+        return [] if self._state == "zombie" else [self._name, "exec"]
+
+    def create_time(self):
+        return 100.0
+
+    def cpu_percent(self, interval=None):
+        if self._state == "zombie":
+            raise psutil.ZombieProcess(self.pid)
+        return 1.0
+
+    def memory_info(self):
+        if self._state == "zombie":
+            raise psutil.ZombieProcess(self.pid)
+        return _Mem()
+
+
+@pytest.mark.parametrize("raises", [False, True])
+@pytest.mark.parametrize("name,mod", [("codex", "codex"), ("gemini", "gemini")])
+def test_codex_and_gemini_sources_report_zombies(name, mod, raises):
+    import logging
+
+    from fafo.config import SourceCfg
+    from fafo.source import Ctx
+    from fafo.sources.codex import CodexSource
+    from fafo.sources.gemini import GeminiSource
+
+    cls = CodexSource if mod == "codex" else GeminiSource
+    c = Ctx(cfg=SourceCfg(), clock=lambda: 0.0, log=logging.getLogger("t"))
+    procs = [ZProc(10, 1, name, raises=raises), ZProc(11, 1, name, state="sleeping")]
+    res = cls(lister=lambda: list(procs), show_args=set()).collect(c)
+    rows = {p.pid: p for p in res.procs}
+    assert rows[10].zombie is True and rows[10].cpu == 0.0 and rows[10].rss == 0
+    assert rows[11].zombie is False
