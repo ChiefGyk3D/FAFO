@@ -469,6 +469,7 @@ ATTENTION_LIMITS = {
     "busy_minutes": (1, 1440, "minutes"),
     "cpu_pct": (1, 100, "percent"),
     "orphan_minutes": (1, 10080, "minutes"),
+    "waiting_minutes": (1, 10080, "minutes"),
     "stale_factor": (1.5, 100, "times the interval"),
     "quota_pct": (1, 100, "percent"),
     "max_lines": (1, 32, "lines"),

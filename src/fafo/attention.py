@@ -9,6 +9,9 @@ What each rule can honestly say (the snapshot decides):
   per-session progress signal exists besides the CPU activity word. So a session is listed when it
   is busy, its CPU time is flat (activity idle) and the session is older than the limit. The line
   says so ("busy start not recorded"). Unknown activity is never listed.
+- waiting: a session whose state is waiting (input needed) for at least the limit, process-backed
+  or not (a cloud task has pid 0). The snapshot has no waiting-since time, so the session's age
+  stands in for it and the line says so ("wait start not recorded"). The line carries the session name and the age only, never prompt text.
 - runaway: a process or session at or above the CPU limit.
 - orphan: a shell older than the limit whose only child in the snapshot is a bare sleep.
 - source: status down or stale, or the last good read is older than 3x the source's interval
@@ -45,6 +48,7 @@ class AttentionPolicy:
     busy_minutes: float = 30.0
     cpu_pct: float = 85.0
     orphan_minutes: float = 60.0
+    waiting_minutes: float = 30.0
     stale_factor: float = 3.0
     quota_pct: float = 90.0
     max_lines: int = 8
@@ -54,7 +58,7 @@ class AttentionPolicy:
 @dataclass
 class AttentionItem:
     severity: str  # "crit" | "warn"
-    kind: str  # stuck | runaway | orphan | source | runner | quota
+    kind: str  # stuck | waiting | runaway | orphan | source | runner | quota
     text: str
     age: float = 0.0  # seconds, for ordering within a severity (older first)
 
@@ -83,6 +87,35 @@ def _dur(seconds: float) -> str:
     if n < 86400:
         return f"{n // 3600}h"
     return f"{n // 86400}d"
+
+
+def _dur_hm(seconds: float) -> str:
+    """Like _dur but keeps minutes under a day: 4h25m."""
+    n = max(0, int(seconds))
+    if n < 3600 or n >= 86400:
+        return _dur(n)
+    h, m = divmod(n // 60, 60)
+    return f"{h}h{m:02d}m" if m else f"{h}h"
+
+
+def _waiting(snap: Snapshot, now: float, pol: AttentionPolicy) -> Iterable[AttentionItem]:
+    for s in snap.sessions:
+        if s.state != "waiting":
+            continue
+        started = _num(s.started)
+        if started is None or started <= 0:
+            continue
+        up = now - started
+        if up < pol.waiting_minutes * 60:
+            continue
+        who = _s(s.name, _CAP_NAME) or _s(s.agent, _CAP_KIND)
+        # A cloud task (pid 0) carries its creation time; a local session its process start.
+        basis = "since created, " if s.pid <= 0 else ""
+        yield AttentionItem(
+            SEV_WARN, "waiting",
+            f"{who} waiting for input {_dur_hm(up)} ({basis}wait start not recorded)",
+            up,
+        )
 
 
 def _stuck(snap: Snapshot, now: float, pol: AttentionPolicy) -> Iterable[AttentionItem]:
@@ -204,7 +237,7 @@ def compute_attention(snap: Snapshot, now: float, policy: AttentionPolicy) -> li
     if not policy.enabled:
         return []
     items: list[AttentionItem] = []
-    for rule in (_stuck, _runaway, _orphans, _sources, _runners, _quota):
+    for rule in (_stuck, _waiting, _runaway, _orphans, _sources, _runners, _quota):
         items.extend(rule(snap, now, policy))
     items.sort(key=lambda i: (_SEV_RANK.get(i.severity, 9), -i.age, i.text))
     return items
