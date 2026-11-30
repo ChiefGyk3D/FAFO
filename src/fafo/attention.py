@@ -14,6 +14,13 @@ What each rule can honestly say (the snapshot decides):
   stands in for it and the line says so ("wait start not recorded"). The line carries the session name and the age only, never prompt text.
 - runaway: a process or session at or above the CPU limit.
 - orphan: a shell older than the limit whose only child in the snapshot is a bare sleep.
+- zombie: processes whose kernel state is Z, one line per owning session (or all unowned together)
+  with the count and the oldest age. Reason code z-state.
+- dead: a process running at least dead_minutes at cpu >= dead_cpu_pct whose owning session shows no
+  tool call for that long. The only last-activity data in the snapshot is the task label's age suffix
+  ("(75m ago)", capped at 99 minutes), so a session without that suffix is never flagged. Reason code
+  cpu-no-tool-calls. The cpu is the one reading in the snapshot, not a history.
+  A process that runaway or orphan lists is not listed again by zombie or dead.
 - source: status down or stale, or the last good read is older than 3x the source's interval
   (measured against the snapshot time, so a dead collector is the snapshot banner's job).
 - runner: a runner row that is unknown or down.
@@ -23,6 +30,7 @@ What each rule can honestly say (the snapshot decides):
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 
@@ -50,6 +58,8 @@ class AttentionPolicy:
     busy_minutes: float = 30.0
     cpu_pct: float = 85.0
     orphan_minutes: float = 60.0
+    dead_minutes: float = 60.0  # looks alive, is not: run and silent (no tool call) this long
+    dead_cpu_pct: float = 50.0  # ... at or above this cpu
     waiting_minutes: float = 30.0
     stale_factor: float = 3.0
     quota_pct: float = 90.0
@@ -61,7 +71,7 @@ class AttentionPolicy:
 @dataclass
 class AttentionItem:
     severity: str  # "crit" | "warn"
-    kind: str  # stuck | waiting | runaway | orphan | source | runner | quota | pace
+    kind: str  # stuck | waiting | runaway | orphan | zombie | dead | source | runner | quota | pace
     text: str
     age: float = 0.0  # seconds, for ordering within a severity (older first)
 
@@ -155,7 +165,8 @@ def _runaway(snap: Snapshot, now: float, pol: AttentionPolicy) -> Iterable[Atten
             )
 
 
-def _orphans(snap: Snapshot, now: float, pol: AttentionPolicy) -> Iterable[AttentionItem]:
+def _orphan_hits(snap: Snapshot, now: float, pol: AttentionPolicy) -> Iterable[tuple]:
+    """(shell, its only child, shell start) for each orphan shell: one definition, two readers."""
     children: dict[int, list] = {}
     for p in snap.procs:
         children.setdefault(p.ppid, []).append(p)
@@ -167,12 +178,92 @@ def _orphans(snap: Snapshot, now: float, pol: AttentionPolicy) -> Iterable[Atten
             continue
         kids = children.get(p.pid, [])
         if len(kids) == 1 and _exe(kids[0].cmd) == "sleep":
-            yield AttentionItem(
-                SEV_WARN, "orphan",
-                f"{_s(_exe(p.cmd), _CAP_KIND)} pid {p.pid} up {_dur(now - started)}, "
-                f"only child is a bare sleep (pid {kids[0].pid})",
-                now - started,
-            )
+            yield p, kids[0], started
+
+
+def _orphans(snap: Snapshot, now: float, pol: AttentionPolicy) -> Iterable[AttentionItem]:
+    for p, kid, started in _orphan_hits(snap, now, pol):
+        yield AttentionItem(
+            SEV_WARN, "orphan",
+            f"{_s(_exe(p.cmd), _CAP_KIND)} pid {p.pid} up {_dur(now - started)}, "
+            f"only child is a bare sleep (pid {kid.pid})",
+            now - started,
+        )
+
+
+def _claimed(snap: Snapshot, now: float, pol: AttentionPolicy) -> set[int]:
+    """Pids that runaway or orphan already list: one line per process."""
+    out = {
+        p.pid for p in snap.procs
+        if (c := _num(p.cpu)) is not None and c >= pol.cpu_pct
+    }
+    out.update(p.pid for p, _kid, _st in _orphan_hits(snap, now, pol))
+    return out
+
+
+def _owner_name(sessions: dict[int, object], pid: object) -> str:
+    s = sessions.get(pid) if isinstance(pid, int) else None
+    if s is None:
+        return f"pid {_s(pid, 20)}"
+    return _s(s.name, _CAP_NAME) or _s(s.agent, _CAP_KIND)
+
+
+def _zombies(snap: Snapshot, now: float, pol: AttentionPolicy) -> Iterable[AttentionItem]:
+    """Kernel state Z, grouped per owning session (or all unowned together): count and oldest."""
+    claimed = _claimed(snap, now, pol)
+    sessions = {s.pid: s for s in snap.sessions}
+    groups: dict[object, list[float]] = {}
+    for p in snap.procs:
+        if p.zombie is not True or p.pid in claimed:
+            continue
+        started = _num(p.started)
+        age = max(0.0, now - started) if started is not None and started > 0 else 0.0
+        groups.setdefault(p.session_pid if isinstance(p.session_pid, int) else None, []).append(age)
+    for owner, ages in groups.items():
+        n = len(ages)
+        who = "unowned" if owner is None else f"under {_owner_name(sessions, owner)}"
+        yield AttentionItem(
+            SEV_WARN, "zombie",
+            f"zombie {n} proc{'' if n == 1 else 's'} {who}, oldest {_dur_hm(max(ages))} "
+            "(reason z-state)",
+            max(ages),
+        )
+
+
+_TOOL_AGE = re.compile(r"\((>?)([0-9]{1,3})m ago\)\Z")
+
+
+def _tool_age_min(task: object) -> float | None:
+    """Minutes since the session's last tool call, from the task label's age suffix ("(75m ago)",
+    or "(>99m ago)", at least 99). The label only carries a suffix once the call is over two minutes
+    old, so no suffix, no label or a label from another mode means: not known."""
+    m = _TOOL_AGE.search(task[-64:]) if isinstance(task, str) else None
+    return float(m.group(2)) if m else None
+
+
+def _dead(snap: Snapshot, now: float, pol: AttentionPolicy) -> Iterable[AttentionItem]:
+    """Looks alive, is not: a process running and burning cpu while its owning session shows no tool
+    call for the whole time. A session without last-activity data is never flagged."""
+    claimed = _claimed(snap, now, pol)
+    sessions = {s.pid: s for s in snap.sessions}
+    for p in snap.procs:
+        cpu, started = _num(p.cpu), _num(p.started)
+        if p.pid in claimed or p.zombie is True or cpu is None or started is None:
+            continue
+        up = now - started
+        if cpu < pol.dead_cpu_pct or up < pol.dead_minutes * 60:
+            continue
+        owner = sessions.get(p.session_pid) if isinstance(p.session_pid, int) else None
+        silent = _tool_age_min(owner.task) if owner is not None else None
+        if silent is None or silent < pol.dead_minutes:
+            continue
+        kind = _s(_exe(p.cmd), _CAP_KIND) or _s(p.agent, _CAP_KIND) or "process"
+        yield AttentionItem(
+            SEV_WARN, "dead",
+            f"{kind} pid {p.pid} cpu {cpu:.0f}% for {_dur(up)}, session {_owner_name(sessions, p.session_pid)} "
+            f"no tool call for {int(silent)}m+ (reason cpu-no-tool-calls)",
+            up,
+        )
 
 
 def _sources(snap: Snapshot, now: float, pol: AttentionPolicy) -> Iterable[AttentionItem]:
@@ -249,7 +340,7 @@ def compute_attention(snap: Snapshot, now: float, policy: AttentionPolicy) -> li
     if not policy.enabled or _num(now) is None:
         return []
     items: list[AttentionItem] = []
-    for rule in (_stuck, _waiting, _runaway, _orphans, _sources, _runners, _quota, _pace):
+    for rule in (_stuck, _waiting, _runaway, _orphans, _zombies, _dead, _sources, _runners, _quota, _pace):
         items.extend(rule(snap, now, policy))
     items.sort(key=lambda i: (_SEV_RANK.get(i.severity, 9), -i.age, i.text))
     return items

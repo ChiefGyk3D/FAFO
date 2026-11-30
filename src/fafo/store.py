@@ -84,6 +84,16 @@ def _omit_unknown_activity(plain) -> None:
                     del r["activity"]
 
 
+def _omit_false_zombie(plain) -> None:
+    """Leave out zombie False (the default), so a snapshot with no zombie keeps the key set older
+    readers accept; a row that is a zombie is refused by them by design (strict schema)."""
+    rows = plain.get("procs") if isinstance(plain, dict) else None
+    if isinstance(rows, list):
+        for r in rows:
+            if isinstance(r, dict) and r.get("zombie") is False:
+                del r["zombie"]
+
+
 def _omit_default_source(plain) -> None:
     """Leave out the default project_source ("live") so a snapshot with no last-known project keeps
     the exact key set older readers accept. A snapshot that does carry one (idle session showing its
@@ -122,6 +132,7 @@ def write_snapshot(
     if plain.get("leases") is None:
         plain.pop("leases", None)  # additive key: absent unless a llm_leases source ran
     _omit_unknown_activity(plain)
+    _omit_false_zombie(plain)
     plain["llm"] = plain["llms"][0] if plain["llms"] else None  # first server, for older readers
     payload = _encode(plain)
     if len(payload) > MAX_SNAPSHOT_BYTES:
@@ -306,6 +317,11 @@ def _str(v):
         raise TypeError("expected str")
 
 
+def _bool(v):
+    if type(v) is not bool:
+        raise TypeError("expected bool")
+
+
 def _dict(v):
     if type(v) is not dict:
         raise TypeError("expected dict")
@@ -433,7 +449,7 @@ _SPEC = {
     Stamped: {"value": _str, "as_of": _float},
     Proc: {
         "pid": _int, "ppid": _int, "session_pid": _opt_int, "agent": _str, "cmd": _str,
-        "cpu": _float, "rss": _int, "started": _float, "activity": _activity,
+        "cpu": _float, "rss": _int, "started": _float, "activity": _activity, "zombie": _bool,
     },
     LoadedModel: {"name": _str, "vram": _int, "context": _int, "expires": _float},
     Inflight: {"model": _str, "session_pid": _opt_int, "started": _float},
@@ -511,7 +527,7 @@ _RUNNER_OPTIONAL = {"lid": "", "wifi": "", "egress": "", "jobs": None, "image": 
 
 def _build(cls, data, tally):
     if cls is Proc and type(data) is dict:
-        data = {"activity": "unknown", **data}  # absent in older snapshots
+        data = {"activity": "unknown", "zombie": False, **data}  # absent in older snapshots
     if cls is Runner and type(data) is dict:
         data = {**_RUNNER_OPTIONAL, **data}  # keep-awake fields came in later
     out, identity_bad = _check(cls, data, _SPEC[cls], tally)
@@ -562,11 +578,6 @@ _MAX_LLM_NAME = 100
 def _name(v):
     if type(v) is not str or not 0 < len(v) <= _MAX_LLM_NAME:
         raise TypeError("bad server name")
-
-
-def _bool(v):
-    if type(v) is not bool:
-        raise TypeError("expected bool")
 
 
 def _llm(data, tally, *, old: bool = False) -> LlmServer | None:

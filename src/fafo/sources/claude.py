@@ -198,6 +198,15 @@ def _agent_of(argv: list[str], name: str) -> str:
     return low if low in _AGENTS else "other"
 
 
+def is_zombie(p: Any) -> bool:
+    """True when the kernel process state is Z (exited, not yet reaped). Total: a handle with no
+    status(), a vanished process or any odd reading is simply not a zombie."""
+    try:
+        return p.status() == "zombie"  # psutil.STATUS_ZOMBIE
+    except Exception:  # noqa: BLE001 - the state is optional; nothing may escape
+        return False
+
+
 class ClaudeSource:
     name = "claude"
 
@@ -369,6 +378,7 @@ class ClaudeSource:
                 cpu=self._child_cpu(p),
                 rss=max(0, int(p.memory_info().rss)),
                 started=max(0.0, float(p.create_time())),
+                zombie=is_zombie(p),
             )
         except Exception:  # noqa: BLE001 - one vanished or odd process never fails the source
             return None

@@ -7,6 +7,10 @@ release may change behavior, and the notes say so.
 
 ## [Unreleased]
 
+### Added
+
+- Attention (#219): NEEDS ATTENTION lists zombie processes (kernel state Z, read by the Claude source) as one line per owning session or per unowned group with the count and oldest age (`zombie 3 procs under src-8f, oldest 2h10m`), and processes that look alive but are not: running at least `dead_minutes` (60) at `dead_cpu_pct` (50) or more while the owning session shows no tool call for that long (read from the task label age suffix; a session without it is never flagged). Both carry a reason code (`z-state`, `cpu-no-tool-calls`) and a process runaway or orphan already lists is not listed twice. `Proc` gains `zombie` (additive; left out of the file when false, read as false when missing; older readers refuse a snapshot that carries a zombie row, as the schema is strict). Two new `[attention]` options.
+
 ### Fixed
 
 - Claude pane mod (#211): the `prompt.submit` hook now has a `.catch`, as the `ui.close` hook already did, so `claude plugin validate` no longer reports a gating hook without one. The hook only observes: if a hook below it fails, it is treated as absent and the prompt passes through unchanged, with no error text shown. Its TypeScript test was not run for this change.

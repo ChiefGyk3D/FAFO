@@ -58,6 +58,7 @@ class Proc:
     rss: int
     started: float
     activity: ActivityState = "unknown"
+    zombie: bool = False  # kernel process state Z (exited, not yet reaped); additive, absent = False
 
 
 @dataclass
