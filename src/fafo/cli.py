@@ -206,7 +206,21 @@ def _judge(cfg: Config, probe: _Probe, timed_out: bool) -> tuple[str, str]:
     note = getattr(probe.src, "note", "")
     if status == "ok" and isinstance(note, str) and note:
         return "down", _safe(cfg, note)  # e.g. ssh unreachable: not a pass
-    return status, _summary(res)
+    extra = _attr_note(probe.src)
+    return status, _summary(res) + (" " + extra if extra else "")
+
+
+_ATTR_CODES = ("attributed", "no-paths", "no-repo", "below-min-hits", "split-share")
+
+
+def _attr_note(src: object) -> str:
+    """Why sessions did or did not get a repo from activity: fixed reason codes with counts, never
+    a path or a name. Empty when the source has none."""
+    reasons = getattr(src, "attr_reasons", None)
+    if not isinstance(reasons, Mapping):
+        return ""
+    parts = [f"{c}:{reasons[c]}" for c in _ATTR_CODES if isinstance(reasons.get(c), int) and reasons[c] > 0]
+    return "attribution=" + ",".join(parts) if parts else ""
 
 
 def _cmd_doctor(args: argparse.Namespace, factories: Mapping[str, Factory] | None) -> int:

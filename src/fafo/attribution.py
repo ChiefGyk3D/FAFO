@@ -270,7 +270,20 @@ def attribute_from_paths(
     git: GitRunner | None = None,
     now: Callable[[], float] = time.monotonic,
 ) -> str | None:
-    """Repo name that dominates the given absolute paths, or None when no repo does honestly.
+    """Repo name that dominates the given absolute paths, or None when no repo does honestly."""
+    return attribute_from_paths_why(paths, min_hits=min_hits, min_share=min_share, git=git, now=now)[0]
+
+
+def attribute_from_paths_why(
+    paths: Sequence[str],
+    *,
+    min_hits: int,
+    min_share: int,
+    git: GitRunner | None = None,
+    now: Callable[[], float] = time.monotonic,
+) -> tuple[str | None, str]:
+    """(repo name or None, reason code). Codes: attributed, no-paths, no-repo (paths, none in a
+    repo), below-min-hits, split-share. The code never carries a path or a name.
 
     Each path is mapped to its repo (a worktree to its main repo). Paths outside any repo are
     not counted. A repo wins only with at least `min_hits` paths and at least `min_share`
@@ -299,11 +312,13 @@ def attribute_from_paths(
         counts[tops[hit]] += 1
     total = sum(counts.values())
     if not total:
-        return None
+        return None, "no-repo" if paths else "no-paths"
     name, n = counts.most_common(1)[0]
-    if n < min_hits or n * 100 < min_share * total:
-        return None
-    return name
+    if n < min_hits:
+        return None, "below-min-hits"
+    if n * 100 < min_share * total:
+        return None, "split-share"
+    return name, "attributed"
 
 
 _DEFAULT_GIT: GitRunner = SubprocessGit()
