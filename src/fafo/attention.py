@@ -15,6 +15,7 @@ What each rule can honestly say (the snapshot decides):
   (measured against the snapshot time, so a dead collector is the snapshot banner's job).
 - runner: a runner row that is unknown or down.
 - quota: a window at or above the limit.
+- pace: a window used up at pace_limit times its budget or more (see pace.py).
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 
 from .model import Snapshot
+from .pace import WINDOW_SECONDS, compute_pace, iter_windows, pace_text
 from .redact import sanitize_text
 
 DEFAULT_INTERVAL_S = 2.0  # a source the policy does not know (the collector default)
@@ -47,6 +49,7 @@ class AttentionPolicy:
     orphan_minutes: float = 60.0
     stale_factor: float = 3.0
     quota_pct: float = 90.0
+    pace_limit: float = 1.5  # quota pace (used / elapsed share) that is listed; 0 turns the rule off
     max_lines: int = 8
     intervals: tuple[tuple[str, float], ...] = ()
 
@@ -54,7 +57,7 @@ class AttentionPolicy:
 @dataclass
 class AttentionItem:
     severity: str  # "crit" | "warn"
-    kind: str  # stuck | runaway | orphan | source | runner | quota
+    kind: str  # stuck | runaway | orphan | source | runner | quota | pace
     text: str
     age: float = 0.0  # seconds, for ordering within a severity (older first)
 
@@ -198,13 +201,25 @@ def _quota(snap: Snapshot, now: float, pol: AttentionPolicy) -> Iterable[Attenti
                 yield AttentionItem(sev, "quota", f"quota {_s(key, 32)} {win} {pct:.0f}% used{note}")
 
 
+def _pace(snap: Snapshot, now: float, pol: AttentionPolicy) -> Iterable[AttentionItem]:
+    """A window burning at pace_limit times its budget or more, with its projected exhaustion."""
+    if pol.pace_limit <= 0:
+        return
+    for key, win, used, left, stale in iter_windows(snap.quota):
+        p = None if stale else compute_pace(used, left, WINDOW_SECONDS.get(win))
+        if p is not None and p.ratio >= pol.pace_limit:
+            yield AttentionItem(
+                SEV_WARN, "pace", f"quota {_s(key, 32)} {_s(win, 16)} {pace_text(p)}"
+            )
+
+
 def compute_attention(snap: Snapshot, now: float, policy: AttentionPolicy) -> list[AttentionItem]:
     """Every item, ordered by severity (crit first), then age (older first), then text. The
     caller applies the line cap."""
     if not policy.enabled:
         return []
     items: list[AttentionItem] = []
-    for rule in (_stuck, _runaway, _orphans, _sources, _runners, _quota):
+    for rule in (_stuck, _runaway, _orphans, _sources, _runners, _quota, _pace):
         items.extend(rule(snap, now, policy))
     items.sort(key=lambda i: (_SEV_RANK.get(i.severity, 9), -i.age, i.text))
     return items

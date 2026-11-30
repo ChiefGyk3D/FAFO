@@ -34,6 +34,7 @@ from textual.theme import Theme
 from textual.widget import Widget
 from textual.widgets import Input, Static
 
+from ..history import HISTORY_NAME
 from ..redact import sanitize_text
 from .view import (
     Group,
@@ -280,7 +281,7 @@ RUNNER_COLS = [
 ]
 # Quota level to a PALETTE name (dark theme: text colors only, no fills). Unknown level: dimmed, as the pane does.
 QUOTA_COLORS = {"ok": "fg", "warn": "waiting", "crit": "down"}
-QUOTA_COLS = [Col("NAME", 24, 1), Col("USAGE", 16, 2, flex=True)]
+QUOTA_COLS = [Col("NAME", 24, 1), Col("USAGE", 16, 2, flex=True), Col("24H", 12, 3)]
 
 
 def _group_procs(g: Group, needle: str) -> list[ProcNode]:
@@ -512,7 +513,10 @@ def build_quota_page(views: Views, needle: str) -> Page:
     def cells(it: Item) -> tuple[str, dict[str, Cell], bool]:
         q = it.a
         c = "stale" if q.stale else QUOTA_COLORS.get(q.level, "stale")
-        return " ", {"NAME": (q.name, "stale" if q.stale else "fg"), "USAGE": (q.text, c)}, False
+        return " ", {
+            "NAME": (q.name, "stale" if q.stale else "fg"), "USAGE": (q.text, c),
+            "24H": (q.spark, "stale" if q.stale else c),
+        }, False
 
     return Page(QUOTA_COLS, items, cells, "no quota data")
 
@@ -686,6 +690,7 @@ class FafoApp(App[int]):
         super().__init__()
         self.helpers = helpers
         self.snapshot_path = Path(snapshot_path)
+        self.history_path = self.snapshot_path.with_name(HISTORY_NAME)  # beside the snapshot
         self.session_id = session_id
         self.refresh_s = refresh_s
         self.views: Views = Views(status="no-collector", age_s=None, message="reading snapshot...")
@@ -785,7 +790,7 @@ class FafoApp(App[int]):
                 try:
                     views = read_views(
                         self.snapshot_path, now, current_session_id=self.session_id,
-                        helpers=self.helpers,
+                        helpers=self.helpers, history_path=self.history_path,
                     )
                     if views.age_s is None:
                         error = "snapshot missing or unreadable"

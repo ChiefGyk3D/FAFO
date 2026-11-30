@@ -1,0 +1,127 @@
+"""Quota pace and burn forecast: one pure function over a window the quota sources already report.
+
+PACE = used percent divided by elapsed percent of the window. 1.0 is on budget; above 1.0 the
+window is being used up faster than time passes. The projection assumes the burn so far continues:
+the window runs out at (100 - used) / (used / elapsed) seconds from now. It is reported only when
+that comes before the window resets.
+
+What the snapshot knows is the used percent and the seconds left to the reset (`resets_in_s`).
+The window length comes from the window's name (a name this module does not know has no pace), so
+elapsed = length - resets_in_s. No pace is given when:
+- the reset time is missing, zero or in the past (nothing to measure against);
+- more time is left than the window is long (inconsistent: the name or the clock is wrong);
+- less than MIN_ELAPSED_FRAC of the window has elapsed (a few percent of a small window gives a
+  ratio that swings wildly; zero elapsed would divide by zero);
+- the used percent is missing, not a plain finite number, or the reading is stale.
+A percent over 100 counts as 100 and one under 0 as 0, as the sources already clamp.
+
+No I/O and no clock: the same inputs always give the same text.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Iterable
+from dataclasses import dataclass
+
+FIVE_HOUR_S = 5 * 3600.0
+WEEK_S = 7 * 86400.0
+# Window name (both row shapes: Claude's nested names, Codex's flat labels) -> length in seconds.
+WINDOW_SECONDS = {"five_hour": FIVE_HOUR_S, "5h": FIVE_HOUR_S, "weekly": WEEK_S, "wk": WEEK_S}
+MIN_ELAPSED_FRAC = 0.02
+MAX_RATIO_SHOWN = 99.9
+_FLAT_META = frozenset({"as_of", "stale"})
+_MAX_PROVIDERS = 32
+_MAX_WINDOWS = 8
+
+
+@dataclass(frozen=True)
+class PacePolicy:
+    """[pace] in the config. pace_warn is the ratio at which NEEDS ATTENTION lists a window."""
+
+    enabled: bool = True
+    history_interval_s: float = 300.0
+    history_max_samples: int = 2000
+    pace_warn: float = 1.5
+
+
+@dataclass(frozen=True)
+class Pace:
+    ratio: float
+    out_in_s: float | None  # seconds until 100 percent; None = not before the reset; 0 = now
+
+
+def _num(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if math.isfinite(value) else None
+
+
+def compute_pace(used_pct: object, resets_in_s: object, length_s: object) -> Pace | None:
+    used = _num(used_pct)
+    left = _num(resets_in_s)
+    length = _num(length_s)
+    if used is None or left is None or length is None or length <= 0 or left <= 0:
+        return None
+    if left > length:
+        return None
+    elapsed = length - left
+    if elapsed < length * MIN_ELAPSED_FRAC:
+        return None
+    used = min(100.0, max(0.0, used))
+    ratio = used / (100.0 * elapsed / length)
+    if used >= 100.0:
+        return Pace(ratio, 0.0)
+    if used <= 0.0:
+        return Pace(ratio, None)
+    remaining = (100.0 - used) / (used / elapsed)
+    return Pace(ratio, remaining if remaining < left else None)
+
+
+def _span(seconds: float) -> str:
+    n = max(int(seconds), 60)
+    if n >= 2 * 86400:
+        return f"{n // 86400}d"
+    if n >= 3600:
+        return f"{n // 3600}h{(n % 3600) // 60:02d}m"
+    return f"{n // 60}m"
+
+
+def pace_text(p: Pace) -> str:
+    """`pace 1.3x, out in 2d`; `pace 0.8x` when the window will not run out before it resets."""
+    text = f"pace {min(p.ratio, MAX_RATIO_SHOWN):.1f}x"
+    if p.out_in_s is None:
+        return text
+    return text + (", out now" if p.out_in_s <= 0 else f", out in {_span(p.out_in_s)}")
+
+
+def window_pace_text(name: object, used_pct: object, resets_in_s: object, stale: bool) -> str:
+    """The text for one window, "" when there is no pace or the reading is stale."""
+    length = WINDOW_SECONDS.get(name) if isinstance(name, str) else None
+    if stale or length is None:
+        return ""
+    p = compute_pace(used_pct, resets_in_s, length)
+    return pace_text(p) if p is not None else ""
+
+
+def iter_windows(quota: object) -> Iterable[tuple[str, str, object, object, bool]]:
+    """(provider, window, used percent, seconds to reset, stale) over both quota row shapes:
+    the nested {used_pct, resets_in_s, as_of, stale} windows and the flat Codex dict. Values are
+    handed on as they are (untrusted); the callers' number checks decide."""
+    if not isinstance(quota, dict):
+        return
+    for key in sorted(quota, key=str)[:_MAX_PROVIDERS]:
+        val = quota[key]
+        if not isinstance(val, dict):
+            continue
+        flat_stale = val.get("stale") is True or _num(val.get("stale")) == 1.0
+        for k in sorted(val, key=str)[:_MAX_WINDOWS]:
+            w = val[k]
+            if isinstance(w, dict) and "used_pct" in w:
+                yield str(key), str(k), w.get("used_pct"), w.get("resets_in_s"), w.get("stale") is True
+            elif (
+                _num(w) is not None
+                and str(k) not in _FLAT_META
+                and not str(k).endswith("_resets_in_s")
+            ):
+                yield str(key), str(k), w, val.get(f"{k}_resets_in_s"), flat_stale

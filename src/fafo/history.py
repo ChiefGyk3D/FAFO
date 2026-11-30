@@ -1,0 +1,241 @@
+"""A small bounded local history of quota samples, and the sparkline drawn from it.
+
+The collector appends one sample per quota window, at most once per `history_interval_s`, to one
+file beside the snapshot (quota_history.json). Each row is numbers and two short names only:
+
+    [timestamp, provider, window, used percent, host load1 or null]
+
+Never prompt text, paths or session data. The file holds no secret and is kept like the snapshot:
+a regular file, owned by this user, mode 0600, never followed through a symlink, written to a temp
+file in the same directory and renamed into place.
+
+Bounds: at most `history_max_samples` rows and MAX_BYTES bytes; the oldest rows go first on every
+write. A file that is oversized, not a regular owner-only file, unparsable or of another version
+is discarded and rebuilt by the next write, and rows that fail validation are dropped one by one.
+Nothing here raises into the caller: a failed read gives an empty history, a failed write is
+counted in the log (a number, never a value) and skipped.
+
+Clock: a sample dated after the current time (the clock stepped back) is dropped on write, so the
+file never holds an order the clock contradicts.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import math
+import os
+import re
+import stat
+import tempfile
+import time
+from collections.abc import Callable, Mapping
+from pathlib import Path
+
+from .pace import WINDOW_SECONDS, PacePolicy, iter_windows
+from .store import ensure_private_dir
+
+_log = logging.getLogger(__name__)
+
+HISTORY_NAME = "quota_history.json"
+VERSION = 1
+MAX_BYTES = 1024 * 1024
+SPARK_SPAN_S = 86400.0
+SPARK_BUCKETS = 12
+SPARK_CHARS = "▁▂▃▄▅▆▇█"
+SPARK_GAP = "·"
+_NAME = re.compile(r"[A-Za-z0-9_.-]{1,32}")
+_MAX_LOAD = 1_000_000.0
+_OPEN_FLAGS = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC
+
+# (timestamp, provider, window, used percent, load1 or None)
+Sample = tuple[float, str, str, float, float | None]
+
+
+def _finite(v: object) -> float | None:
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+        return None
+    return float(v)
+
+
+def _row(row: object) -> Sample | None:
+    if not isinstance(row, list) or len(row) != 5:
+        return None
+    ts, prov, win, used, load = row
+    t, u = _finite(ts), _finite(used)
+    if t is None or t <= 0 or u is None or not 0.0 <= u <= 100.0:
+        return None
+    if not (isinstance(prov, str) and _NAME.fullmatch(prov) and isinstance(win, str)
+            and _NAME.fullmatch(win)):
+        return None
+    ld = None if load is None else _finite(load)
+    if load is not None and (ld is None or not 0.0 <= ld <= _MAX_LOAD):
+        return None
+    return (t, prov, win, u, ld)
+
+
+def _read_bytes(path: Path) -> bytes | None:
+    """The file's bytes when it is a regular, owner-only file within the cap, else None."""
+    try:
+        fd = os.open(path, _OPEN_FLAGS)  # no-follow, non-blocking: a link or FIFO cannot hang us
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if (
+            not stat.S_ISREG(st.st_mode)
+            or st.st_uid != os.geteuid()
+            or stat.S_IMODE(st.st_mode) & (stat.S_IRWXG | stat.S_IRWXO)
+            or st.st_size > MAX_BYTES
+        ):
+            return None
+        chunks: list[bytes] = []
+        total = 0
+        while total <= MAX_BYTES:
+            chunk = os.read(fd, min(65536, MAX_BYTES + 1 - total))
+            if not chunk:
+                return b"".join(chunks)
+            chunks.append(chunk)
+            total += len(chunk)
+        return None
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def _constant(name: str):
+    raise ValueError("non-finite constant")
+
+
+def load_samples(path: Path, max_rows: int) -> list[Sample]:
+    """Valid rows, oldest first, at most max_rows (the newest). [] for any unusable file."""
+    data = _read_bytes(Path(path))
+    if data is None:
+        return []
+    try:
+        doc = json.loads(data.decode("utf-8"), parse_constant=_constant)
+    except (ValueError, RecursionError):  # includes decode and JSON errors
+        return []
+    if not isinstance(doc, dict) or doc.get("v") != VERSION or not isinstance(doc.get("samples"), list):
+        return []
+    rows = [r for r in map(_row, doc["samples"][-max(1, max_rows) * 2:]) if r is not None]
+    rows.sort(key=lambda r: r[0])
+    return rows[-max(1, max_rows):]
+
+
+def _encode(rows: list[Sample]) -> bytes:
+    out = [[round(t, 1), p, w, round(u, 1), None if ld is None else round(ld, 2)]
+           for t, p, w, u, ld in rows]
+    return json.dumps({"v": VERSION, "samples": out}, separators=(",", ":"), allow_nan=False).encode()
+
+
+def _fit(rows: list[Sample]) -> bytes:
+    payload = _encode(rows)
+    while len(payload) > MAX_BYTES and rows:
+        rows = rows[max(1, len(rows) // 10):]  # drop the oldest tenth and measure again
+        payload = _encode(rows)
+    return payload
+
+
+def _write(path: Path, payload: bytes) -> None:
+    ensure_private_dir(path.parent)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            os.fchmod(fh.fileno(), stat.S_IRUSR | stat.S_IWUSR)
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+        raise
+
+
+class HistoryRing:
+    """Appends quota samples to the bounded file. One instance per collector."""
+
+    def __init__(
+        self, path: Path, policy: PacePolicy, clock: Callable[[], float] = time.time
+    ) -> None:
+        self._path = Path(path)
+        self._policy = policy
+        self._clock = clock
+        self._last: float | None = None
+
+    def record(self, quota: object, host: object) -> bool:
+        """Write one sample per window when the interval has passed. True when a file was written.
+        Never raises."""
+        pol = self._policy
+        if not pol.enabled:
+            return False
+        now = _finite(self._clock())
+        if now is None or now <= 0:
+            return False
+        if self._last is not None and 0 <= now - self._last < pol.history_interval_s:
+            return False
+        rows = self._new_rows(quota, host, now)
+        if not rows:
+            return False
+        self._last = now  # throttles a failing write the same as a good one
+        try:
+            keep = [s for s in load_samples(self._path, pol.history_max_samples) if s[0] <= now]
+            if keep and now - keep[-1][0] < pol.history_interval_s:
+                self._last = keep[-1][0]  # another run wrote lately (a restart): wait it out
+                return False
+            keep.extend(rows)
+            keep = keep[-pol.history_max_samples:]
+            _write(self._path, _fit(keep))
+        except (OSError, ValueError, TypeError, OverflowError):
+            _log.warning("quota history: write failed, skipped")
+            return False
+        return True
+
+    @staticmethod
+    def _new_rows(quota: object, host: object, now: float) -> list[Sample]:
+        load = _finite(host.get("load1")) if isinstance(host, dict) else None
+        if load is not None and not 0.0 <= load <= _MAX_LOAD:
+            load = None
+        out: list[Sample] = []
+        for prov, win, used, _left, stale in iter_windows(quota):
+            u = _finite(used)
+            if stale or u is None or not (_NAME.fullmatch(prov) and _NAME.fullmatch(win)):
+                continue
+            out.append((now, prov, win, min(100.0, max(0.0, u)), load))
+        return out
+
+
+def sparks_from(samples: list[Sample], now: float) -> dict[str, str]:
+    """provider -> a SPARK_BUCKETS character line of the last 24 hours of used percent, drawn from
+    the provider's longest window (the weekly one when present). A provider with fewer than two
+    samples in the span has no line. Empty buckets are SPARK_GAP."""
+    start = now - SPARK_SPAN_S
+    by: dict[tuple[str, str], list[tuple[float, float]]] = {}
+    for t, prov, win, used, _ld in samples:
+        if start <= t <= now:
+            by.setdefault((prov, win), []).append((t, used))
+    best: dict[str, tuple[str, list[tuple[float, float]]]] = {}
+    for (prov, win), pts in sorted(by.items()):
+        cur = best.get(prov)
+        if cur is None or WINDOW_SECONDS.get(win, 0.0) > WINDOW_SECONDS.get(cur[0], 0.0):
+            best[prov] = (win, pts)
+    out: dict[str, str] = {}
+    width = SPARK_SPAN_S / SPARK_BUCKETS
+    for prov, (_win, pts) in best.items():
+        if len(pts) < 2:
+            continue
+        cells = [SPARK_GAP] * SPARK_BUCKETS
+        for t, used in sorted(pts):
+            i = min(SPARK_BUCKETS - 1, int((t - start) / width))
+            cells[i] = SPARK_CHARS[round(used / 100.0 * (len(SPARK_CHARS) - 1))]
+        out[prov] = "".join(cells)
+    return out
+
+
+def read_sparks(path: Path, now: float, max_rows: int = 20000) -> Mapping[str, str]:
+    """Sparklines from the history file; {} when it is missing or unusable. Never raises."""
+    return sparks_from(load_samples(Path(path), max_rows), now)

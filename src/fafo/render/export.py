@@ -18,7 +18,7 @@ index_hidden > 0). Schema stays 2: these keys are additions, nothing was removed
 
 Several local LLM servers: `llms` is a list of the same objects `llm` holds, each with `name`, `label`, `age` and its own `stale`; `llms_hidden` counts servers past the cap. `llm` stays and is the first server, so a reader written before `llms` still works.
 
-Quota levels: a `quota` row may carry `windows` (each `name`, `text`, `stale` and `level`) and a row `level`. `level` is "ok" (below 60 percent used), "warn" (60 to under 85) or "crit" (85 and above), computed by view.quota_level. The key is absent when the percent is unknown. Additive: the schema stays 2.
+Quota levels: a `quota` row may carry `windows` (each `name`, `text`, `stale` and `level`) and a row `level`. `level` is "ok" (below 60 percent used), "warn" (60 to under 85) or "crit" (85 and above), computed by view.quota_level. The key is absent when the percent is unknown. A row may also carry `spark` (24 hours of used percent, 12 characters, absent when there is no history) and its window texts may end in `(pace 1.3x, out in 2d)`. Additive: the schema stays 2.
 
 Project groups (additive; schema stays 2): `projects` lists each project in display order with `name`, `summary` (`7 sessions: 2 busy, 4 idle, 1 unknown`), `total`, `issue`, `busy`, `pids` (the shown sessions, in order) and `hidden`. Each session may carry `label` (the name, with the pid when two share it), `cpu_total` and `rss_total` (the session and all its processes), `issue` (`python 96%`, or empty) and `issue_children` (only the processes over a limit, each with a `reason`). The collapsed-by-default choice is made once, in view.shown_children; the pane lists `issue_children` unless the person expanded the project, then `children`. A reader that does not know these keys draws the flat list. Project blocks (additive; schema stays 2): each project also carries `main` (the own session's agent), `other_ai` and `ci` (up to 16 rows each: `kind`, `text`, `state`, `stale`), their one-line counts `other_ai_summary` and `ci_summary` (empty when the block has no rows) and the rows past the cap, `other_ai_hidden` and `ci_hidden`; a process row may carry `other_ai` (another AI's process, listed in OTHER AI instead of under its session); a runner row carries `project_key` and `project` (the name); renderers show `job under <project> CI` in place of its job fields.
 
@@ -120,6 +120,8 @@ def views_to_dict(
             row.pop("level")
         if not row["windows"]:
             row.pop("windows")
+        if not row["spark"]:
+            row.pop("spark")
     doc["age_s"] = _finite(views.age_s)
     for a in doc["attention"]:
         a["age"] = _finite(a["age"]) or 0.0

@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, get_args
 
 from .config import Config, SourceCfg
+from .history import HISTORY_NAME, HistoryRing
 from .model import MAX_LLM_SERVERS, SNAPSHOT_VERSION, Snapshot, SourceHealth, Status
 from .redact import mask_credentials, sanitize_text
 from .render.export import write_views
@@ -208,6 +209,10 @@ class Collector:
             Path(views_path) if views_path is not None else self._store_path.with_name("views.json")
         )
         self._write_views_file = write_views_file
+        # Quota history ring beside the snapshot; record() throttles itself and never raises.
+        self._history = HistoryRing(
+            self._store_path.with_name(HISTORY_NAME), cfg.pace, clock=clock
+        )
         self.views_write_failures = 0
         self._clock = clock
         self._memo = _Memo(cfg)
@@ -334,6 +339,8 @@ class Collector:
             except Exception:  # noqa: BLE001 - a failed write must not end the collector
                 snap = None
                 _log.exception("snapshot write failed")
+            if snap is not None:
+                self._history.record(snap.quota, snap.host)
             if snap is not None and self._write_views_file:
                 self._write_views(snap)
             self._stop.wait(self._tick_s)
