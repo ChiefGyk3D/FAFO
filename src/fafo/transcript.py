@@ -331,9 +331,9 @@ def _spaces(text: str) -> str:
 _BLOCK_RE = re.compile(
     r"<(system-reminder|local-command-[a-z-]+|command-[a-z-]+|task-notification)(?:\s[^<>]{0,200})?>"
     r".*?</\1\s*>",
-    re.I | re.S,
+    re.IGNORECASE | re.DOTALL,
 )
-_PASTED_TAG_RE = re.compile(r"</?pasted_content(?:\s[^<>]{0,200})?/?>", re.I)
+_PASTED_TAG_RE = re.compile(r"</?pasted_content(?:\s[^<>]{0,200})?/?>", re.IGNORECASE)
 
 
 def _strip_wrappers(text: str) -> str:
