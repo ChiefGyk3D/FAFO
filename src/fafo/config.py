@@ -12,6 +12,7 @@ from typing import Any
 
 from . import activity
 from .attention import AttentionPolicy
+from .pace import PacePolicy
 from .redact import ARGS_MODES, _secret_name
 from .repospec import valid_repo
 
@@ -47,7 +48,7 @@ MAX_SHOW_VALUE_ARGS = 32
 _VALUE_FLAG = re.compile(r"-{1,2}[A-Za-z][A-Za-z0-9-]{0,30}")
 TOP_KEYS = {
     "snapshot_path", "show_args", "show_value_args", "args_mode", "sources", "aliases",
-    "collapse_helpers", "boring_procs", "attention",
+    "collapse_helpers", "boring_procs", "attention", "pace",
 }
 DEFAULT_BORING_PROCS = (
     "sleep", "tail", "bash", "sh", "zsh", "dash", "cat", "head", "wc", "grep", "timeout",
@@ -119,6 +120,7 @@ class Config:
     args_mode: str = "allowlist"
     show_value_args: frozenset[str] = frozenset(DEFAULT_SHOW_VALUE_ARGS)
     attention: AttentionPolicy = field(default_factory=AttentionPolicy)
+    pace: PacePolicy = field(default_factory=PacePolicy)
     _alias_re: re.Pattern[str] | None = field(default=None, repr=False, compare=False)
     _alias_map: dict[str, str] = field(default_factory=dict, repr=False, compare=False)
 
@@ -499,6 +501,37 @@ def _parse_attention(data: object) -> AttentionPolicy:
     return AttentionPolicy(enabled=enabled, **values)
 
 
+# [pace] option -> (lowest, highest, unit); every value but enabled is a number in range.
+PACE_LIMITS = {
+    "history_interval_s": (10, 86400, "seconds"),
+    "history_max_samples": (10, 20000, "samples"),
+    "pace_warn": (1.0, 10, "times the budget"),
+}
+
+
+def _parse_pace(data: object) -> PacePolicy:
+    if data is None:
+        return PacePolicy()
+    if not isinstance(data, dict):
+        raise _bad("pace", "must be a table")
+    for k in data:
+        if k != "enabled" and k not in PACE_LIMITS:
+            raise _bad("pace", f"unknown key '{k}'")
+    enabled = data.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise _bad("pace.enabled", "must be true or false")
+    values: dict[str, float | int] = {}
+    for key, (low, high, unit) in PACE_LIMITS.items():
+        if key not in data:
+            continue
+        v = data[key]
+        ok = type(v) is int if key == "history_max_samples" else type(v) in (int, float)
+        if not ok or not low <= v <= high or (isinstance(v, float) and not math.isfinite(v)):
+            raise _bad(f"pace.{key}", f"must be a number from {low} to {high} {unit}")
+        values[key] = v if key == "history_max_samples" else float(v)
+    return PacePolicy(enabled=enabled, **values)
+
+
 def load_config(path: Path | None) -> Config:
     data: dict = {}
     if path is not None:
@@ -534,6 +567,7 @@ def load_config(path: Path | None) -> Config:
     collapse_helpers, boring_procs = _parse_helpers(data)
 
     attention = _parse_attention(data.get("attention"))
+    pace = _parse_pace(data.get("pace"))
 
     args_mode = data.get("args_mode", "allowlist")
     if not isinstance(args_mode, str) or args_mode not in ARGS_MODES:
@@ -557,6 +591,7 @@ def load_config(path: Path | None) -> Config:
         args_mode=args_mode,
         show_value_args=show_value,
         attention=attention,
+        pace=pace,
         _alias_re=_compile_aliases(aliases),
         _alias_map=alias_map,
     )

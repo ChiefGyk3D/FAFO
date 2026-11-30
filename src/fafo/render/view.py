@@ -11,13 +11,14 @@ from __future__ import annotations
 import hashlib
 import math
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from ..activity import clean_activity
 from ..attention import AttentionItem, AttentionPolicy, compute_attention
 from ..config import DEFAULT_BORING_PROCS as DEFAULT_BORING
+from ..history import read_sparks
 from ..model import (
     DEFAULT_LLM_NAME,
     MAX_LLM_SERVERS,
@@ -28,6 +29,8 @@ from ..model import (
     Snapshot,
     SourceHealth,
 )
+from ..pace import PacePolicy, safe_str, window_pace_text
+from ..pace import _num as pace_num
 from ..redact import sanitize_text
 from ..store import read_snapshot
 
@@ -77,18 +80,16 @@ _CAP_PATH = 128
 
 
 def _s(value: object, cap: int) -> str:
-    return sanitize_text(value if isinstance(value, str) else str(value), cap)
+    return sanitize_text(safe_str(value), cap)
 
 
-def _num(value: object) -> float | None:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    return float(value) if math.isfinite(value) else None
+_num = pace_num  # total: a huge integer is not a number (no OverflowError)
 
 
 def age_text(seconds: float | None) -> str:
     """Compact age: 6s, 2m, 3h, 2d. None is unknown."""
-    if seconds is None or not math.isfinite(seconds):
+    seconds = _num(seconds)
+    if seconds is None:
         return UNKNOWN
     s = max(0, int(seconds))
     if s < 60:
@@ -139,7 +140,8 @@ def down_hint(
 
 def elapsed_text(seconds: float | None) -> str:
     """Run time: 42s, 5m10s, 1h12m. None or non-positive input is unknown."""
-    if seconds is None or not math.isfinite(seconds) or seconds < 0:
+    seconds = _num(seconds)
+    if seconds is None or seconds < 0:
         return UNKNOWN
     s = int(seconds)
     if s < 60:
@@ -150,7 +152,8 @@ def elapsed_text(seconds: float | None) -> str:
 
 
 def size_text(n: float | None) -> str:
-    if n is None or not math.isfinite(n) or n < 0:
+    n = _num(n)
+    if n is None or n < 0:
         return UNKNOWN
     units = ("B", "K", "M", "G", "T")
     v = float(n)
@@ -230,6 +233,7 @@ class HelperPolicy:
     boring: frozenset[str] = frozenset(DEFAULT_BORING)
     # The NEEDS ATTENTION thresholds ride with this policy: every caller already passes it.
     attention: AttentionPolicy = field(default_factory=AttentionPolicy)
+    pace: PacePolicy = field(default_factory=PacePolicy)  # the quota pace text; see pace.py
 
 
 def policy_from_config(cfg: object) -> HelperPolicy:
@@ -238,10 +242,14 @@ def policy_from_config(cfg: object) -> HelperPolicy:
     intervals = tuple(
         (str(name), float(sc.interval_s)) for name, sc in getattr(cfg, "sources", {}).items()
     )
+    pace = getattr(cfg, "pace", PacePolicy())
     return HelperPolicy(
         collapse=bool(getattr(cfg, "collapse_helpers", True)),
         boring=frozenset(getattr(cfg, "boring_procs", DEFAULT_BORING)),
-        attention=replace(attention, intervals=intervals),
+        attention=replace(
+            attention, intervals=intervals, pace_limit=pace.pace_warn if pace.enabled else 0.0
+        ),
+        pace=pace,
     )
 
 
@@ -425,6 +433,7 @@ class QuotaLine:
     stale: bool = False  # any window in the row is stale: the page dims it
     level: str = ""  # the worst window level in the row, "" when no window has a known percent
     windows: list[QuotaWindowView] = field(default_factory=list)
+    spark: str = ""  # last 24 hours of used percent from the history file; "" = none
 
 
 @dataclass
@@ -477,9 +486,10 @@ class Views:
 def _snapshot_status(
     snap: Snapshot | None, now: float, stale_after_s: float, dead_after_s: float
 ) -> tuple[str, float | None]:
-    if snap is None:
+    now, taken = _num(now), _num(snap.taken) if snap is not None else None
+    if snap is None or now is None or taken is None:
         return "no-collector", None
-    age = now - snap.taken
+    age = now - taken
     if age > dead_after_s:
         return "no-collector", age
     if age > stale_after_s:
@@ -787,13 +797,17 @@ def _left_text(seconds: float) -> str:
     return f"{max(n, 0) // 60}m"
 
 
-def _window_text(w: dict, now: float) -> str:
-    """One quota window {used_pct, resets_in_s, as_of, stale}: "41% resets 2h10m stale 2h"."""
+def _window_text(w: dict, now: float, pace_name: str | None = None) -> str:
+    """One quota window {used_pct, resets_in_s, as_of, stale}: "41% resets 2h10m stale 2h".
+    With pace_name (the window's name, pace on) a known window adds "(pace 1.3x, out in 2d)"."""
     used = _num(w.get("used_pct"))
     text = f"{used:.0f}%" if used is not None else UNKNOWN
     left = _num(w.get("resets_in_s"))
     if left is not None and left > 0:
         text += f" resets {_left_text(left)}"
+    pace = window_pace_text(pace_name, w.get("used_pct"), w.get("resets_in_s"), w.get("stale") is True)
+    if pace:
+        text += f" ({pace})"
     if w.get("stale") is True:
         as_of = _num(w.get("as_of"))
         text += f" stale {age_text(now - as_of if as_of is not None else None)}"
@@ -831,7 +845,7 @@ def _flat_stale(val: dict) -> bool:
     return s is True or _num(s) == 1.0
 
 
-def _quota_windows(val: object, now: float) -> list[QuotaWindowView]:
+def _quota_windows(val: object, now: float, pace: bool = False) -> list[QuotaWindowView]:
     """Windows of one quota row, both shapes: nested {used_pct, ...} objects (the Claude
     source) and the flat {"5h": pct, "5h_resets_in_s": s, "as_of": e, "stale": 0|1} dict (the
     Codex source). Bookkeeping keys of the flat shape are not windows."""
@@ -839,22 +853,30 @@ def _quota_windows(val: object, now: float) -> list[QuotaWindowView]:
         return []
     out: list[QuotaWindowView] = []
     flat_stale = _flat_stale(val)
-    for k in sorted(val, key=str)[:8]:
+    for k in sorted(val, key=safe_str)[:8]:
         w = val[k]
         if isinstance(w, dict) and "used_pct" in w:
             out.append(
                 QuotaWindowView(
-                    _s(k, 16), _window_text(w, now),
+                    _s(k, 16), _window_text(w, now, safe_str(k) if pace else None),
                     quota_level(w.get("used_pct")) or "", w.get("stale") is True,
                 )
             )
         elif (
             _num(w) is not None
             and not isinstance(w, bool)
-            and str(k) not in _FLAT_META
-            and not str(k).endswith("_resets_in_s")
+            and safe_str(k) not in _FLAT_META
+            and not safe_str(k).endswith("_resets_in_s")
         ):
-            out.append(QuotaWindowView(_s(k, 16), f"{float(w):.0f}%", quota_level(w) or "", flat_stale))
+            text = f"{float(w):.0f}%"
+            extra = (
+                window_pace_text(safe_str(k), w, val.get(f"{safe_str(k)}_resets_in_s"), flat_stale) if pace else ""
+            )
+            out.append(
+                QuotaWindowView(
+                    _s(k, 16), f"{text} ({extra})" if extra else text, quota_level(w) or "", flat_stale
+                )
+            )
     return out
 
 
@@ -864,56 +886,61 @@ _FLAT_LABELS = {"wk": "weekly"}
 def _is_flat_quota(val: object) -> bool:
     """The flat Codex shape carries bookkeeping keys; a plain {"5h": 41} dict does not."""
     return isinstance(val, dict) and any(
-        str(k) in _FLAT_META or str(k).endswith("_resets_in_s") for k in val
+        safe_str(k) in _FLAT_META or safe_str(k).endswith("_resets_in_s") for k in val
     )
 
 
-def _flat_text(val: dict, now: float) -> str:
+def _flat_text(val: dict, now: float, pace: bool = False) -> str:
     """The flat shape in the nested rows' words: "5h 7% resets 2h10m  weekly 42% resets 5d"."""
     flat_stale = _flat_stale(val)
     parts: list[str] = []
-    for k in sorted(val, key=str)[:8]:
+    for k in sorted(val, key=safe_str)[:8]:
         w = val[k]
         if (
             _num(w) is None
             or isinstance(w, bool)
-            or str(k) in _FLAT_META
-            or str(k).endswith("_resets_in_s")
+            or safe_str(k) in _FLAT_META
+            or safe_str(k).endswith("_resets_in_s")
         ):
             continue
         win = {
             "used_pct": w,
-            "resets_in_s": val.get(f"{k}_resets_in_s"),
+            "resets_in_s": val.get(f"{safe_str(k)}_resets_in_s"),
             "as_of": val.get("as_of"),
             "stale": flat_stale,
         }
-        parts.append(f"{_FLAT_LABELS.get(str(k), _s(k, 16))} {_window_text(win, now)}")
+        parts.append(
+            f"{_FLAT_LABELS.get(safe_str(k), _s(k, 16))} {_window_text(win, now, safe_str(k) if pace else None)}"
+        )
     return "  ".join(parts)
 
 
-def _quota_lines(quota: dict, now: float = 0.0) -> list[QuotaLine]:
-    def fmt(v: object) -> str:
+def _quota_lines(
+    quota: dict, now: float = 0.0, pace: bool = False, sparks: Mapping[str, str] | None = None
+) -> list[QuotaLine]:
+    def fmt(v: object, name: str | None = None) -> str:
         n = _num(v)
         if n is not None:
             return f"{n:g}"
         if isinstance(v, dict) and "used_pct" in v:
-            return _window_text(v, now)
+            return _window_text(v, now, name if pace else None)
         return _s(v, 40)
 
     out: list[QuotaLine] = []
-    for key in sorted(quota, key=str)[:MAX_QUOTA]:
+    for key in sorted(quota, key=safe_str)[:MAX_QUOTA]:
         val = quota[key]
         if _is_flat_quota(val):
-            text = _flat_text(val, now) or "no data"  # never the raw bookkeeping keys
+            text = _flat_text(val, now, pace) or "no data"  # never the raw bookkeeping keys
         elif isinstance(val, dict):
-            parts = [f"{_s(k, 16)} {fmt(val[k])}" for k in sorted(val, key=str)[:8]]
+            parts = [f"{_s(k, 16)} {fmt(val[k], safe_str(k))}" for k in sorted(val, key=safe_str)[:8]]
             text = "  ".join(parts)
         else:
             text = fmt(val)
-        windows = _quota_windows(val, now)
+        windows = _quota_windows(val, now, pace)
         known = [w.level for w in windows if w.level]
         level = max(known, key=_LEVEL_RANK.__getitem__) if known else ""
-        out.append(QuotaLine(_s(key, 32), text, _row_stale(val), level, windows))
+        spark = sparks.get(safe_str(key), "") if sparks else ""
+        out.append(QuotaLine(_s(key, 32), text, _row_stale(val), level, windows, spark))
     return out
 
 
@@ -1082,6 +1109,7 @@ def build_views(
     dead_after_s: float = 60.0,
     helpers: HelperPolicy | None = None,
     show_all: bool = False,
+    sparks: Mapping[str, str] | None = None,
 ) -> Views:
     """`show_all` lifts the display caps on sessions, processes and unattached rows (the snapshot
     is already in memory); the counts of rows the snapshot itself left out are unchanged."""
@@ -1089,6 +1117,8 @@ def build_views(
     max_children = unlimited if show_all else MAX_CHILDREN
     max_group_rows = unlimited if show_all else MAX_GROUP_ROWS
     policy = helpers if helpers is not None else HelperPolicy()
+    if _num(now) is None:  # an unusable clock: nothing can be aged, so show no collector
+        snap, now = None, 0.0
     status, age = _snapshot_status(snap, now, stale_after_s, dead_after_s)
     if snap is None:
         return Views(
@@ -1249,7 +1279,7 @@ def build_views(
         llms_hidden=max(0, len(snap.llms) - len(llms)),
         runners=runners,
         runners_hidden=max(0, len(snap.runners) - MAX_RUNNERS),
-        quota=_quota_lines(snap.quota, now),
+        quota=_quota_lines(snap.quota, now, policy.pace.enabled, sparks),
         banner=_banner(current, current_session_id),
         jobs=jobs,
         totals=totals,
@@ -1340,8 +1370,12 @@ def read_views(
     stale_after_s: float = 15.0,
     dead_after_s: float = 60.0,
     helpers: HelperPolicy | None = None,
+    history_path: Path | None = None,
 ) -> Views:
-    """The only function here that touches the filesystem."""
+    """The only function here that touches the filesystem. history_path, when given, is the
+    quota history file the sparklines are drawn from (a missing or bad file gives none)."""
+    policy = helpers if helpers is not None else HelperPolicy()
+    sparks = read_sparks(history_path, now) if history_path is not None and policy.pace.enabled else None
     return build_views(
         read_snapshot(Path(path)),
         now,
@@ -1349,4 +1383,5 @@ def read_views(
         stale_after_s=stale_after_s,
         dead_after_s=dead_after_s,
         helpers=helpers,
+        sparks=sparks,
     )

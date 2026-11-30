@@ -53,7 +53,7 @@ def _win(pct, resets, stale=False, as_of=NOW - 10):
 def test_view_renders_windows():
     q = {"claude": {"five_hour": _win(41.4, 7800), "weekly": _win(63.0, 3 * 86400)}}
     v = build_views(snap(quota=q), NOW)
-    assert v.quota[0].text == "five_hour 41% resets 2h10m  weekly 63% resets 3d"
+    assert v.quota[0].text == "five_hour 41% resets 2h10m (pace 0.7x)  weekly 63% resets 3d (pace 1.1x, out in 2d)"
 
 
 def test_view_marks_stale_with_original_age():

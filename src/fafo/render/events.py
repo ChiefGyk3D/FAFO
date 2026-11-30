@@ -31,6 +31,8 @@ from collections.abc import Callable
 from typing import IO, Any, NamedTuple
 
 from ..model import Snapshot
+from ..pace import _num as pace_num
+from ..pace import safe_str
 from ..redact import sanitize_text
 from ..store import read_snapshot
 from .view import QUOTA_CRIT_PCT, QUOTA_WARN_PCT
@@ -67,7 +69,7 @@ class Diff(NamedTuple):
 
 
 def _label(text: object, cap: int = LABEL_MAX) -> str:
-    return sanitize_text(str(text), cap)
+    return sanitize_text(safe_str(text), cap)
 
 
 def _agent_label(agent: str) -> str:
@@ -75,9 +77,7 @@ def _agent_label(agent: str) -> str:
 
 
 def _number(value: object) -> float | None:
-    if type(value) in (int, float) and math.isfinite(value):
-        return float(value)
-    return None
+    return pace_num(value) if type(value) in (int, float) else None
 
 
 def state_of(snap: Snapshot) -> State:
@@ -88,12 +88,12 @@ def state_of(snap: Snapshot) -> State:
         # The collector writes provider -> window -> value; a top-level number is kept as is.
         number = _number(value)
         if number is not None:
-            quota[str(provider)] = number
+            quota[safe_str(provider)] = number
         elif isinstance(value, dict):
             for window, nested in value.items():
                 number = _number(nested)
                 if number is not None:
-                    quota[f"{provider}/{window}"] = number
+                    quota[f"{safe_str(provider)}/{safe_str(window)}"] = number
     return State(sessions, health, quota)
 
 

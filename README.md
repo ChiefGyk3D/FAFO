@@ -499,6 +499,24 @@ source ages are measured against the snapshot time. Thresholds live in the `[att
 `config.example.toml`; `enabled = false` turns the block off. In the terminal UI a filter hides the
 block, and `fafo json` is unchanged (`views.json` carries `attention` and `attention_hidden`).
 
+### Quota pace
+
+Each quota window shows how fast it is being used up: `weekly 60% resets 3d (pace 1.2x, out in 2d)`. Pace is
+the used percent divided by the elapsed percent of the window, so 1.0 is on budget and above 1.0 you are
+burning faster than time passes. `out in` is the projected time to 100 percent if the burn so far continues,
+shown only when that comes before the reset. It rides in the existing quota text, so `fafo table`, the terminal
+UI, `views.json` and the Claude pane all show it. No pace is shown for a window with no reset time, a stale
+reading, an unknown window name, or under 2 percent of the window elapsed (too noisy). NEEDS ATTENTION lists a
+window at `pace_warn` (1.5) times its budget or more, as a warning.
+
+The collector also keeps a small local history, `quota_history.json` beside the snapshot: one row per window
+every `history_interval_s` (300) with the time, provider, window name, used percent and host load, numbers
+only. It is a regular file, mode 0600, never followed through a symlink, capped at `history_max_samples` rows
+and 1 MiB (oldest dropped first); a corrupt or oversized file is discarded and rebuilt. It draws the 24 hour
+sparkline (`24H`) on the terminal UI Quota page. A trend arrow in the table line is not shown: those lines are
+already at the width limit. Configure with `[pace]` in `config.example.toml`; `enabled = false` turns all of
+it off.
+
 ### Snapshot compatibility
 
 The snapshot is strict JSON with a version number. Version 2 (current) adds `llms`, the list of

@@ -307,6 +307,24 @@ enabled = true
 # max_lines = 8
 #@ END example
 
+## Quota pace and burn forecast. Pace is the used percent of a quota window divided by the elapsed
+## percent of that window: 1.0 is on budget, above 1.0 the window is being used up faster than time
+## passes. Quota lines then read like "weekly 60% resets 3d (pace 1.2x, out in 2d)"; "out in" is the
+## projected time to 100 percent at the burn so far, shown only when that comes before the reset.
+## A window with no reset time, a stale reading or under 2 percent elapsed has no pace.
+## history_interval_s: at most one sample per quota window this often. history_max_samples: the local
+## history file (quota_history.json, beside the snapshot, numbers only, 0600, 1 MiB cap) keeps this
+## many rows, oldest dropped first; it feeds the 24 hour sparkline on the terminal UI Quota page.
+## pace_warn: NEEDS ATTENTION lists a window at or above this pace (a warning); it follows
+## [attention] enabled. enabled = false turns pace, the history and the attention rule all off.
+#@ BEGIN example
+# [pace]
+# enabled = true
+# history_interval_s = 300
+# history_max_samples = 2000
+# pace_warn = 1.5
+#@ END example
+
 # Hostnames and IPs are replaced by these aliases before anything is written.
 [aliases]
 "ai-server.example.invalid" = "ai-server"

@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, get_args
 
 from .config import Config, SourceCfg
+from .history import HISTORY_NAME, HistoryRing, read_sparks
 from .model import MAX_LLM_SERVERS, SNAPSHOT_VERSION, Snapshot, SourceHealth, Status
 from .redact import mask_credentials, sanitize_text
 from .render.export import write_views
@@ -208,6 +209,10 @@ class Collector:
             Path(views_path) if views_path is not None else self._store_path.with_name("views.json")
         )
         self._write_views_file = write_views_file
+        # Quota history ring beside the snapshot; record() throttles itself and never raises.
+        self._history = HistoryRing(
+            self._store_path.with_name(HISTORY_NAME), cfg.pace, clock=clock
+        )
         self.views_write_failures = 0
         self._clock = clock
         self._memo = _Memo(cfg)
@@ -334,15 +339,31 @@ class Collector:
             except Exception:  # noqa: BLE001 - a failed write must not end the collector
                 snap = None
                 _log.exception("snapshot write failed")
+            if snap is not None:
+                self._record_history(snap)
             if snap is not None and self._write_views_file:
                 self._write_views(snap)
             self._stop.wait(self._tick_s)
+
+    def _record_history(self, snap: Snapshot) -> None:
+        """One history sample. record() never raises; this guard keeps even a bug in it out of the
+        loop. Logs the exception class only."""
+        try:
+            self._history.record(snap.quota, snap.host)
+        except Exception as exc:  # noqa: BLE001 - the optional history must never end the collector loop
+            _log.warning("quota history failed: %s", type(exc).__name__)
 
     def _write_views(self, snap: Snapshot) -> None:
         """Write views.json from the snapshot just written. Never raises; logs no values."""
         try:
             now = self._clock()
-            views = build_views(snap, now, helpers=policy_from_config(self._cfg))
+            helpers = policy_from_config(self._cfg)
+            sparks = (
+                read_sparks(self._store_path.with_name(HISTORY_NAME), now)
+                if helpers.pace.enabled
+                else None
+            )
+            views = build_views(snap, now, helpers=helpers, sparks=sparks)
             write_views(self._views_path, views, snapshot=snap, generated=now)
         except Exception as exc:  # noqa: BLE001 - views are optional, the snapshot is not
             self.views_write_failures += 1
