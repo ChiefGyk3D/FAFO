@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from fafo.attention import AttentionPolicy, compute_attention
 from fafo.config import ConfigError, load_config
 from fafo.model import (
@@ -17,8 +19,6 @@ from fafo.render.export import views_to_dict
 from fafo.render.table import format_table
 from fafo.render.tui import build_sessions_page
 from fafo.render.view import HelperPolicy, build_views, policy_from_config
-
-import pytest
 
 NOW = 1_000_000.0
 MB = 1024 * 1024

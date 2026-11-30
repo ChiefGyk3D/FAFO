@@ -229,7 +229,7 @@ class HelperPolicy:
     collapse: bool = True
     boring: frozenset[str] = frozenset(DEFAULT_BORING)
     # The NEEDS ATTENTION thresholds ride with this policy: every caller already passes it.
-    attention: AttentionPolicy = AttentionPolicy()
+    attention: AttentionPolicy = field(default_factory=AttentionPolicy)
 
 
 def policy_from_config(cfg: object) -> HelperPolicy:

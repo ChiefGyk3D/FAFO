@@ -118,7 +118,7 @@ class Config:
     boring_procs: tuple[str, ...] = DEFAULT_BORING_PROCS
     args_mode: str = "allowlist"
     show_value_args: frozenset[str] = frozenset(DEFAULT_SHOW_VALUE_ARGS)
-    attention: AttentionPolicy = AttentionPolicy()
+    attention: AttentionPolicy = field(default_factory=AttentionPolicy)
     _alias_re: re.Pattern[str] | None = field(default=None, repr=False, compare=False)
     _alias_map: dict[str, str] = field(default_factory=dict, repr=False, compare=False)
 
