@@ -367,6 +367,7 @@ class RunnerView:
     stale: bool = False
     jobs: int | None = None  # second-alias facts; shown only when known (see runner_facts)
     image: str = ""
+    mode: str = ""  # "local": a local runner whose state is inferred from load
     # Key of the project whose CI block lists this runner's job ("" when it cannot be tied to
     # one); the renderers then point to that CI block instead of repeating the job.
     project_key: str = ""
@@ -954,6 +955,8 @@ def _llm_view(
 def runner_facts(r) -> str:
     """Second-alias facts for one runner row, or "" when none is known. Only shown when present."""
     parts = []
+    if r.mode == "local":
+        parts.append("local runner, state inferred from load")
     if r.jobs is not None:
         parts.append(f"{r.jobs} job dir{'' if r.jobs == 1 else 's'}")
     if r.image in ("present", "missing"):  # "unknown" (unreadable) is never a fact
@@ -1195,6 +1198,7 @@ def build_views(
             stale=all_stale,
             jobs=r.jobs,
             image=_s(r.image, 16),
+            mode=_s(r.mode, 16),
         )
         for r in snap.runners[:MAX_RUNNERS]
     ]

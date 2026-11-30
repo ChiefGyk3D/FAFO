@@ -1369,3 +1369,17 @@ def test_older_snapshot_without_jobs_and_image_reads_as_not_checked(tmp_path: Pa
     got = read_snapshot(path)
     assert got is not None
     assert (got.runners[0].jobs, got.runners[0].image) == (None, "")
+
+
+def test_runner_mode_roundtrip_and_older_snapshot_reads_as_not_local(tmp_path: Path):
+    path = tmp_path / "snap.json"
+    snap = make_snapshot()
+    snap.runners[0].mode = "local"
+    write_snapshot(path, snap)
+    got = read_snapshot(path)
+    assert got is not None and got.runners[0].mode == "local"
+    path2, doc = _doc(tmp_path)
+    doc["runners"][0].pop("mode", None)
+    path2.write_text(json.dumps(doc))
+    got = read_snapshot(path2)
+    assert got is not None and got.runners[0].mode == ""

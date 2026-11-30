@@ -9,6 +9,7 @@ release may change behavior, and the notes say so.
 
 ### Added
 
+- Local runner mode (#172): `status_verb = true` on a `[[sources.runners.hosts]]` entry reads load, memory, disk and the keep-awake facts from one `status` call on a forced-command read-only ssh account. The row is labeled a local runner and its busy or idle state is inferred from load alone. Snapshot runner rows gain `mode` (additive).
 - Projects have three labeled blocks (#182): MAIN (its sessions, labeled with the session's own AI), OTHER AI (an
   Ollama call from one of its sessions, a Codex or Gemini process one of its sessions owns, a Copilot task of the
   repo) and CI (runner jobs of the repo). Rows attach only when the source names the project (a session pid, an

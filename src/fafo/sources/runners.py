@@ -23,6 +23,15 @@ per poll, never retried in the same poll. It gets only the poll time still left,
 with a note when under a second is left. The count is capped, and the image is one of present,
 missing or unknown. A fact that cannot be read is "unknown" and never guessed. The job names are
 not read, only the count.
+
+Local runner mode (off unless a host sets status_verb = true, which needs its ssh alias): one
+ssh call with the fixed `status` verb of a forced-command read-only account, replacing the
+per-fact calls. The sectioned text is parsed into load, memory percent, disk percent and the
+keep-awake facts (lid, Wi-Fi power save, egress unit). Lines before the first section header
+(stderr text mixed in) are ignored. A section that cannot be read is unknown, never an
+exception, and the note names it without its text. There is no job data, so the row state is
+inferred from load alone (busy at or above LOAD_BUSY, else idle) and the row says so
+(`mode` = "local").
 """
 
 from __future__ import annotations
@@ -54,6 +63,15 @@ MIN_PING_BUDGET_S = 1.0  # under this much poll time left, the status call is sk
 MAX_JOB_DIRS = 100_000  # a count above this is not believed: the fact is unknown
 _PING_JOBS = re.compile(r"jobs=(\d{1,7})")
 _PING_IMAGE = re.compile(r"image=(present|missing)")
+LOAD_BUSY = 1.0  # 1-minute load at or above this reads as busy in local mode (inferred)
+MODE_LOCAL = "local"
+_SECTION = re.compile(r"==\s*(.{1,80}?)\s*==")
+_SIZE = re.compile(r"(\d{1,12}(?:\.\d{1,6})?)([KMGTP]?)(i?B?)?", re.IGNORECASE)
+_SIZE_POW = {"": 0, "K": 1, "M": 2, "G": 3, "T": 4, "P": 5}
+_PCT = re.compile(r"(\d{1,3})%")
+_LID_LINE = re.compile(r"HandleLidSwitch=(.*)")
+_UNIT_ACTIVE = re.compile(r"active=(\S*)")
+EGRESS_UNIT = "ra-runner-egress.service:"
 
 
 @dataclass
@@ -63,6 +81,7 @@ class RunnerHost:
     repos: list[str] | None = None
     keepawake: bool = False
     status: SshHost | None = None  # second, forced-command alias for the ping verb (jobs, image)
+    status_verb: bool = False  # local runner: one `status` call on `ssh` replaces the per-fact calls
 
 
 @dataclass
@@ -155,6 +174,93 @@ def _parse_wifi(value: str) -> str:
 def _parse_egress(value: str) -> str:
     v = value.strip()
     return v if _KA_EGRESS.fullmatch(v) else KA_UNKNOWN
+
+
+def _sections(text: str) -> dict[str, list[str]]:
+    """Lines per `== title ==` section, keyed by lowercased title. Lines before the first
+    header are dropped; a repeated title keeps its first section."""
+    out: dict[str, list[str]] = {}
+    cur: list[str] | None = None
+    for line in text.splitlines():
+        m = _SECTION.fullmatch(line.strip())
+        if m:
+            key = m[1].lower()
+            cur = out.setdefault(key, []) if key not in out else None
+        elif cur is not None:
+            cur.append(line)
+    return out
+
+
+def _section(secs: dict[str, list[str]], prefix: str) -> list[str]:
+    for title, lines in secs.items():
+        if title.startswith(prefix):
+            return lines
+    return []
+
+
+def _size_bytes(token: str) -> float:
+    m = _SIZE.fullmatch(token)
+    if not m:
+        raise ValueError("size")
+    return _finite(float(m[1])) * 1024 ** _SIZE_POW[m[2].upper()]
+
+
+def _status_load(lines: list[str]) -> float:
+    return _parse_load(next(ln for ln in lines if ln.strip()))
+
+
+def _status_mem(lines: list[str]) -> float:
+    for ln in lines:
+        cols = ln.split()
+        if cols and cols[0] == "Mem:" and len(cols) >= 3:
+            total, used = _size_bytes(cols[1]), _size_bytes(cols[2])
+            if total <= 0:
+                raise ValueError("no memory total")
+            return _finite(round(100.0 * min(used, total) / total, 1))
+    raise ValueError("no Mem line")
+
+
+def _status_disk(lines: list[str]) -> float:
+    for ln in reversed(lines):
+        for col in ln.split():
+            m = _PCT.fullmatch(col)
+            if m and int(m[1]) <= 100:
+                return float(m[1])
+    raise ValueError("no disk percent")
+
+
+def _first(lines: list[str], pattern: re.Pattern[str], prefix: str = "") -> str:
+    for ln in lines:
+        s = ln.strip()
+        if s.startswith(prefix):
+            m = pattern.search(s[len(prefix):] if prefix else s)
+            if m:
+                return m[1]
+    return ""
+
+
+def _parse_status(text: str) -> tuple[float, float, float, str, str, str]:
+    """(load, mem, disk, lid, wifi, egress) from the status verb; each unreadable one is
+    UNKNOWN (-1.0) or "unknown", independently of the others."""
+    secs = _sections(text)
+
+    def num(fn, prefix):
+        try:
+            return fn(_section(secs, prefix))
+        except (ValueError, StopIteration, KeyError, IndexError):
+            return UNKNOWN
+
+    lid_raw = _first(_section(secs, "lid"), _LID_LINE)
+    wifi_raw = _first(_section(secs, "wifi"), re.compile(r"power save:\s*(on|off)", re.IGNORECASE))
+    egress_raw = _first(_section(secs, "runner units"), _UNIT_ACTIVE, EGRESS_UNIT)
+    return (
+        num(_status_load, "load"),
+        num(_status_mem, "memory"),
+        num(_status_disk, "disk"),
+        _parse_egress(lid_raw) if lid_raw else KA_UNKNOWN,
+        _parse_wifi(f"Power save: {wifi_raw}") if wifi_raw else KA_UNKNOWN,
+        _parse_egress(egress_raw) if egress_raw else KA_UNKNOWN,
+    )
 
 
 def _parse_ping(text: str) -> tuple[int | None, str]:
@@ -317,6 +423,30 @@ class RunnersSource:
             notes.append(f"{_txt(host.name)}: status alias unreadable: {', '.join(missing)}")
         return jobs, image
 
+    def _local(
+        self, host: RunnerHost, notes: list[str], deadline: float
+    ) -> tuple[float, float, float, str, str, str]:
+        """(load, mem, disk, lid, wifi, egress) from ONE `status` call on the host's ssh alias,
+        never retried, given only the poll time still left. A failed call is a note."""
+        unknown = (UNKNOWN, UNKNOWN, UNKNOWN, KA_UNKNOWN, KA_UNKNOWN, KA_UNKNOWN)
+        if host.ssh is None:
+            return unknown
+        remaining = deadline - self._monotonic()
+        if remaining < MIN_PING_BUDGET_S:
+            notes.append(f"{_txt(host.name)}: status skipped, no poll time left")
+            return unknown
+        try:
+            text = self._ssh(host.ssh, "status", timeout_s=min(DEFAULT_TIMEOUT_S, remaining))
+        except SshError as exc:
+            notes.append(f"{_txt(host.name)}: status ssh {_txt(str(exc))}")
+            return unknown
+        res = _parse_status(text)
+        names = ("load", "memory", "disk", "lid", "wifi", "egress")
+        missing = [n for n, v in zip(names, res) if v in (UNKNOWN, KA_UNKNOWN)]
+        if missing:  # names of unreadable facts only, never their text
+            notes.append(f"{_txt(host.name)}: status unreadable: {', '.join(missing)}")
+        return res
+
     # -- collect -----------------------------------------------------------------------------
 
     def collect(self, ctx: Ctx) -> SourceResult:
@@ -335,12 +465,19 @@ class RunnersSource:
                 ),
                 None,
             )
-            notes_before = len(notes)
-            load, mem, disk, listener, worker = self._host(host, notes)
-            # the host's own ssh failed this poll: the keep-awake and status calls are not retried
-            primary_failed = len(notes) > notes_before
-            lid, wifi, egress = self._keepawake(host, notes, skip=primary_failed)
-            jobs, image = self._status(host, notes, skip=primary_failed, deadline=deadline)
+            mode = ""
+            if host.status_verb:
+                mode = MODE_LOCAL
+                load, mem, disk, lid, wifi, egress = self._local(host, notes, deadline)
+                listener, worker = None, False
+                jobs, image = self._status(host, notes, skip=False, deadline=deadline)
+            else:
+                notes_before = len(notes)
+                load, mem, disk, listener, worker = self._host(host, notes)
+                # the host's own ssh failed this poll: the keep-awake and status calls are not retried
+                primary_failed = len(notes) > notes_before
+                lid, wifi, egress = self._keepawake(host, notes, skip=primary_failed)
+                jobs, image = self._status(host, notes, skip=primary_failed, deadline=deadline)
             repo = wf = jobname = step = ""
             step_n = step_total = 0
             elapsed = 0.0
@@ -351,7 +488,9 @@ class RunnersSource:
                 step, step_n, step_total = _step_info(j)
                 started = _epoch(j.get("started_at"))
                 elapsed = max(0.0, now - started) if started is not None else 0.0
-            if listener is False:
+            if mode == MODE_LOCAL:  # no job data: inferred from load alone, labeled by `mode`
+                state = "unknown" if load == UNKNOWN else "busy" if load >= LOAD_BUSY else "idle"
+            elif listener is False:
                 state = "down"
             elif match is not None or worker:
                 state = "busy"
@@ -376,6 +515,7 @@ class RunnersSource:
                     egress=egress,
                     jobs=jobs,
                     image=image,
+                    mode=mode,
                 )
             )
         self.note = sanitize_text("; ".join(notes), 500)

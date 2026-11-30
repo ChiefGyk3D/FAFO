@@ -367,6 +367,8 @@ Runner keep-awake: `keepawake = true` on a runner host (it needs `ssh`) reads th
 
 Runner job directories and image: `status_alias = "ALIAS"` on a runner host reads the job directory count and the runner image from the runner's status verb, over a second read-only ssh alias. That alias is a forced-command account that runs only the status verb; the alias takes the same characters as `ssh` and no options. It is off by default, makes one call per poll and is never retried in the same poll. A fact that cannot be read is `unknown`, and each fact is kept apart from the others. The snapshot carries `jobs` and `image` on each runner row. The table and the terminal UI show them only when known. As with keep-awake, an older reader refuses a snapshot that has these fields.
 
+Local runner: `status_verb = true` on a runner host (needs `ssh`, excludes `keepawake`) makes one call with the fixed `status` verb of a forced-command read-only account and reads load, memory, disk and the keep-awake facts from its sections. There is no job data, so the row is labeled a local runner and its busy or idle state is inferred from load alone (busy at 1.0 or more). A section that cannot be read is `unknown`, a failed call is a note, and the call is never retried in the same poll. The snapshot carries `mode` on each runner row.
+
 Helper processes: a session that runs many short helpers (`sleep`, `tail`, shells) would fill
 the screen, so the table, the terminal UI and the Claude pane show one summary row per session,
 for example `+16 helpers (sleep x6, bash x4, cat x3)` (the count is exact, the three most common

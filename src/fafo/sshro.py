@@ -44,6 +44,8 @@ OPS: dict[str, str] = {
     # Runner status verb, sent only over the second, forced-command alias (runners `status_alias`).
     # The forced command answers with jobs=N and image=present|missing; the text is fixed here.
     "ping": "ping",
+    # The same forced-command account's `status` verb (runners `status_verb`): one call, sectioned text.
+    "status": "status",
 }
 # Ops where grep finding no line (exit 1, empty output) is a normal answer, not an error.
 _NO_MATCH_OK = frozenset({"workers"})
