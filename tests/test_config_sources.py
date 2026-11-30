@@ -575,3 +575,14 @@ def test_status_verb_needs_ssh_and_excludes_keepawake(tmp_path, extra):
     cfg = load_config(write(tmp_path, text))
     with pytest.raises(ConfigError, match="status_verb"):
         build(cfg, {"FAFO_GITHUB_TOKEN": "x"})
+
+
+def test_status_verb_excludes_status_alias(tmp_path):
+    from fafo.registry import build
+
+    text = (
+        '[sources.runners]\nrepos = ["o/r"]\n\n[[sources.runners.hosts]]\nname = "a"\n'
+        'ssh = "a"\nstatus_verb = true\nstatus_alias = "a-status"\n'
+    )
+    with pytest.raises(ConfigError, match="status_verb"):
+        build(load_config(write(tmp_path, text)), {"FAFO_GITHUB_TOKEN": "x"})

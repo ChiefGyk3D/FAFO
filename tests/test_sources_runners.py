@@ -766,3 +766,16 @@ def test_status_verb_op_is_the_fixed_word():
 
     assert OPS["status"] == "status"
     assert build_argv(SshHost("runner-a.example.invalid"), "status")[-1] == "status"
+
+
+@pytest.mark.parametrize("lid", ["hybrid-sleep", "suspend-then-hibernate", "poweroff"])
+def test_status_verb_lid_value_may_contain_hyphens(lid):
+    r, _, _ = verb_row(STATUS_TEXT.replace("HandleLidSwitch=ignore", f"HandleLidSwitch={lid}"))
+    assert r.lid == lid
+
+
+def test_status_verb_row_is_load_only_even_when_github_has_a_matching_job():
+    gh = FakeGh({("o/r", "in_progress"): [run_of(1, "CI")]}, {("o/r", 1): [job()]})
+    r, _, _ = verb_row(gh=gh)
+    assert (r.repo, r.workflow, r.job, r.step, r.step_n, r.step_total, r.elapsed) == ("", "", "", "", 0, 0, 0.0)
+    assert r.mode == "local" and r.state == "idle"

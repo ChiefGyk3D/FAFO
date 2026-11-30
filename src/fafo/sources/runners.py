@@ -56,6 +56,7 @@ UNKNOWN = -1.0
 KA_UNKNOWN = "unknown"
 _RUN_STATUSES = ("in_progress", "queued")
 _KA_LID = re.compile(r's "([a-z-]{1,32})"')
+_LID_WORD = re.compile(r"([a-z-]{1,32})")
 _KA_WIFI = re.compile(r"Power save:\s*(on|off)", re.IGNORECASE)
 _KA_EGRESS = re.compile(r"[a-z]{1,16}")
 _KA_LINE = re.compile(r"(lid|wifi|egress)=(.*)")
@@ -166,6 +167,12 @@ def _parse_lid(value: str) -> str:
     return m[1] if m else KA_UNKNOWN
 
 
+def _parse_lid_word(value: str) -> str:
+    """A bare HandleLidSwitch value from the status verb (hyphens allowed: hybrid-sleep)."""
+    m = _LID_WORD.fullmatch(value.strip())
+    return m[1] if m else KA_UNKNOWN
+
+
 def _parse_wifi(value: str) -> str:
     m = _KA_WIFI.fullmatch(value.strip())
     return m[1].lower() if m else KA_UNKNOWN
@@ -257,7 +264,7 @@ def _parse_status(text: str) -> tuple[float, float, float, str, str, str]:
         num(_status_load, "load"),
         num(_status_mem, "memory"),
         num(_status_disk, "disk"),
-        _parse_egress(lid_raw) if lid_raw else KA_UNKNOWN,
+        _parse_lid_word(lid_raw),
         _parse_wifi(f"Power save: {wifi_raw}") if wifi_raw else KA_UNKNOWN,
         _parse_egress(egress_raw) if egress_raw else KA_UNKNOWN,
     )
@@ -467,6 +474,7 @@ class RunnersSource:
             )
             mode = ""
             if host.status_verb:
+                match = None  # local rows are load-only: no GitHub job fields
                 mode = MODE_LOCAL
                 load, mem, disk, lid, wifi, egress = self._local(host, notes, deadline)
                 listener, worker = None, False
