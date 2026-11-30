@@ -26,7 +26,7 @@ What each rule can honestly say (the snapshot decides):
 - runner: a runner row that is unknown or down.
 - quota: a window at or above the limit.
 - pace: a window used up at pace_limit times its budget or more (see pace.py).
-- no-issue: a busy local Claude session in a repo whose CPU time is moving, with no issue or PR
+- no-issue: a busy local Claude session whose cwd is in a repo (project source live) and whose CPU time is moving, with no issue or PR
   found (a brief line or the branch name; see links.py). Other agents are never judged.
 """
 
@@ -338,14 +338,15 @@ def _pace(snap: Snapshot, now: float, pol: AttentionPolicy) -> Iterable[Attentio
 
 
 def _no_issue(snap: Snapshot, now: float, pol: AttentionPolicy) -> Iterable[AttentionItem]:
-    """Active work with no issue or PR linked. Only a local Claude session in a repo can be judged
-    (other agents have no brief or branch FAFO reads), and only while its CPU time is moving."""
+    """Active work with no issue or PR linked. Only a local Claude session whose cwd is in a repo
+    can be judged: project_source live. Last, activity and folder mean no repo was found in the
+    cwd. Other agents have no brief or branch FAFO reads. Only while CPU time is moving."""
     if not pol.no_issue:
         return
     for s in snap.sessions:
         if s.agent != "claude" or s.pid <= 0 or s.state != "busy" or s.activity != "active":
             continue
-        if s.project_source == "folder" or s.issue or s.pr:
+        if s.project_source != "live" or s.issue or s.pr:  # last/activity/folder: no repo in the cwd
             continue
         started = _num(s.started)
         up = now - started if started is not None and started > 0 else 0.0

@@ -506,7 +506,7 @@ warning), then oldest first, and the block is capped (`max_lines`, default 8) wi
 | source | a source is down or stale, or its last good read is older than `stale_factor` (3) times its `interval_s` |
 | runner | a runner row is down (critical) or unknown |
 | quota | a quota window is at or above `quota_pct` (90); 100 is critical |
-| no-issue | a busy local Claude session in a repo, with CPU time moving, has no issue or PR link (see Issue and PR links); the line reads `name active with no issue linked`. Other agents are never listed; `[attention] no_issue = false` turns off only this rule |
+| no-issue | a busy local Claude session whose current folder is in a repo (shown as a live repo, not `(from activity)` or last known), with CPU time moving, has no issue or PR link (see Issue and PR links); the line reads `name active with no issue linked`. Other agents are never listed; `[attention] no_issue = false` turns off only this rule |
 
 Limits of what the snapshot knows: it records when a session process started, not when it became busy, and no
 per-session progress signal exists besides the CPU activity word. So "stuck" uses the session's age as a stand-in

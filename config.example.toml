@@ -298,7 +298,7 @@ enabled = true
 ## A session with no such data is never flagged. A process that runaway or orphan lists is not listed
 ## again. Zombie processes (kernel state Z) are listed per owning session with count and oldest age; no
 ## option. Each line ends in a reason code (z-state, cpu-no-tool-calls).
-## no_issue: list a busy local Claude session in a repo, with CPU time moving, that has no issue or PR
+## no_issue: list a busy local Claude session whose current folder is in a repo (project source live), with CPU time moving, that has no issue or PR
 ## linked (a brief line or the branch name; see README, Issue and PR links). false turns only this rule off.
 ## stale_factor: a source whose last good read is older than this many times its interval_s (a source
 ## that is down or stale is always listed). A runner that is down or unknown, and a quota window at

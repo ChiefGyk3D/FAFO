@@ -216,7 +216,7 @@ def test_active_work_with_no_issue_is_flagged():
     "kw",
     [
         {"issue": "#192"}, {"pr": "o/r#2"}, {"activity": "idle"}, {"activity": "unknown"},
-        {"agent": "codex"}, {"src": "folder"}, {"state": "idle"}, {"state": "waiting"},
+        {"agent": "codex"}, {"src": "folder"}, {"src": "last"}, {"src": "activity"}, {"state": "idle"}, {"state": "waiting"},
         {"pid": 0},
     ],
 )
