@@ -546,7 +546,9 @@ bytes from at most `max_files_per_tick` files, an unchanged file is not read aga
 symlink, not yours or not a regular file gives no data. A scan stops starting new transcript lookups after half a second (a soft limit, checked between lookups and
 not inside one), and a session with no transcript costs the same file budget as one that has it. A repeated streamed message is counted once; a
 transcript with more than 20,000 distinct messages adds the later ones unchecked, so its figure can read high
-(never low) and the line says `[inexact]`. Timestamps are read as ISO 8601 with a numeric offset or Z and
+(never low) and the line says `[inexact]` and NEEDS ATTENTION gets a critical line for that session, whether or not a cap
+is set; the marker is per provider and session, and when the transcript is replaced the marker and that session's
+stored rows are dropped together. Timestamps are read as ISO 8601 with a numeric offset or Z and
 converted to UTC; one that is malformed, in the future or past the 14 days counts on the file's own day.
 
 A cap counts input + output + cache creation tokens (cache reads are shown, not counted). Set `day_cap` and

@@ -677,7 +677,7 @@ def test_f3_saturated_file_counts_overflow_ids_and_flags_the_total_inexact(tmp_p
     lines, _ = build_usage(m.data(), UsagePolicy(), [(SID, "a")], T0 + 100)
     assert any("inexact" in x.text for x in lines)
     scan(meter(tmp_path), tmp_path)  # a second meter reads the ring: the marker persists
-    assert SID in read_usage(tmp_path / "snap" / usage.USAGE_NAME).capped
+    assert ("claude", SID) in read_usage(tmp_path / "snap" / usage.USAGE_NAME).capped
 
 
 def test_f3_below_the_limit_nothing_is_marked(tmp_path):
@@ -761,16 +761,16 @@ def test_r25_marker_clears_when_the_file_is_replaced(tmp_path, monkeypatch):
     f = put(tmp_path, [line(1, mid="a"), line(1, mid="b")])
     m = meter(tmp_path)
     scan(m, tmp_path)
-    assert SID in m.data().capped
+    assert ("claude", SID) in m.data().capped
     f.unlink()
     put(tmp_path, [line(1, mid="z")], mtime=T0 + 50)  # a new file, a new inode
     scan(m, tmp_path, now=T0 + 300)
-    assert SID not in m.data().capped
+    assert ("claude", SID) not in m.data().capped
 
 
 def test_r25_daily_line_is_marked_only_for_the_provider_with_a_capped_session():
     d = UsageData(((DAY0, "claude", SID, (1, 0, 0, 0)), (DAY0, "other", SID2, (1, 0, 0, 0)),
-                   ("2023-11-13", "other", SID3, (1, 0, 0, 0))), frozenset({SID, SID3}))
+                   ("2023-11-13", "other", SID3, (1, 0, 0, 0))), frozenset({("claude", SID), ("other", SID3)}))
     lines, _ = build_usage(d, UsagePolicy(), [], T0)
     by = {x.label: x.text for x in lines}
     assert "inexact" in by["claude today"] and "inexact" not in by["other today"]  # SID3 is another day
@@ -816,3 +816,94 @@ def test_r22_ring_loader_drops_rows_outside_the_window(tmp_path):
 def test_r23_timestamps_use_a_bounded_grammar_and_utc(ts, day):
     got = usage._parse_line(line(1, ts=ts).encode(), "2026-11-15", ("2026-11-01", "2026-12-02"))[1]
     assert got == ("2026-11-15" if day == "FB" else day)
+
+
+# -- Daybreak round 3 (#195) -----------------------------------------------------------------
+ESC = chr(27)
+
+
+def test_r31_a_replaced_inexact_file_does_not_leave_its_inflated_rows(tmp_path, monkeypatch):
+    monkeypatch.setattr(usage, "MAX_KEYS", 1)
+    f = put(tmp_path, [line(1000, mid="a"), line(1000, mid="b")])
+    m = meter(tmp_path)
+    scan(m, tmp_path)
+    assert sess_total(m)[0] == 2000
+    f.unlink()
+    put(tmp_path, [line(1, mid="z")], mtime=T0 + 50)
+    scan(m, tmp_path, now=T0 + 300)
+    assert sess_total(m)[0] == 1 and ("claude", SID) not in m.data().capped
+
+
+def test_r31_an_exact_file_that_is_replaced_keeps_its_rows(tmp_path):
+    f = put(tmp_path, [line(50, mid="a")])
+    m = meter(tmp_path)
+    scan(m, tmp_path)
+    f.unlink()
+    put(tmp_path, [line(7, mid="z")], mtime=T0 + 9)
+    scan(m, tmp_path, now=T0 + 300)
+    assert sess_total(m)[0] == 50
+
+
+def test_r32_the_id_limit_is_a_crit_attention_line_with_no_cap_set():
+    d = UsageData(((DAY0, "claude", "s123", (10, 0, 0, 0)),), frozenset({("claude", "s123")}))
+    _lines, attn = build_usage(d, UsagePolicy(), [("s123", "a" + ESC + "b"), ("s123", "dup")], T0)
+    assert len(attn) == 1 and attn[0].severity == "crit" and attn[0].kind == "usage"
+    assert "inexact" in attn[0].text and ESC not in attn[0].text and len(attn[0].text) <= 120
+    both = build_usage(d, policy(day=1, sess=1), [("s123", "a")], T0)[1]
+    assert sum("id limit" in a.text for a in both) == 1  # not once per day line and session line
+
+
+def test_r32_it_counts_in_the_attention_cap_and_honors_attention_off():
+    from fafo.attention import AttentionPolicy
+
+    d = UsageData(((DAY0, "claude", SID, (10, 0, 0, 0)),), frozenset({("claude", SID)}))
+    on = build_views(snap_of(make_session()), T0, helpers=HelperPolicy(attention=AttentionPolicy(max_lines=1)),
+                     usage=d)
+    assert [a.kind for a in on.attention] == ["usage"]
+    off = build_views(snap_of(make_session()), T0,
+                      helpers=HelperPolicy(attention=AttentionPolicy(enabled=False)), usage=d)
+    assert off.attention == [] and any("inexact" in x.text for x in off.usage)
+
+
+def test_r33_markers_are_scoped_by_provider():
+    d = UsageData(((DAY0, "claude", "same", (1, 0, 0, 0)), (DAY0, "other", "same", (1, 0, 0, 0))),
+                  frozenset({("claude", "same")}))
+    lines, attn = build_usage(d, UsagePolicy(), [("same", "n")], T0)
+    marked = {x.label: "inexact" in x.text for x in lines}
+    assert marked["claude today"] and not marked["other today"]
+    assert len(attn) == 1 and "claude" in attn[0].text
+
+
+def test_r33_ring_encodes_pairs_and_reads_the_old_bare_shape(tmp_path):
+    d = tmp_path / "snap"
+    d.mkdir(mode=0o700)
+    f = d / usage.USAGE_NAME
+    rows = [[DAY0, "claude", SID, 1, 1, 1, 1], [DAY0, "other", SID2, 1, 1, 1, 1]]
+    f.write_text(json.dumps({"v": 1, "rows": rows, "capped": [SID, ["other", SID2], ["bad name", SID],
+                                                               ["claude", "nothere"], 5, None, [1, 2]]}))
+    f.chmod(0o600)
+    assert read_usage(f).capped == {("claude", SID), ("other", SID2)}  # bare id = claude; markers need rows
+    enc = json.loads(usage._encode({(DAY0, "other", SID2): (1, 0, 0, 0)}, {("other", SID2)}))
+    assert enc["capped"] == [["other", SID2]]
+
+
+def test_r33_trim_prunes_markers_without_live_rows():
+    rows = {("2020-01-01", "claude", "dead"): (1, 0, 0, 0), (DAY0, "claude", "live"): (1, 0, 0, 0)}
+    capped = {("claude", "dead"), ("claude", "live"), ("claude", "never")}
+    usage.UsageMeter._trim(rows, T0, capped)
+    assert capped == {("claude", "live")}
+
+
+def test_r34_duplicate_ring_rows_collapse_to_one_with_the_larger_values(tmp_path):
+    d = tmp_path / "snap"
+    d.mkdir(mode=0o700)
+    f = d / usage.USAGE_NAME
+    f.write_text(json.dumps({"v": 1, "rows": [[DAY0, "claude", SID, 900, 0, 5, 0],
+                                                [DAY0, "claude", SID, 1, 7, 0, 0]]}))
+    f.chmod(0o600)
+    assert read_usage(f).rows == ((DAY0, "claude", SID, (900, 7, 5, 0)),)
+    m = UsageMeter(f, UsagePolicy())
+    m._scan("claude", tmp_path, [], T0)
+    assert sess_total(m)[0] == 900
+    lines, _ = build_usage(read_usage(f), UsagePolicy(), [(SID, "a")], T0)
+    assert "907 tok" in lines[0].text  # fieldwise larger: not the 913 a sum would give

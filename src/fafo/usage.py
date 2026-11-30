@@ -16,7 +16,9 @@ where the last tick stopped; a shrink, an older mtime, or a change of mtime or c
 message (the transcript writes one per streamed block) are counted once, the last one winning. A file
 with more than MAX_KEYS distinct message ids keeps its exact id set and adds every further id to the
 totals unchecked: the figure can only read high, never silently low, and the line is marked inexact
-(the marker clears when the file is rewritten or replaced). A scan stops starting new lookups at
+and gets one critical attention line, cap or no cap. The marker is kept per (provider, session id).
+When the file is rewritten or replaced the marker and that session's retained rows go together, so an
+inflated figure does not outlive the file that produced it; a marker with no live row is pruned. A scan stops starting new lookups at
 TICK_DEADLINE_S, and a lookup that finds no transcript spends the same file budget as a read. The
 deadline is a soft limit, checked between lookups and not inside one: a single blocking filesystem
 call cannot be interrupted, and a worker thread would add more surface than it removes.
@@ -24,6 +26,7 @@ call cannot be interrupted, and a worker thread would add more surface than it r
 Day totals live in a small ring beside the snapshot (usage_days.json): one row per (UTC day,
 provider, session id) with four integers, written through history.py's safe write path (owner-only
 0600, temp file and rename relative to a directory descriptor) and read through its bounded reader.
+A ring file with duplicate rows reads as one row per key, the larger value in each field.
 The write throttle uses the monotonic clock; the wall clock only picks the UTC day. A line's day must
 be a real calendar day inside the retention window (plus one day ahead), else the file's day is used.
 Timestamps are read with a bounded ISO 8601 grammar (uppercase T, optional fraction, Z or a numeric
@@ -79,6 +82,7 @@ MAX_SESSIONS = 64
 MAX_SESSION_LINES = 5
 MAX_PROVIDERS = 8
 MAX_CAPPED = 256
+MAX_LIMIT_ITEMS = 32
 WRITE_INTERVAL_S = 10.0
 TICK_DEADLINE_S = 0.5  # discovery plus reads of one scan, on the monotonic clock
 MIN_TICK_BYTES = 1024 * 1024  # a tick must be able to hold one maximal line
@@ -466,8 +470,21 @@ def _valid_row(row: object) -> Row | None:
 @dataclass(frozen=True)
 class UsageData:
     rows: tuple[Row, ...] = ()
-    # sessions whose transcript had more distinct message ids than MAX_KEYS: the rest not counted
-    capped: frozenset[str] = frozenset()
+    # (provider, session id) pairs whose transcript had more distinct message ids than MAX_KEYS: the
+    # figure is inexact (it can read high, never low)
+    capped: frozenset[tuple[str, str]] = frozenset()
+
+
+def _valid_mark(item: object) -> tuple[str, str] | None:
+    """A marker as (provider, session id). The old shape, a bare id, means provider claude."""
+    if type(item) is str:
+        item = [PROVIDER_CLAUDE, item]
+    if type(item) is not list or len(item) != 2:
+        return None
+    prov, sid = item
+    if type(prov) is str and _NAME.fullmatch(prov) and type(sid) is str and _ID.fullmatch(sid):
+        return prov, sid
+    return None
 
 
 def read_usage(path: Path, now: object = None) -> UsageData:
@@ -486,12 +503,18 @@ def read_usage(path: Path, now: object = None) -> UsageData:
     win = _window(now) if now is not None else None
     if win is not None:
         rows = [r for r in rows if win[0] <= r[0] <= win[1]]
+    merged: dict[Key, Tokens] = {}
+    for day, prov, sid, t in rows:  # one row per (day, provider, session): the larger value wins
+        k = (day, prov, sid)
+        merged[k] = _max(merged[k], t) if k in merged else t
+    out = tuple((d, p, s, t) for (d, p, s), t in merged.items())[:MAX_ROWS]
+    live = {(p, s) for _d, p, s, _t in out}
     raw_capped = doc.get("capped")
     capped = frozenset(
-        s for s in (raw_capped[:MAX_CAPPED] if type(raw_capped) is list else ())
-        if type(s) is str and _ID.fullmatch(s)
+        m for m in map(_valid_mark, raw_capped[:MAX_CAPPED] if type(raw_capped) is list else ())
+        if m is not None and m in live
     )
-    return UsageData(tuple(rows[:MAX_ROWS]), capped)
+    return UsageData(out, capped)
 
 
 def usage_path(snapshot_path: Path) -> Path:
@@ -501,9 +524,11 @@ def usage_path(snapshot_path: Path) -> Path:
 Key = tuple[str, str, str]  # day, provider, session id
 
 
-def _encode(rows: dict[Key, Tokens], capped: set[str] | frozenset[str] = frozenset()) -> bytes:
+def _encode(
+    rows: dict[Key, Tokens], capped: set[tuple[str, str]] | frozenset[tuple[str, str]] = frozenset()
+) -> bytes:
     out = [[d, p, s, *t] for (d, p, s), t in sorted(rows.items())]
-    live = sorted({s for _d, _p, s in rows} & set(capped))[:MAX_CAPPED]
+    live = [list(m) for m in sorted({(p, s) for _d, p, s in rows} & set(capped))[:MAX_CAPPED]]
     doc: dict[str, object] = {"v": VERSION, "rows": out}
     if live:
         doc["capped"] = live
@@ -518,7 +543,7 @@ class UsageMeter:
         self._policy = policy
         self._files: OrderedDict[str, _File] = OrderedDict()
         self._rows: dict[Key, Tokens] | None = None
-        self._capped: set[str] = set()
+        self._capped: set[tuple[str, str]] = set()
         self._dirty = False
         self._last_write: float | None = None  # monotonic clock; None = never written
         self._seq = 0
@@ -575,13 +600,18 @@ class UsageMeter:
             finally:
                 chain.close()
             budget -= used
+            mark = (provider, sid)
             if st.reset:  # the marker belongs to the file generation that earned it
                 st.reset = False
-                if sid in self._capped:
-                    self._capped.discard(sid)
+                if mark in self._capped:
+                    # The retained rows were derived from the inexact generation: drop them with
+                    # the marker, so no inflated figure outlives the file that produced it.
+                    for key in [k for k in rows if k[1] == provider and k[2] == sid]:
+                        del rows[key]
+                    self._capped.discard(mark)
                     self._dirty = True
-            if st.capped and sid not in self._capped:
-                self._capped.add(sid)
+            if st.capped and mark not in self._capped:
+                self._capped.add(mark)
                 self._dirty = True
             if changed:
                 for day, t in st.days.items():
@@ -591,7 +621,7 @@ class UsageMeter:
                     if new != old:
                         rows[key] = new
                         self._dirty = True
-        self._trim(rows, now)
+        self._trim(rows, now, self._capped)
         mono = _mono()  # the throttle never reads the wall clock, which can step either way
         last = self._last_write
         if self._dirty and (last is None or mono < last or mono - last >= WRITE_INTERVAL_S):
@@ -599,7 +629,7 @@ class UsageMeter:
             self._flush(rows, now)
 
     @staticmethod
-    def _trim(rows: dict[Key, Tokens], now: float) -> None:
+    def _trim(rows: dict[Key, Tokens], now: float, capped: set[tuple[str, str]] | None = None) -> None:
         win = _window(now)
         if win is not None:  # both bounds: an old row and a row dated ahead of the clock go
             for key in [k for k in rows if not win[0] <= k[0] <= win[1]]:
@@ -607,6 +637,8 @@ class UsageMeter:
         if len(rows) > MAX_ROWS:
             for key in sorted(rows)[: len(rows) - MAX_ROWS]:
                 del rows[key]
+        if capped:  # a marker without a live row would be inherited by a reused session id
+            capped.intersection_update({(p, s) for _d, p, s in rows})
 
     def _flush(self, rows: dict[Key, Tokens], now: float) -> None:
         try:
@@ -681,12 +713,13 @@ def _build_usage(
         return [], []
     warn = policy.cap_warn_pct
     day_tot: dict[str, Tokens] = {}
-    day_capped: set[str] = set()  # providers with a capped session that contributes today
+    day_capped: set[str] = set()  # providers with an inexact session that contributes today
+    sessions = list(sessions)
     sess_tot: dict[tuple[str, str], Tokens] = {}
     for day, prov, sid, t in data.rows:
         if day == today:
             day_tot[prov] = _add(day_tot.get(prov, _ZERO), t)
-            if sid in data.capped:
+            if (prov, sid) in data.capped:
                 day_capped.add(prov)
         sess_tot[(prov, sid)] = _add(sess_tot.get((prov, sid), _ZERO), t)
     lines: list[UsageLine] = []
@@ -721,8 +754,17 @@ def _build_usage(
             level, pct = _level(counted(t), cap.session_cap, warn)
             note(level, f"session {label}", t, cap.session_cap, pct)
             line = UsageLine(sanitize_text(f"session {label}", 40),
-                             _text(t, cap.session_cap, pct, cap.prices, sid in data.capped), level)
+                             _text(t, cap.session_cap, pct, cap.prices, (prov, sid) in data.capped), level)
             picked.append(({"crit": 0, "warn": 1}.get(level, 2), -counted(t), label, line))
     picked.sort(key=lambda p: p[:3])
     lines.extend(p[3] for p in picked[:MAX_SESSION_LINES])
+    # Reaching the id limit is itself critical, with or without a cap: one line per (provider,
+    # session), however many day and session lines carry the marker.
+    names: dict[str, str] = {}
+    for sid, name in sessions[:MAX_SESSIONS]:
+        if type(sid) is str and sid not in names:
+            names[sid] = sanitize_text(name if type(name) is str and name else sid[:8], 24) or sid[:8]
+    for prov, sid in sorted(m for m in data.capped if m in sess_tot)[:MAX_LIMIT_ITEMS]:
+        msg = f"usage {sanitize_text(prov, 32)} session {names.get(sid, sid[:8])} id limit reached, totals inexact"
+        attn.append(AttentionItem(SEV_CRIT, "usage", sanitize_text(msg, 120)))
     return lines, attn
