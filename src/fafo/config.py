@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from . import activity
+from .attention import AttentionPolicy
 from .redact import ARGS_MODES, _secret_name
 from .repospec import valid_repo
 
@@ -46,7 +47,7 @@ MAX_SHOW_VALUE_ARGS = 32
 _VALUE_FLAG = re.compile(r"-{1,2}[A-Za-z][A-Za-z0-9-]{0,30}")
 TOP_KEYS = {
     "snapshot_path", "show_args", "show_value_args", "args_mode", "sources", "aliases",
-    "collapse_helpers", "boring_procs",
+    "collapse_helpers", "boring_procs", "attention",
 }
 DEFAULT_BORING_PROCS = (
     "sleep", "tail", "bash", "sh", "zsh", "dash", "cat", "head", "wc", "grep", "timeout",
@@ -117,6 +118,7 @@ class Config:
     boring_procs: tuple[str, ...] = DEFAULT_BORING_PROCS
     args_mode: str = "allowlist"
     show_value_args: frozenset[str] = frozenset(DEFAULT_SHOW_VALUE_ARGS)
+    attention: AttentionPolicy = AttentionPolicy()
     _alias_re: re.Pattern[str] | None = field(default=None, repr=False, compare=False)
     _alias_map: dict[str, str] = field(default_factory=dict, repr=False, compare=False)
 
@@ -460,6 +462,40 @@ def _parse_helpers(data: dict) -> tuple[bool, tuple[str, ...]]:
     return collapse, tuple(names)
 
 
+# [attention] option -> (lowest, highest, unit); every value but enabled is a number in range.
+ATTENTION_LIMITS = {
+    "busy_minutes": (1, 1440, "minutes"),
+    "cpu_pct": (1, 100, "percent"),
+    "orphan_minutes": (1, 10080, "minutes"),
+    "stale_factor": (1.5, 100, "times the interval"),
+    "quota_pct": (1, 100, "percent"),
+    "max_lines": (1, 32, "lines"),
+}
+
+
+def _parse_attention(data: object) -> AttentionPolicy:
+    if data is None:
+        return AttentionPolicy()
+    if not isinstance(data, dict):
+        raise _bad("attention", "must be a table")
+    for k in data:
+        if k != "enabled" and k not in ATTENTION_LIMITS:
+            raise _bad("attention", f"unknown key '{k}'")
+    enabled = data.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise _bad("attention.enabled", "must be true or false")
+    values: dict[str, float | int] = {}
+    for key, (low, high, unit) in ATTENTION_LIMITS.items():
+        if key not in data:
+            continue
+        v = data[key]
+        ok = type(v) is int if key == "max_lines" else type(v) in (int, float)
+        if not ok or not low <= v <= high or (isinstance(v, float) and not math.isfinite(v)):
+            raise _bad(f"attention.{key}", f"must be a number from {low} to {high} {unit}")
+        values[key] = v if key == "max_lines" else float(v)
+    return AttentionPolicy(enabled=enabled, **values)
+
+
 def load_config(path: Path | None) -> Config:
     data: dict = {}
     if path is not None:
@@ -494,6 +530,8 @@ def load_config(path: Path | None) -> Config:
 
     collapse_helpers, boring_procs = _parse_helpers(data)
 
+    attention = _parse_attention(data.get("attention"))
+
     args_mode = data.get("args_mode", "allowlist")
     if not isinstance(args_mode, str) or args_mode not in ARGS_MODES:
         raise ConfigError("'args_mode' must be \"allowlist\" or \"safe\"")
@@ -515,6 +553,7 @@ def load_config(path: Path | None) -> Config:
         boring_procs=boring_procs,
         args_mode=args_mode,
         show_value_args=show_value,
+        attention=attention,
         _alias_re=_compile_aliases(aliases),
         _alias_map=alias_map,
     )
