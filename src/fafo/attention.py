@@ -27,7 +27,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 
 from .model import Snapshot
-from .pace import WINDOW_SECONDS, compute_pace, iter_windows, pace_text
+from .pace import WINDOW_SECONDS, compute_pace, iter_windows, pace_text, safe_str
 from .pace import _num as pace_num
 from .redact import sanitize_text
 
@@ -67,7 +67,7 @@ class AttentionItem:
 
 
 def _s(value: object, cap: int) -> str:
-    return sanitize_text(value if isinstance(value, str) else str(value), cap)
+    return sanitize_text(safe_str(value), cap)
 
 
 _num = pace_num  # total: a huge integer is not a number (no OverflowError)
@@ -79,7 +79,7 @@ def _exe(cmd: object) -> str:
 
 
 def _dur(seconds: float) -> str:
-    n = max(0, int(seconds))
+    n = max(0, int(_num(seconds) or 0))
     if n < 60:
         return f"{n}s"
     if n < 3600:
@@ -91,7 +91,7 @@ def _dur(seconds: float) -> str:
 
 def _dur_hm(seconds: float) -> str:
     """Like _dur but keeps minutes under a day: 4h25m."""
-    n = max(0, int(seconds))
+    n = max(0, int(_num(seconds) or 0))
     if n < 3600 or n >= 86400:
         return _dur(n)
     h, m = divmod(n // 60, 60)
@@ -246,7 +246,7 @@ def _pace(snap: Snapshot, now: float, pol: AttentionPolicy) -> Iterable[Attentio
 def compute_attention(snap: Snapshot, now: float, policy: AttentionPolicy) -> list[AttentionItem]:
     """Every item, ordered by severity (crit first), then age (older first), then text. The
     caller applies the line cap."""
-    if not policy.enabled:
+    if not policy.enabled or _num(now) is None:
         return []
     items: list[AttentionItem] = []
     for rule in (_stuck, _waiting, _runaway, _orphans, _sources, _runners, _quota, _pace):

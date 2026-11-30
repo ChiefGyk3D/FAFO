@@ -63,6 +63,19 @@ def _num(value: object) -> float | None:
     return out if math.isfinite(out) else None
 
 
+def safe_str(value: object) -> str:
+    """str() that cannot raise on a number: an int of more than 128 bits (str of a huge int hits
+    the interpreter's digit limit) is "?"."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, int) and not isinstance(value, bool) and value.bit_length() > 128:
+        return "?"
+    try:
+        return str(value)
+    except (ValueError, OverflowError, RecursionError):
+        return "?"
+
+
 def compute_pace(used_pct: object, resets_in_s: object, length_s: object) -> Pace | None:
     used = _num(used_pct)
     left = _num(resets_in_s)
@@ -80,8 +93,11 @@ def compute_pace(used_pct: object, resets_in_s: object, length_s: object) -> Pac
         return Pace(ratio, 0.0)
     if used <= 0.0:
         return Pace(ratio, None)
-    remaining = (100.0 - used) / (used / elapsed)
-    return Pace(ratio, remaining if remaining < left else None)
+    try:
+        remaining = (100.0 - used) * elapsed / used  # no division by an underflowed rate
+    except (ArithmeticError, ValueError):
+        return Pace(ratio, None)
+    return Pace(ratio, remaining if math.isfinite(remaining) and remaining < left else None)
 
 
 def _span(seconds: float) -> str:

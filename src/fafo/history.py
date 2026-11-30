@@ -149,8 +149,39 @@ def _euid() -> int:
     return os.geteuid()  # a seam for the tests
 
 
+def _wall() -> float:
+    return time.time()  # a seam for the tests
+
+
+STALE_TMP_S = 3600.0
+MAX_TMP_SCAN = 1000  # directory entries looked at per write
+MAX_TMP_REMOVE = 8  # leftover temp files removed per write
+
+
 class _ParentRefused(Exception):
     """The directory is not one this user alone controls. Carries no path."""
+
+
+def _sweep_stale_tmp(dfd: int, name: str) -> None:
+    """Remove leftover temp files of this ring (an abrupt death between create and rename): the
+    exact temp name pattern, a regular file owned by this user, over STALE_TMP_S old, relative to
+    the directory descriptor and never through a link. Bounded in entries scanned and removed."""
+    pat = re.compile(rf"\.{re.escape(name)}\.\d{{1,10}}\.[0-9a-f]{{12}}\.tmp")
+    cutoff = _wall() - STALE_TMP_S
+    removed = 0
+    with os.scandir(dfd) as it:
+        for n, entry in enumerate(it):
+            if n >= MAX_TMP_SCAN or removed >= MAX_TMP_REMOVE:
+                break
+            if not pat.fullmatch(entry.name):
+                continue
+            try:
+                st = os.stat(entry.name, dir_fd=dfd, follow_symlinks=False)
+                if stat.S_ISREG(st.st_mode) and st.st_uid == _euid() and st.st_mtime < cutoff:
+                    os.unlink(entry.name, dir_fd=dfd)
+                    removed += 1
+            except OSError:
+                continue
 
 
 def _write(path: Path, payload: bytes) -> None:
@@ -168,6 +199,7 @@ def _write(path: Path, payload: bytes) -> None:
         st = os.fstat(dfd)
         if st.st_uid != _euid() or stat.S_IMODE(st.st_mode) & (stat.S_IWGRP | stat.S_IWOTH):
             raise _ParentRefused
+        _sweep_stale_tmp(dfd, path.name)
         fd = os.open(
             tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
             stat.S_IRUSR | stat.S_IWUSR, dir_fd=dfd,
@@ -212,7 +244,7 @@ class HistoryRing:
                 _log.warning("quota history: directory is not private to this user, not written")
             return False
         except (OSError, ValueError, TypeError, OverflowError, ArithmeticError, RecursionError,
-                KeyError, IndexError, AttributeError):
+                KeyError, IndexError, AttributeError, NotImplementedError):  # no dir_fd support
             _log.warning("quota history: sample skipped (%d)", 1)
             return False
 

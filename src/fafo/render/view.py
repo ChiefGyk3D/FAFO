@@ -29,7 +29,7 @@ from ..model import (
     Snapshot,
     SourceHealth,
 )
-from ..pace import PacePolicy, window_pace_text
+from ..pace import PacePolicy, safe_str, window_pace_text
 from ..pace import _num as pace_num
 from ..redact import sanitize_text
 from ..store import read_snapshot
@@ -80,7 +80,7 @@ _CAP_PATH = 128
 
 
 def _s(value: object, cap: int) -> str:
-    return sanitize_text(value if isinstance(value, str) else str(value), cap)
+    return sanitize_text(safe_str(value), cap)
 
 
 _num = pace_num  # total: a huge integer is not a number (no OverflowError)
@@ -88,7 +88,8 @@ _num = pace_num  # total: a huge integer is not a number (no OverflowError)
 
 def age_text(seconds: float | None) -> str:
     """Compact age: 6s, 2m, 3h, 2d. None is unknown."""
-    if seconds is None or not math.isfinite(seconds):
+    seconds = _num(seconds)
+    if seconds is None:
         return UNKNOWN
     s = max(0, int(seconds))
     if s < 60:
@@ -139,7 +140,8 @@ def down_hint(
 
 def elapsed_text(seconds: float | None) -> str:
     """Run time: 42s, 5m10s, 1h12m. None or non-positive input is unknown."""
-    if seconds is None or not math.isfinite(seconds) or seconds < 0:
+    seconds = _num(seconds)
+    if seconds is None or seconds < 0:
         return UNKNOWN
     s = int(seconds)
     if s < 60:
@@ -150,7 +152,8 @@ def elapsed_text(seconds: float | None) -> str:
 
 
 def size_text(n: float | None) -> str:
-    if n is None or not math.isfinite(n) or n < 0:
+    n = _num(n)
+    if n is None or n < 0:
         return UNKNOWN
     units = ("B", "K", "M", "G", "T")
     v = float(n)
@@ -483,9 +486,10 @@ class Views:
 def _snapshot_status(
     snap: Snapshot | None, now: float, stale_after_s: float, dead_after_s: float
 ) -> tuple[str, float | None]:
-    if snap is None:
+    now, taken = _num(now), _num(snap.taken) if snap is not None else None
+    if snap is None or now is None or taken is None:
         return "no-collector", None
-    age = now - snap.taken
+    age = now - taken
     if age > dead_after_s:
         return "no-collector", age
     if age > stale_after_s:
@@ -1113,6 +1117,8 @@ def build_views(
     max_children = unlimited if show_all else MAX_CHILDREN
     max_group_rows = unlimited if show_all else MAX_GROUP_ROWS
     policy = helpers if helpers is not None else HelperPolicy()
+    if _num(now) is None:  # an unusable clock: nothing can be aged, so show no collector
+        snap, now = None, 0.0
     status, age = _snapshot_status(snap, now, stale_after_s, dead_after_s)
     if snap is None:
         return Views(

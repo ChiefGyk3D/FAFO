@@ -679,3 +679,96 @@ def test_events_and_views_survive_huge_quota_numbers():
          "codex": {"5h": HUGE, "5h_resets_in_s": HUGE, "stale": HUGE, "as_of": HUGE}}
     state_of(snap(quota=q))
     build_views(snap(quota=q), NOW)
+
+
+# -- round 2: subnormals, top-level numbers, NotImplementedError, stale temp files --------------
+
+
+def test_subnormal_used_percent_does_not_divide_by_zero():
+    p = compute_pace(5e-324, 9000.0, 18000.0)
+    assert p is not None and p.ratio == 0.0 and p.out_in_s is None
+    p = compute_pace(1e-310, 9000.0, 18000.0)
+    assert p is None or p.out_in_s is None
+
+
+def test_top_level_huge_numbers_render_as_unknown():
+    from fafo.model import Snapshot
+    from fafo.render.export import views_to_dict as v2d
+    from fafo.render.view import Views
+
+    s = Snapshot(2, 1.0, {}, quota={"x": HUGE, "y": {"a": HUGE, "b": [HUGE]}})
+    v = build_views(s, 1.0)
+    assert v.quota[0].text.startswith("?") or "?" in v.quota[0].text
+    assert build_views(Snapshot(2, 1.0, {}), HUGE).status == "no-collector"
+    assert build_views(Snapshot(2, HUGE, {}), 1.0).status == "no-collector"
+    assert build_views(Snapshot(2, 1.0, {}), HUGE_NEG).status == "no-collector"
+    doc = v2d(Views(status="ok", age_s=0.0), generated=HUGE)
+    assert doc["generated"] is None or "generated" in doc
+    v2d(Views(status="ok", age_s=HUGE))
+    assert compute_attention(snap(quota=s.quota), HUGE, AttentionPolicy()) == []
+
+
+def test_safe_str_and_age_helpers_are_total():
+    from fafo.pace import safe_str
+    from fafo.render.view import age_text, elapsed_text, size_text
+
+    assert safe_str(HUGE) == "?" and safe_str(12) == "12" and safe_str("a") == "a"
+    for f in (age_text, elapsed_text, size_text):
+        assert f(HUGE) == "-" or f(HUGE) == f(None)
+        f(HUGE_NEG)
+
+
+def test_not_implemented_error_is_fail_closed(tmp_path, monkeypatch, caplog):
+    import fafo.history as h
+
+    def nope(*a, **k):
+        raise NotImplementedError
+
+    monkeypatch.setattr(h, "_write", nope)
+    r, _ = ring(tmp_path)
+    assert r.record(QUOTA, {}) is False
+
+
+def _tmpname(name=HISTORY_NAME, pid=123, hexs="0123456789ab"):
+    return f".{name}.{pid}.{hexs}.tmp"
+
+
+def _age(path, seconds):
+    import time
+
+    t = time.time() - seconds
+    os.utime(path, (t, t), follow_symlinks=False)
+
+
+def test_stale_temp_files_are_swept_on_write(tmp_path):
+    old, fresh, other = tmp_path / _tmpname(), tmp_path / _tmpname(pid=9), tmp_path / ".other.tmp"
+    for f in (old, fresh, other):
+        f.write_text("x")
+    _age(old, 7200)
+    _age(other, 7200)
+    outside = tmp_path / "outside"
+    outside.write_text("keep")
+    _age(outside, 7200)
+    link = tmp_path / _tmpname(pid=77)
+    link.symlink_to(outside)
+    _age(link, 7200)
+    r, _ = ring(tmp_path)
+    assert r.record(QUOTA, {})
+    left = set(os.listdir(tmp_path))
+    assert old.name not in left  # old matching regular file: removed
+    assert fresh.name in left  # fresh: kept
+    assert other.name in left  # non-matching name: kept
+    assert link.name in left and outside.read_text() == "keep"  # symlink: not followed, not removed
+
+
+def test_sweep_removes_at_most_a_bounded_number(tmp_path):
+    import fafo.history as h
+
+    for i in range(h.MAX_TMP_REMOVE + 5):
+        f = tmp_path / _tmpname(pid=i)
+        f.write_text("x")
+        _age(f, 7200)
+    r, _ = ring(tmp_path)
+    assert r.record(QUOTA, {})
+    left = [n for n in os.listdir(tmp_path) if n != HISTORY_NAME]
+    assert len(left) == 5

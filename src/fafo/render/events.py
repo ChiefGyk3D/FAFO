@@ -32,6 +32,7 @@ from typing import IO, Any, NamedTuple
 
 from ..model import Snapshot
 from ..pace import _num as pace_num
+from ..pace import safe_str
 from ..redact import sanitize_text
 from ..store import read_snapshot
 from .view import QUOTA_CRIT_PCT, QUOTA_WARN_PCT
@@ -68,7 +69,7 @@ class Diff(NamedTuple):
 
 
 def _label(text: object, cap: int = LABEL_MAX) -> str:
-    return sanitize_text(str(text), cap)
+    return sanitize_text(safe_str(text), cap)
 
 
 def _agent_label(agent: str) -> str:

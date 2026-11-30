@@ -35,6 +35,7 @@ from textual.widget import Widget
 from textual.widgets import Input, Static
 
 from ..history import HISTORY_NAME
+from ..pace import safe_str
 from ..redact import sanitize_text
 from .view import (
     Group,
@@ -103,7 +104,7 @@ ELLIPSIS = "…"
 
 
 def _one_line(text: object, cap: int = MAX_STATUS) -> str:
-    s = sanitize_text(str(text), cap * 2)
+    s = sanitize_text(safe_str(text), cap * 2)
     return " ".join(s.split())[:cap]
 
 

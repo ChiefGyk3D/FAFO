@@ -38,7 +38,6 @@ anything that is left, so the encoded file never holds a raw control character.
 from __future__ import annotations
 
 import json
-import math
 import os
 import stat
 import tempfile
@@ -47,6 +46,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from ..model import Snapshot
+from ..pace import _num as pace_num
 from ..store import ensure_private_dir
 from .view import Views, _s, project_label
 
@@ -61,7 +61,7 @@ _TRIM_STEPS = (20, 0)  # children kept per session, tried in order when the file
 
 
 def _finite(v: float | None) -> float | None:
-    return v if isinstance(v, (int, float)) and math.isfinite(v) else None
+    return pace_num(v)
 
 
 def _index_entry(session_id, name, pid, project, state, address) -> dict:
