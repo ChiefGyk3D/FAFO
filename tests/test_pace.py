@@ -512,3 +512,170 @@ def test_collector_writes_the_history_file_beside_the_snapshot(tmp_path):
     with Running(col):
         wait_for(lambda: (tmp_path / HISTORY_NAME).exists())
     assert {s[1] for s in load_samples(tmp_path / HISTORY_NAME, 2000)} == {"claude", "codex"}
+
+
+# -- round 1 security review: huge integers and the parent directory ---------------------------
+
+HUGE = 10**10000
+HUGE_NEG = -(10**10000)
+FILE_HUGE = 10**4000  # still parses as JSON (the int digit limit is 4300)
+
+
+@pytest.mark.parametrize("bad", [HUGE, HUGE_NEG], ids=["pos", "neg"])
+def test_huge_integers_are_not_numbers_anywhere_in_pace(bad):
+    from fafo.pace import window_pace_text
+
+    assert compute_pace(bad, 9000.0, FIVE_HOUR_S) is None
+    assert compute_pace(50.0, bad, FIVE_HOUR_S) is None
+    assert compute_pace(50.0, 9000.0, bad) is None
+    assert window_pace_text("five_hour", bad, 9000.0, False) == ""
+    q = {"claude": {"five_hour": {"used_pct": bad, "resets_in_s": bad, "stale": False}},
+         "codex": {"5h": bad, "5h_resets_in_s": bad, "stale": bad, "as_of": bad}}
+    list(iter_windows(q))  # must not raise
+
+
+@pytest.mark.parametrize("bad", [HUGE, HUGE_NEG], ids=["pos", "neg"])
+def test_huge_integers_in_attention_and_the_ring(tmp_path, bad):
+    q = {"claude": {"five_hour": {"used_pct": bad, "resets_in_s": bad, "as_of": bad, "stale": bad}},
+         "codex": {"5h": bad, "5h_resets_in_s": bad, "stale": bad, "as_of": bad},
+         "x": {"five_hour": {"used_pct": 50.0, "resets_in_s": bad, "stale": False}}}
+    compute_attention(snap(quota=q), NOW, AttentionPolicy())
+    r, _ = ring(tmp_path)
+    assert r.record(q, {"load1": bad}) in (True, False)  # never raises
+
+
+@pytest.mark.parametrize("bad", [FILE_HUGE, -FILE_HUGE], ids=["pos", "neg"])
+def test_huge_integers_in_history_rows_are_dropped(tmp_path, bad):
+    path = tmp_path / HISTORY_NAME
+    good = [NOW - 600, "claude", "weekly", 10.0, None]
+    rows = [good, [bad, "claude", "weekly", 1.0, None], [NOW - 5, "claude", "weekly", bad, None],
+            [NOW - 4, "claude", "weekly", 1.0, bad]]
+    path.write_text(json.dumps({"v": 1, "samples": rows}))
+    os.chmod(path, 0o600)
+    assert [s[0] for s in load_samples(path, 2000)] == [NOW - 600]
+    assert read_sparks(path, NOW) == {}
+    write_snapshot(tmp_path / "s.json", snap(quota=QUOTA))
+    read_views(tmp_path / "s.json", NOW, history_path=path)
+
+
+def test_huge_clock_value_never_raises(tmp_path):
+    r, _ = ring(tmp_path, clock=Clock(HUGE))
+    assert r.record(QUOTA, {}) is False
+
+
+def _collector(tmp_path, quota):
+    from test_collector import fast, make_cfg
+
+    from fafo.collector import Collector
+    from fafo.source import Ctx, SourceResult
+
+    class Q:
+        name = "counter"
+
+        def collect(self, ctx: Ctx) -> SourceResult:
+            return SourceResult(quota=quota)
+
+    cfg = make_cfg(tmp_path, counter=fast())
+    return cfg, Collector(cfg, [Q()], cfg.snapshot_path)
+
+
+def _keeps_ticking(cfg):
+    from test_collector import wait_for
+
+    from fafo.store import read_snapshot
+
+    wait_for(lambda: read_snapshot(cfg.snapshot_path) is not None)
+    first = read_snapshot(cfg.snapshot_path).taken
+    wait_for(lambda: read_snapshot(cfg.snapshot_path).taken > first)
+
+
+def test_collector_survives_a_hostile_quota_and_still_writes_the_snapshot(tmp_path):
+    from test_collector import Running
+
+    hostile = {"claude": {"five_hour": {
+        "used_pct": HUGE, "resets_in_s": HUGE_NEG, "as_of": HUGE, "stale": False}}}
+    cfg, col = _collector(tmp_path, hostile)
+    with Running(col):
+        _keeps_ticking(cfg)
+
+
+def test_collector_loop_survives_a_raising_history_ring(tmp_path):
+    from test_collector import Running
+
+    cfg, col = _collector(tmp_path, QUOTA)
+
+    def boom(*a, **k):
+        raise OverflowError("x")
+
+    col._history.record = boom
+    with Running(col):
+        _keeps_ticking(cfg)
+
+
+def test_group_writable_parent_is_refused(tmp_path):
+    d = tmp_path / "st"
+    d.mkdir(mode=0o700)
+    os.chmod(d, 0o770)
+    r = HistoryRing(d / HISTORY_NAME, PacePolicy(), clock=Clock())
+    assert r.record(QUOTA, {}) is False
+    assert os.listdir(d) == []
+
+
+def test_other_writable_parent_is_refused(tmp_path):
+    d = tmp_path / "st"
+    d.mkdir()
+    os.chmod(d, 0o703)
+    r = HistoryRing(d / HISTORY_NAME, PacePolicy(), clock=Clock())
+    assert r.record(QUOTA, {}) is False
+    assert os.listdir(d) == []
+
+
+def test_other_owned_parent_is_refused(tmp_path, monkeypatch):
+    import fafo.history as h
+
+    d = tmp_path / "st"
+    d.mkdir(mode=0o700)
+    monkeypatch.setattr(h, "_euid", lambda: os.geteuid() + 1)
+    r = HistoryRing(d / HISTORY_NAME, PacePolicy(), clock=Clock())
+    assert r.record(QUOTA, {}) is False
+    assert os.listdir(d) == []
+
+
+def test_symlinked_parent_is_refused(tmp_path):
+    real = tmp_path / "real"
+    real.mkdir(mode=0o700)
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    r = HistoryRing(link / HISTORY_NAME, PacePolicy(), clock=Clock())
+    assert r.record(QUOTA, {}) is False
+    assert os.listdir(real) == []
+
+
+def test_normal_private_parent_is_written_and_missing_parent_is_created(tmp_path):
+    d = tmp_path / "a" / "b"
+    r = HistoryRing(d / HISTORY_NAME, PacePolicy(), clock=Clock())
+    assert r.record(QUOTA, {}) is True
+    assert stat.S_IMODE(d.stat().st_mode) == 0o700
+    assert os.listdir(d) == [HISTORY_NAME]  # no temp file left behind
+
+
+def test_refused_parent_warns_once(tmp_path, caplog):
+    d = tmp_path / "st"
+    d.mkdir()
+    os.chmod(d, 0o770)
+    clock = Clock()
+    r = HistoryRing(d / HISTORY_NAME, PacePolicy(), clock=clock)
+    with caplog.at_level("WARNING"):
+        for _ in range(3):
+            r.record(QUOTA, {})
+            clock.t += 301
+    assert len([x for x in caplog.records if "history" in x.getMessage()]) == 1
+
+
+def test_events_and_views_survive_huge_quota_numbers():
+    from fafo.render.events import state_of
+
+    q = {"claude": {"five_hour": {"used_pct": HUGE, "resets_in_s": HUGE, "as_of": HUGE, "stale": False}},
+         "codex": {"5h": HUGE, "5h_resets_in_s": HUGE, "stale": HUGE, "as_of": HUGE}}
+    state_of(snap(quota=q))
+    build_views(snap(quota=q), NOW)

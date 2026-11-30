@@ -23,12 +23,12 @@ What each rule can honestly say (the snapshot decides):
 
 from __future__ import annotations
 
-import math
 from collections.abc import Iterable
 from dataclasses import dataclass
 
 from .model import Snapshot
 from .pace import WINDOW_SECONDS, compute_pace, iter_windows, pace_text
+from .pace import _num as pace_num
 from .redact import sanitize_text
 
 DEFAULT_INTERVAL_S = 2.0  # a source the policy does not know (the collector default)
@@ -70,10 +70,7 @@ def _s(value: object, cap: int) -> str:
     return sanitize_text(value if isinstance(value, str) else str(value), cap)
 
 
-def _num(value: object) -> float | None:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    return float(value) if math.isfinite(value) else None
+_num = pace_num  # total: a huge integer is not a number (no OverflowError)
 
 
 def _exe(cmd: object) -> str:

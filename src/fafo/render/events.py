@@ -31,6 +31,7 @@ from collections.abc import Callable
 from typing import IO, Any, NamedTuple
 
 from ..model import Snapshot
+from ..pace import _num as pace_num
 from ..redact import sanitize_text
 from ..store import read_snapshot
 from .view import QUOTA_CRIT_PCT, QUOTA_WARN_PCT
@@ -75,9 +76,7 @@ def _agent_label(agent: str) -> str:
 
 
 def _number(value: object) -> float | None:
-    if type(value) in (int, float) and math.isfinite(value):
-        return float(value)
-    return None
+    return pace_num(value) if type(value) in (int, float) else None
 
 
 def state_of(snap: Snapshot) -> State:

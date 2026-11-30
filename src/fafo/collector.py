@@ -340,10 +340,18 @@ class Collector:
                 snap = None
                 _log.exception("snapshot write failed")
             if snap is not None:
-                self._history.record(snap.quota, snap.host)
+                self._record_history(snap)
             if snap is not None and self._write_views_file:
                 self._write_views(snap)
             self._stop.wait(self._tick_s)
+
+    def _record_history(self, snap: Snapshot) -> None:
+        """One history sample. record() never raises; this guard keeps even a bug in it out of the
+        loop. Logs the exception class only."""
+        try:
+            self._history.record(snap.quota, snap.host)
+        except Exception as exc:  # noqa: BLE001 - the optional history must never end the collector loop
+            _log.warning("quota history failed: %s", type(exc).__name__)
 
     def _write_views(self, snap: Snapshot) -> None:
         """Write views.json from the snapshot just written. Never raises; logs no values."""

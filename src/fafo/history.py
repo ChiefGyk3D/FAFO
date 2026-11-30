@@ -27,7 +27,6 @@ import math
 import os
 import re
 import stat
-import tempfile
 import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -53,9 +52,14 @@ Sample = tuple[float, str, str, float, float | None]
 
 
 def _finite(v: object) -> float | None:
-    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+    """A finite float or None. Total: a huge int (OverflowError on conversion) is rejected."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
         return None
-    return float(v)
+    try:
+        out = float(v)
+    except (OverflowError, ValueError):
+        return None
+    return out if math.isfinite(out) else None
 
 
 def _row(row: object) -> Sample | None:
@@ -138,22 +142,51 @@ def _fit(rows: list[Sample]) -> bytes:
     return payload
 
 
+_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+def _euid() -> int:
+    return os.geteuid()  # a seam for the tests
+
+
+class _ParentRefused(Exception):
+    """The directory is not one this user alone controls. Carries no path."""
+
+
 def _write(path: Path, payload: bytes) -> None:
+    """Write through one directory descriptor: the directory is opened once (no symlink as the last
+    part), checked on that descriptor (owned by this user, no group or other write bit), and the
+    temp file is created and renamed relative to it, so the check and the use cannot be separated."""
     ensure_private_dir(path.parent)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
+        dfd = os.open(path.parent, _DIR_FLAGS)
+    except OSError:
+        raise _ParentRefused from None
+    tmp = f".{path.name}.{os.getpid()}.{os.urandom(6).hex()}.tmp"
+    made = False
+    try:
+        st = os.fstat(dfd)
+        if st.st_uid != _euid() or stat.S_IMODE(st.st_mode) & (stat.S_IWGRP | stat.S_IWOTH):
+            raise _ParentRefused
+        fd = os.open(
+            tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+            stat.S_IRUSR | stat.S_IWUSR, dir_fd=dfd,
+        )
+        made = True
         with os.fdopen(fd, "wb") as fh:
             os.fchmod(fh.fileno(), stat.S_IRUSR | stat.S_IWUSR)
             fh.write(payload)
             fh.flush()
             os.fsync(fh.fileno())
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except FileNotFoundError:
-            pass
-        raise
+        os.replace(tmp, path.name, src_dir_fd=dfd, dst_dir_fd=dfd)
+        made = False
+    finally:
+        if made:
+            try:
+                os.unlink(tmp, dir_fd=dfd)
+            except OSError:
+                pass
+        os.close(dfd)
 
 
 class HistoryRing:
@@ -166,10 +199,24 @@ class HistoryRing:
         self._policy = policy
         self._clock = clock
         self._last: float | None = None
+        self._warned = False
 
     def record(self, quota: object, host: object) -> bool:
         """Write one sample per window when the interval has passed. True when a file was written.
-        Never raises."""
+        Never raises: everything runs inside one fail-closed boundary, logged without values."""
+        try:
+            return self._record(quota, host)
+        except _ParentRefused:
+            if not self._warned:
+                self._warned = True
+                _log.warning("quota history: directory is not private to this user, not written")
+            return False
+        except (OSError, ValueError, TypeError, OverflowError, ArithmeticError, RecursionError,
+                KeyError, IndexError, AttributeError):
+            _log.warning("quota history: sample skipped (%d)", 1)
+            return False
+
+    def _record(self, quota: object, host: object) -> bool:
         pol = self._policy
         if not pol.enabled:
             return False
@@ -182,17 +229,13 @@ class HistoryRing:
         if not rows:
             return False
         self._last = now  # throttles a failing write the same as a good one
-        try:
-            keep = [s for s in load_samples(self._path, pol.history_max_samples) if s[0] <= now]
-            if keep and now - keep[-1][0] < pol.history_interval_s:
-                self._last = keep[-1][0]  # another run wrote lately (a restart): wait it out
-                return False
-            keep.extend(rows)
-            keep = keep[-pol.history_max_samples:]
-            _write(self._path, _fit(keep))
-        except (OSError, ValueError, TypeError, OverflowError):
-            _log.warning("quota history: write failed, skipped")
+        keep = [s for s in load_samples(self._path, pol.history_max_samples) if s[0] <= now]
+        if keep and now - keep[-1][0] < pol.history_interval_s:
+            self._last = keep[-1][0]  # another run wrote lately (a restart): wait it out
             return False
+        keep.extend(rows)
+        keep = keep[-pol.history_max_samples:]
+        _write(self._path, _fit(keep))
         return True
 
     @staticmethod

@@ -52,9 +52,15 @@ class Pace:
 
 
 def _num(value: object) -> float | None:
+    """A finite float, or None. Total: an integer too large for a float (OverflowError) is not a
+    number here, and neither is anything else that fails the conversion."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return float(value) if math.isfinite(value) else None
+    try:
+        out = float(value)
+    except (OverflowError, ValueError):
+        return None
+    return out if math.isfinite(out) else None
 
 
 def compute_pace(used_pct: object, resets_in_s: object, length_s: object) -> Pace | None:

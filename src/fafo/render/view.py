@@ -30,6 +30,7 @@ from ..model import (
     SourceHealth,
 )
 from ..pace import PacePolicy, window_pace_text
+from ..pace import _num as pace_num
 from ..redact import sanitize_text
 from ..store import read_snapshot
 
@@ -82,10 +83,7 @@ def _s(value: object, cap: int) -> str:
     return sanitize_text(value if isinstance(value, str) else str(value), cap)
 
 
-def _num(value: object) -> float | None:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    return float(value) if math.isfinite(value) else None
+_num = pace_num  # total: a huge integer is not a number (no OverflowError)
 
 
 def age_text(seconds: float | None) -> str:
