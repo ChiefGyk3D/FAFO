@@ -9,9 +9,9 @@ What each rule can honestly say (the snapshot decides):
   per-session progress signal exists besides the CPU activity word. So a session is listed when it
   is busy, its CPU time is flat (activity idle) and the session is older than the limit. The line
   says so ("busy start not recorded"). Unknown activity is never listed.
-- waiting: a session whose state is waiting (input needed) for at least the limit. The snapshot
-  has no waiting-since time, so the session's age stands in for it and the line says so ("wait
-  start not recorded"). The line carries the session name and the age only, never prompt text.
+- waiting: a session whose state is waiting (input needed) for at least the limit, process-backed
+  or not (a cloud task has pid 0). The snapshot has no waiting-since time, so the session's age
+  stands in for it and the line says so ("wait start not recorded"). The line carries the session name and the age only, never prompt text.
 - runaway: a process or session at or above the CPU limit.
 - orphan: a shell older than the limit whose only child in the snapshot is a bare sleep.
 - source: status down or stale, or the last good read is older than 3x the source's interval
@@ -100,7 +100,7 @@ def _dur_hm(seconds: float) -> str:
 
 def _waiting(snap: Snapshot, now: float, pol: AttentionPolicy) -> Iterable[AttentionItem]:
     for s in snap.sessions:
-        if s.pid <= 0 or s.state != "waiting":
+        if s.state != "waiting":
             continue
         started = _num(s.started)
         if started is None or started <= 0:
@@ -109,9 +109,11 @@ def _waiting(snap: Snapshot, now: float, pol: AttentionPolicy) -> Iterable[Atten
         if up < pol.waiting_minutes * 60:
             continue
         who = _s(s.name, _CAP_NAME) or _s(s.agent, _CAP_KIND)
+        # A cloud task (pid 0) carries its creation time; a local session its process start.
+        basis = "since created, " if s.pid <= 0 else ""
         yield AttentionItem(
             SEV_WARN, "waiting",
-            f"{who} waiting for input {_dur_hm(up)} (wait start not recorded)",
+            f"{who} waiting for input {_dur_hm(up)} ({basis}wait start not recorded)",
             up,
         )
 

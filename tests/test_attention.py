@@ -92,11 +92,28 @@ def test_waiting_limit_is_inclusive_and_below_is_not_listed():
     assert run(snap(sessions=[sess(2, state="waiting", up=30 * MIN - 1)])) == []
 
 
-def test_waiting_only_for_waiting_state_and_real_pid():
+def test_waiting_only_for_waiting_state():
     for st in ("busy", "idle", ""):
         got = run(snap(sessions=[sess(1, state=st, activity="active", up=600 * MIN)]))
         assert [i for i in got if i.kind == "waiting"] == []
-    assert run(snap(sessions=[sess(0, state="waiting", up=600 * MIN)])) == []
+
+
+def test_waiting_cloud_session_without_pid_is_listed_and_says_so():
+    s = sess(0, state="waiting", up=60 * MIN, name="task-1")
+    items = run(snap(sessions=[s]))
+    assert kinds(items) == ["waiting"]
+    assert "task-1 waiting for input 1h" in items[0].text
+    assert "since created" in items[0].text and "wait start not recorded" in items[0].text
+
+
+def test_waiting_cloud_session_boundary_state_and_missing_start():
+    assert kinds(run(snap(sessions=[sess(0, state="waiting", up=30 * MIN)]))) == ["waiting"]
+    assert run(snap(sessions=[sess(0, state="waiting", up=30 * MIN - 1)])) == []
+    assert run(snap(sessions=[sess(0, state="busy", up=600 * MIN, activity="active")])) == []
+    for bad in (0.0, -5.0, None, float("nan")):
+        s = sess(0, state="waiting", up=600 * MIN)
+        s.started = bad
+        assert run(snap(sessions=[s])) == []
 
 
 def test_waiting_limit_is_configurable():
