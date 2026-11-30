@@ -587,3 +587,21 @@ def test_status_verb_excludes_status_alias(tmp_path):
     )
     with pytest.raises(ConfigError, match="status_verb"):
         build(load_config(write(tmp_path, text)), {"FAFO_GITHUB_TOKEN": "x"})
+
+
+# --- ssh_config option -----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("val", ["auto", "system", "/home/example/.ssh/config"])
+def test_ssh_config_accepted(tmp_path, val):
+    body = f'[sources.runners]\nrepos = ["o/n"]\nssh_config = "{val}"\n'
+    assert load_config(write(tmp_path, body)).sources["runners"].options["ssh_config"] == val
+
+
+@pytest.mark.parametrize("val", ['"rel/path"', '""', "5", '"-oProxyCommand=x"'])
+def test_ssh_config_bad_values_rejected(tmp_path, val):
+    assert "ssh_config" in err(tmp_path, f'[sources.runners]\nrepos = ["o/n"]\nssh_config = {val}\n')
+
+
+def test_ssh_config_unknown_on_other_sources(tmp_path):
+    err(tmp_path, '[sources.copilot]\nrepos = ["o/n"]\nssh_config = "auto"\n')

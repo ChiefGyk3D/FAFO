@@ -142,6 +142,18 @@ def test_runner_unknown_or_down():
     assert "runner-a" in items[0].text and "runner-b" in items[1].text
 
 
+def test_local_mode_runner_unknown_or_down_is_listed():
+    a, b, c = runner("runner-a", "unknown"), runner("runner-b", "down"), runner("runner-c", "idle")
+    for r in (a, b, c):
+        r.mode = "local"
+    items = run(snap(runners=[a, b, c]))
+    assert [(i.severity, i.text) for i in items] == [
+        ("crit", "runner runner-b down"), ("warn", "runner runner-a unknown"),
+    ]
+    out = format_table(build_views(snap(runners=[a, b, c]), NOW), 80)
+    assert "runner runner-b down" in out and "runner runner-c" not in out.split("SESSIONS")[0]
+
+
 def test_quota_window_at_or_above_limit_both_shapes():
     quota = {
         "claude": {"5h": {"used_pct": 93.0, "resets_in_s": 600}, "wk": {"used_pct": 20.0}},
