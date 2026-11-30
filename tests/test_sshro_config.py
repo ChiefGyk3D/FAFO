@@ -84,6 +84,19 @@ def test_bad_mode_value_refused(bad):
         resolve_ssh_config(bad, **seam({}))
 
 
+def test_ownership_follows_effective_uid_and_injected_uid(monkeypatch):
+    other = UID + 4242
+    s = seam({CFG: st(uid=other)})
+    # An injected uid is the only one that counts, whatever the real process uid is.
+    assert resolve_ssh_config("auto", **{**s, "uid": other}) == CFG
+    assert resolve_ssh_config("auto", **s) is None  # the injected UID does not own the file
+    # With no injected uid the effective uid is used, not the real uid.
+    s.pop("uid")
+    monkeypatch.setattr(os, "geteuid", lambda: other)
+    monkeypatch.setattr(os, "getuid", lambda: UID)
+    assert resolve_ssh_config("auto", **s) == CFG
+
+
 def test_default_keeps_old_callers_working():
     argv = build_argv(SshHost(alias="runner-a"), "loadavg")
     assert argv[0] == "ssh" and argv[-1].startswith("cat ")

@@ -115,7 +115,7 @@ def resolve_ssh_config(
         path = mode
     else:
         path = os.path.join(home if home is not None else os.path.expanduser("~"), ".ssh", "config")
-    me = os.getuid() if uid is None else uid
+    me = os.geteuid() if uid is None else uid
     try:
         st = lstat(path)
     except OSError:
