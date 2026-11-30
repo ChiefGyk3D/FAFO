@@ -772,3 +772,35 @@ def test_sweep_removes_at_most_a_bounded_number(tmp_path):
     assert r.record(QUOTA, {})
     left = [n for n in os.listdir(tmp_path) if n != HISTORY_NAME]
     assert len(left) == 5
+
+
+# -- harden pace edge cases (#191) ----------------------------------------------------------------
+
+_EDGE = (5e-324, -5e-324, 0.0, 1.0, 1e308)
+_HUGE_KEYS = (10**10000, -(10**10000))
+
+
+@pytest.mark.parametrize("used", _EDGE)
+@pytest.mark.parametrize("left", _EDGE)
+@pytest.mark.parametrize("length", _EDGE)
+def test_compute_pace_never_raises_on_subnormal_and_extreme_inputs(used, left, length):
+    p = compute_pace(used, left, length)
+    assert p is None or (p.ratio == p.ratio)
+
+
+@pytest.mark.parametrize("key", _HUGE_KEYS, ids=["pos", "neg"])
+def test_huge_int_quota_keys_do_not_raise_anywhere(key):
+    from test_render_events import snap as ev_snap
+
+    from fafo.render import events as ev
+
+    assert isinstance(list(iter_windows({key: {"5h": 1}})), list)
+    assert isinstance(list(iter_windows({"p": {key: {"used_pct": 1}, "5h": 1}})), list)
+    ev.state_of(ev_snap(quota={key: {"5h": 1, key: 2}}))
+    ev.state_of(ev_snap(quota={key: 3}))
+    nested = {"used_pct": 90, "resets_in_s": 100, "as_of": 1}
+    for q in ({key: {"5h": 1}}, {key: {key: nested, "5h": 5}}, {"p": {key: nested, "5h": 5}}):
+        build_views(snap(quota=q), NOW)
+        compute_attention(snap(quota=q), NOW, AttentionPolicy())
+    compute_attention(snap(quota={key: 90}), NOW, AttentionPolicy())
+    build_views(snap(quota={key: 90}), NOW)

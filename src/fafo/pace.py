@@ -85,10 +85,17 @@ def compute_pace(used_pct: object, resets_in_s: object, length_s: object) -> Pac
     if left > length:
         return None
     elapsed = length - left
-    if elapsed < length * MIN_ELAPSED_FRAC:
+    try:
+        elapsed_frac = elapsed / length
+        denom = 100.0 * elapsed_frac
+        if not math.isfinite(elapsed_frac) or elapsed_frac < MIN_ELAPSED_FRAC:
+            return None
+        if not math.isfinite(denom) or denom <= 0.0:
+            return None
+        used = min(100.0, max(0.0, used))
+        ratio = used / denom
+    except (ArithmeticError, ValueError):
         return None
-    used = min(100.0, max(0.0, used))
-    ratio = used / (100.0 * elapsed / length)
     if used >= 100.0:
         return Pace(ratio, 0.0)
     if used <= 0.0:
@@ -132,18 +139,18 @@ def iter_windows(quota: object) -> Iterable[tuple[str, str, object, object, bool
     handed on as they are (untrusted); the callers' number checks decide."""
     if not isinstance(quota, dict):
         return
-    for key in sorted(quota, key=str)[:_MAX_PROVIDERS]:
+    for key in sorted(quota, key=safe_str)[:_MAX_PROVIDERS]:
         val = quota[key]
         if not isinstance(val, dict):
             continue
         flat_stale = val.get("stale") is True or _num(val.get("stale")) == 1.0
-        for k in sorted(val, key=str)[:_MAX_WINDOWS]:
+        for k in sorted(val, key=safe_str)[:_MAX_WINDOWS]:
             w = val[k]
             if isinstance(w, dict) and "used_pct" in w:
-                yield str(key), str(k), w.get("used_pct"), w.get("resets_in_s"), w.get("stale") is True
+                yield safe_str(key), safe_str(k), w.get("used_pct"), w.get("resets_in_s"), w.get("stale") is True
             elif (
                 _num(w) is not None
-                and str(k) not in _FLAT_META
-                and not str(k).endswith("_resets_in_s")
+                and safe_str(k) not in _FLAT_META
+                and not safe_str(k).endswith("_resets_in_s")
             ):
-                yield str(key), str(k), w, val.get(f"{k}_resets_in_s"), flat_stale
+                yield safe_str(key), safe_str(k), w, val.get(f"{safe_str(k)}_resets_in_s"), flat_stale

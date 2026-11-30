@@ -853,24 +853,24 @@ def _quota_windows(val: object, now: float, pace: bool = False) -> list[QuotaWin
         return []
     out: list[QuotaWindowView] = []
     flat_stale = _flat_stale(val)
-    for k in sorted(val, key=str)[:8]:
+    for k in sorted(val, key=safe_str)[:8]:
         w = val[k]
         if isinstance(w, dict) and "used_pct" in w:
             out.append(
                 QuotaWindowView(
-                    _s(k, 16), _window_text(w, now, str(k) if pace else None),
+                    _s(k, 16), _window_text(w, now, safe_str(k) if pace else None),
                     quota_level(w.get("used_pct")) or "", w.get("stale") is True,
                 )
             )
         elif (
             _num(w) is not None
             and not isinstance(w, bool)
-            and str(k) not in _FLAT_META
-            and not str(k).endswith("_resets_in_s")
+            and safe_str(k) not in _FLAT_META
+            and not safe_str(k).endswith("_resets_in_s")
         ):
             text = f"{float(w):.0f}%"
             extra = (
-                window_pace_text(str(k), w, val.get(f"{k}_resets_in_s"), flat_stale) if pace else ""
+                window_pace_text(safe_str(k), w, val.get(f"{safe_str(k)}_resets_in_s"), flat_stale) if pace else ""
             )
             out.append(
                 QuotaWindowView(
@@ -886,7 +886,7 @@ _FLAT_LABELS = {"wk": "weekly"}
 def _is_flat_quota(val: object) -> bool:
     """The flat Codex shape carries bookkeeping keys; a plain {"5h": 41} dict does not."""
     return isinstance(val, dict) and any(
-        str(k) in _FLAT_META or str(k).endswith("_resets_in_s") for k in val
+        safe_str(k) in _FLAT_META or safe_str(k).endswith("_resets_in_s") for k in val
     )
 
 
@@ -894,23 +894,23 @@ def _flat_text(val: dict, now: float, pace: bool = False) -> str:
     """The flat shape in the nested rows' words: "5h 7% resets 2h10m  weekly 42% resets 5d"."""
     flat_stale = _flat_stale(val)
     parts: list[str] = []
-    for k in sorted(val, key=str)[:8]:
+    for k in sorted(val, key=safe_str)[:8]:
         w = val[k]
         if (
             _num(w) is None
             or isinstance(w, bool)
-            or str(k) in _FLAT_META
-            or str(k).endswith("_resets_in_s")
+            or safe_str(k) in _FLAT_META
+            or safe_str(k).endswith("_resets_in_s")
         ):
             continue
         win = {
             "used_pct": w,
-            "resets_in_s": val.get(f"{k}_resets_in_s"),
+            "resets_in_s": val.get(f"{safe_str(k)}_resets_in_s"),
             "as_of": val.get("as_of"),
             "stale": flat_stale,
         }
         parts.append(
-            f"{_FLAT_LABELS.get(str(k), _s(k, 16))} {_window_text(win, now, str(k) if pace else None)}"
+            f"{_FLAT_LABELS.get(safe_str(k), _s(k, 16))} {_window_text(win, now, safe_str(k) if pace else None)}"
         )
     return "  ".join(parts)
 
@@ -927,19 +927,19 @@ def _quota_lines(
         return _s(v, 40)
 
     out: list[QuotaLine] = []
-    for key in sorted(quota, key=str)[:MAX_QUOTA]:
+    for key in sorted(quota, key=safe_str)[:MAX_QUOTA]:
         val = quota[key]
         if _is_flat_quota(val):
             text = _flat_text(val, now, pace) or "no data"  # never the raw bookkeeping keys
         elif isinstance(val, dict):
-            parts = [f"{_s(k, 16)} {fmt(val[k], str(k))}" for k in sorted(val, key=str)[:8]]
+            parts = [f"{_s(k, 16)} {fmt(val[k], safe_str(k))}" for k in sorted(val, key=safe_str)[:8]]
             text = "  ".join(parts)
         else:
             text = fmt(val)
         windows = _quota_windows(val, now, pace)
         known = [w.level for w in windows if w.level]
         level = max(known, key=_LEVEL_RANK.__getitem__) if known else ""
-        spark = sparks.get(str(key), "") if sparks else ""
+        spark = sparks.get(safe_str(key), "") if sparks else ""
         out.append(QuotaLine(_s(key, 32), text, _row_stale(val), level, windows, spark))
     return out
 

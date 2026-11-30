@@ -207,7 +207,7 @@ def _windows(val: object) -> Iterable[tuple[str, float, bool]]:
     if not isinstance(val, dict):
         return
     flat_stale = val.get("stale") is True or _num(val.get("stale")) == 1.0
-    for k in sorted(val, key=str)[:8]:
+    for k in sorted(val, key=safe_str)[:8]:
         w = val[k]
         if isinstance(w, dict) and "used_pct" in w:
             pct = _num(w.get("used_pct"))
@@ -216,14 +216,14 @@ def _windows(val: object) -> Iterable[tuple[str, float, bool]]:
         elif (
             _num(w) is not None
             and not isinstance(w, bool)
-            and str(k) not in _FLAT_META
-            and not str(k).endswith("_resets_in_s")
+            and safe_str(k) not in _FLAT_META
+            and not safe_str(k).endswith("_resets_in_s")
         ):
             yield _s(k, 16), float(w), flat_stale
 
 
 def _quota(snap: Snapshot, now: float, pol: AttentionPolicy) -> Iterable[AttentionItem]:
-    for key in sorted(snap.quota, key=str)[:32]:
+    for key in sorted(snap.quota, key=safe_str)[:32]:
         for win, pct, stale in _windows(snap.quota[key]):
             if pct >= pol.quota_pct:
                 sev = SEV_CRIT if pct >= 100 else SEV_WARN

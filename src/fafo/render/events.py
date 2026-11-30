@@ -88,12 +88,12 @@ def state_of(snap: Snapshot) -> State:
         # The collector writes provider -> window -> value; a top-level number is kept as is.
         number = _number(value)
         if number is not None:
-            quota[str(provider)] = number
+            quota[safe_str(provider)] = number
         elif isinstance(value, dict):
             for window, nested in value.items():
                 number = _number(nested)
                 if number is not None:
-                    quota[f"{provider}/{window}"] = number
+                    quota[f"{safe_str(provider)}/{safe_str(window)}"] = number
     return State(sessions, health, quota)
 
 
