@@ -358,6 +358,10 @@ export const register: Register = (on, options) => {
       state.recap = null
     }
     return next(e)
+  }).catch(() => {
+    // observe only: on any failure the hook is treated as absent, so the prompt passes through
+    // unchanged; the error text is not used or shown
+    return undefined
   })
 
   // /clear ends the session with reason clear and fires no session.start: drop the old recap.

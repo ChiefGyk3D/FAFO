@@ -40,6 +40,7 @@ async function boot(
     messages?: (args: { last?: number }) => unknown
     redact?: (text: string) => unknown
     closeFails?: boolean
+    submitFails?: boolean
     complete?: (prompt: string, n: number) => unknown
     options?: Record<string, unknown>
   } = {},
@@ -59,7 +60,10 @@ async function boot(
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('ui.panes', () => ({ value: ctl.isOpen ? [{ id: 'fafo' }] : [] }) as never)
   on('turn.complete', (_, e) => ({ text: e.answer }))
-  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('prompt.submit', (_, e) => {
+    if (opts.submitFails) throw new Error(`submit failed ${SECRET}`)
+    return { text: e.text }
+  })
   on('session.end', (_, e) => ({ sessionId: e.sessionId }))
   on('ui.close', () => {
     if (opts.closeFails) throw new Error('close failed')
@@ -247,6 +251,18 @@ test('a failing ui.close below still stops the refresh timer', async ($, on) => 
 
 const send = ($: Engine, text: string, extra: Record<string, unknown> = {}) =>
   $.prompt.submit({ text, ...extra } as never)
+
+test('a failing prompt.submit below does not propagate and leaks no error text', async ($, on) => {
+  const { ctl } = await boot($, on, { submitFails: true })
+  const out = await send($, 'fix the parser').then(
+    v => ({ ok: true as const, v }),
+    (err: unknown) => ({ ok: false as const, err }),
+  )
+  expect(out.ok).toBe(true)
+  expect(JSON.stringify(out).includes(SECRET)).toBe(false)
+  expect(ctl.writes).toBe(0)
+  expect(ctl.sends).toBe(0)
+})
 
 test('the typed prompt is the primary source: no transcript read is needed', async ($, on) => {
   await boot($, on, { messages: () => new Error('no transcript') })
