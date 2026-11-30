@@ -7,6 +7,11 @@ release may change behavior, and the notes say so.
 
 ## [Unreleased]
 
+### Fixed
+
+- Claude pane mod (#211): the `prompt.submit` hook now has a `.catch`, as the `ui.close` hook already did, so `claude plugin validate` no longer reports a gating hook without one. The hook only observes: if a hook below it fails, it is treated as absent and the prompt passes through unchanged, with no error text shown. Its TypeScript test was not run for this change.
+- Runners (#157): every ssh call in one poll (host load, memory, disk and workers, keep-awake, status verb, status alias) now shares the one poll deadline. Each call gets only the time left, capped at the default ssh deadline, and is skipped with a per-host note when under a second remains, so one slow host can no longer overrun the poll. Nothing is retried in the same poll.
+
 ### Added
 
 - Quota pace and burn forecast (#191): each quota window now reads like `weekly 60% resets 3d (pace 1.2x, out in 2d)` in the table, the terminal UI and `views.json` (the existing quota `text` fields, so the Claude pane shows it with no mod change). Pace is used percent over elapsed percent of the window (1.0 is on budget); `out in` is the projected time to 100 percent at the burn so far, shown only when it comes before the reset. A window with no reset time, a stale reading, an unknown name or under 2 percent elapsed has no pace. A small bounded history (`quota_history.json` beside the snapshot: numbers only, mode 0600, at most `history_max_samples` rows and 1 MiB, written at most every `history_interval_s`; a corrupt or oversized file is discarded and rebuilt) feeds a 24 hour sparkline column on the terminal UI Quota page (`views.json` quota rows gain `spark`, additive). NEEDS ATTENTION gains a pace rule (a warning at `pace_warn`, default 1.5 times). New `[pace]` config table. The trend arrow in the table line is not done: the line is already at the width limit.
