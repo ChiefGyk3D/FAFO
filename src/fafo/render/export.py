@@ -29,7 +29,7 @@ encoded with ensure_ascii=True, so it is pure ASCII and bytes equal characters, 
 character costs 6 bytes (12 for a character outside the BMP) and the measurement counts that.
 When over the bound, trim in this order: children per session to 20, children to 0, display
 sessions, unattached group rows, runners, and as the LAST resort entries from the END of the
-pid-sorted index. If even that cannot fit, a minimal document with empty lists is written.
+pid-sorted index. If even that cannot fit, a minimal document with empty lists is written; it keeps the NEEDS ATTENTION lines that still fit under the bound (the rest count in `attention_hidden`).
 
 All strings come out of build_views already sanitized; json.dumps with ensure_ascii escapes
 anything that is left, so the encoded file never holds a raw control character.
@@ -235,6 +235,16 @@ def encode_bounded(doc: dict) -> bytes:
         banner=None, health=[], host={}, sessions=[], sessions_hidden=0, unattached=[],
         llm=None, llms=[], llms_hidden=0, runners=[], runners_hidden=0, quota=[],
     )
+    # The attention lines are already capped (a few short lines); keep as many as still fit, and
+    # count the rest in attention_hidden, so the pane shows NEEDS ATTENTION exactly when the
+    # snapshot is too large to draw anything else.
+    lines = list(doc.get("attention", []))
+    hidden = doc.get("attention_hidden", 0)
+    minimal.update(attention=lines, attention_hidden=hidden)
+    while lines and len(_encode(minimal)) > MAX_BYTES:
+        lines.pop()
+        hidden += 1
+        minimal["attention_hidden"] = hidden
     return _encode(minimal)
 
 
