@@ -74,6 +74,8 @@ release may change behavior, and the notes say so.
 
 ### Fixed
 
+- The THIS CHAT recap and the prompt task label no longer show harness wrappers (#186): `pasted_content` tags and
+  system-reminder style blocks are removed from prompt text and whitespace is collapsed before it is shown.
 - Claude pane: the `ui.close` hook has a catch that still stops the refresh timer (#164).
 - Unattached process rows in the table fill the ELAPSED column from the process start time (a row
   with no usable start shows `?`); the column is left out when no row in the block has a value.

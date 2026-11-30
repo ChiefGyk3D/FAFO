@@ -14,6 +14,7 @@ import {
   SUMMARY_TIMEOUT_MS,
   boundedForRedact,
   lastPrompt,
+  stripWrappers,
   lastTurns,
   oneLine,
   summaryPrompt,
@@ -202,8 +203,14 @@ async function setRecap($: EngineInterface, prompt: string | null): Promise<void
     state.recap = null
     return
   }
+  const typed = stripWrappers(prompt)
+  if (typed === '') {
+    state.recap = null
+    state.recapFailed = true
+    return
+  }
   try {
-    const masked = await $.session.redact(boundedForRedact(prompt))
+    const masked = await $.session.redact(boundedForRedact(typed))
     state.recap = typeof masked === 'string' && masked !== '' ? oneLine(masked) : null
     state.recapFailed = state.recap === null
   } catch {

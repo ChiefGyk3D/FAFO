@@ -12,6 +12,15 @@ const ELLIPSIS = '…'
 // Rows the engine files as user messages but the person did not type.
 const META = /^\s*<(command-|local-command|system-reminder|task-notification|bash-)/
 
+// Harness wrappers around typed text: reminder-like blocks go with their content; pasted_content
+// tags go and the pasted text stays. Linear patterns, no nesting.
+const BLOCK = /<(system-reminder|local-command-[a-z-]+|command-[a-z-]+|task-notification)(?:\s[^<>]{0,200})?>[\s\S]*?<\/\1\s*>/gi
+const PASTED_TAG = /<\/?pasted_content(?:\s[^<>]{0,200})?\/?>/gi
+
+export function stripWrappers(text: string): string {
+  return text.replace(BLOCK, ' ').replace(PASTED_TAG, ' ').replace(/\s+/g, ' ').trim()
+}
+
 type Row = { role?: unknown; text?: unknown; toolResults?: unknown }
 
 // The newest row that is a real typed prompt: user role, some text, no tool results, not a
@@ -22,8 +31,10 @@ export function lastPrompt(rows: unknown): string | null {
     const r = rows[i] as Row | null
     if (!r || typeof r !== 'object' || r.role !== 'user') continue
     if (Array.isArray(r.toolResults) && r.toolResults.length > 0) continue
-    if (typeof r.text !== 'string' || r.text.trim() === '' || META.test(r.text)) continue
-    return r.text
+    if (typeof r.text !== 'string') continue
+    const text = stripWrappers(r.text)
+    if (text === '' || META.test(text)) continue
+    return text
   }
   return null
 }
@@ -66,8 +77,10 @@ export function lastTurns(rows: unknown, n: number = SUMMARY_MESSAGES): Turn[] {
     const r = rows[i] as Row | null
     if (!r || typeof r !== 'object' || (r.role !== 'user' && r.role !== 'assistant')) continue
     if (Array.isArray(r.toolResults) && r.toolResults.length > 0) continue
-    if (typeof r.text !== 'string' || r.text.trim() === '' || META.test(r.text)) continue
-    out.unshift({ role: r.role, text: r.text })
+    if (typeof r.text !== 'string') continue
+    const text = stripWrappers(r.text)
+    if (text === '' || META.test(text)) continue
+    out.unshift({ role: r.role, text })
   }
   return out
 }
