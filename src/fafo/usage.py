@@ -1,6 +1,7 @@
 """Token counts per session and per day, against optional caps (#195).
 
-COUNTS ONLY. A Claude transcript line that carries a `usage` object gives four integers (input,
+COUNTS ONLY. A Claude transcript line of type "assistant" (message.role "assistant" when a role is
+present) that carries a `usage` object gives four integers (input,
 output, cache read, cache creation) and a UTC day. Those integers, the session id the snapshot
 already holds and the day are all this module keeps. It never stores or renders prompt text, a
 path or any message content; a transcript line is parsed in memory, three fields are read from it,
@@ -324,8 +325,10 @@ def _parse_line(
     if type(doc) is not dict:
         return None
     msg = doc.get("message")
-    if type(msg) is not dict:
+    if type(msg) is not dict or doc.get("type") != "assistant":
         return None
+    if "role" in msg and msg["role"] != "assistant":
+        return None  # only an assistant record carries counts this module may read
     usage = msg.get("usage")
     if type(usage) is not dict:
         return None

@@ -907,3 +907,35 @@ def test_r34_duplicate_ring_rows_collapse_to_one_with_the_larger_values(tmp_path
     assert sess_total(m)[0] == 900
     lines, _ = build_usage(read_usage(f), UsagePolicy(), [(SID, "a")], T0)
     assert "907 tok" in lines[0].text  # fieldwise larger: not the 913 a sum would give
+
+
+# -- Copilot: only assistant records count (#195) --------------------------------------------
+def rec(rtype="assistant", role="assistant", usage_obj=None, drop_role=False):
+    msg = {"id": "m1", "usage": usage_obj or {"input_tokens": 9, "output_tokens": 1}}
+    if not drop_role:
+        msg["role"] = role
+    doc = {"timestamp": "2023-11-14T10:00:00Z", "message": msg}
+    if rtype is not None:
+        doc["type"] = rtype
+    return json.dumps(doc).encode()
+
+
+def test_only_assistant_records_count():
+    assert usage._parse_line(rec(), DAY0)[2] == (9, 1, 0, 0)
+    assert usage._parse_line(rec(drop_role=True), DAY0)[2] == (9, 1, 0, 0)  # no role key: type decides
+    for raw in (rec("user"), rec("system"), rec("event"), rec(None), rec("assistant", "user"),
+                rec("user", "assistant"), rec("assistant", "tool"), rec("assistant", None),
+                rec("assistant", ["assistant"]), rec("assistant", 5), rec(["assistant"]),
+                rec(5), rec(True), rec("ASSISTANT"), rec("assistant", "Assistant")):
+        assert usage._parse_line(raw, DAY0) is None, raw
+
+
+def test_non_assistant_lines_do_not_inflate_totals(tmp_path):
+    user = json.dumps({"type": "user", "message": {"role": "user", "id": "u1",
+                                                    "usage": {"input_tokens": 10**6}}})
+    event = json.dumps({"type": "event", "message": {"id": "e1", "usage": {"output_tokens": 10**6}}})
+    odd = json.dumps({"type": "assistant", "message": {"role": 7, "id": "o1", "usage": {"input_tokens": 10**6}}})
+    put(tmp_path, [user, event, odd, line(3, 4, mid="real")])
+    m = meter(tmp_path)
+    scan(m, tmp_path)
+    assert sess_total(m) == (3, 4, 0, 0)
