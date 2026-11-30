@@ -466,7 +466,10 @@ at the absolute paths in the session's newest tool calls (`attribution_window`, 
 last 64 KB of the transcript, paths only) and, when one repo has at least `attribution_min_hits`
 (3) of them and at least `attribution_min_share` (70) percent of the paths that sit in a repo,
 groups the session under that repo and marks it `(from activity)`. A worktree maps back to its
-main repo. Anything less keeps the folder group. `attribution_window = 0` turns it off. A snapshot
+main repo. In Bash commands, `~/`, `$HOME/` and `${HOME}/` expand with your own home, and relative
+paths after a `cd` to an absolute or home-based folder in the same command resolve under it; nothing
+else is guessed. `fafo doctor` shows why sessions did or did not attribute as reason codes
+(`attributed`, `no-paths`, `no-repo`, `below-min-hits`, `split-share`). Anything less keeps the folder group. `attribution_window = 0` turns it off. A snapshot
 with such a session carries `project_source` = `activity`, which readers that predate it refuse
 (the schema is strict), so run the collector and readers from the same release.
 
