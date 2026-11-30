@@ -26,6 +26,8 @@ What each rule can honestly say (the snapshot decides):
 - runner: a runner row that is unknown or down.
 - quota: a window at or above the limit.
 - pace: a window used up at pace_limit times its budget or more (see pace.py).
+- no-issue: a busy local Claude session whose cwd is in a repo (project source live) and whose CPU time is moving, with no issue or PR
+  found (a brief line or the branch name; see links.py). Other agents are never judged.
 """
 
 from __future__ import annotations
@@ -65,13 +67,14 @@ class AttentionPolicy:
     quota_pct: float = 90.0
     pace_limit: float = 1.5  # quota pace (used / elapsed share) that is listed; 0 turns the rule off
     max_lines: int = 8
+    no_issue: bool = True  # list active work with no issue or PR linked (links.py)
     intervals: tuple[tuple[str, float], ...] = ()
 
 
 @dataclass
 class AttentionItem:
     severity: str  # "crit" | "warn"
-    kind: str  # stuck | waiting | runaway | orphan | zombie | dead | source | runner | quota | pace
+    kind: str  # stuck | waiting | runaway | orphan | zombie | dead | source | runner | quota | pace | no-issue
     text: str
     age: float = 0.0  # seconds, for ordering within a severity (older first)
 
@@ -334,13 +337,30 @@ def _pace(snap: Snapshot, now: float, pol: AttentionPolicy) -> Iterable[Attentio
             )
 
 
+def _no_issue(snap: Snapshot, now: float, pol: AttentionPolicy) -> Iterable[AttentionItem]:
+    """Active work with no issue or PR linked. Only a local Claude session whose cwd is in a repo
+    can be judged: project_source live. Last, activity and folder mean no repo was found in the
+    cwd. Other agents have no brief or branch FAFO reads. Only while CPU time is moving."""
+    if not pol.no_issue:
+        return
+    for s in snap.sessions:
+        if s.agent != "claude" or s.pid <= 0 or s.state != "busy" or s.activity != "active":
+            continue
+        if s.project_source != "live" or s.issue or s.pr:  # last/activity/folder: no repo in the cwd
+            continue
+        started = _num(s.started)
+        up = now - started if started is not None and started > 0 else 0.0
+        who = _s(s.name, _CAP_NAME) or _s(s.agent, _CAP_KIND)
+        yield AttentionItem(SEV_WARN, "no-issue", f"{who} active with no issue linked", up)
+
+
 def compute_attention(snap: Snapshot, now: float, policy: AttentionPolicy) -> list[AttentionItem]:
     """Every item, ordered by severity (crit first), then age (older first), then text. The
     caller applies the line cap."""
     if not policy.enabled or _num(now) is None:
         return []
     items: list[AttentionItem] = []
-    for rule in (_stuck, _waiting, _runaway, _orphans, _zombies, _dead, _sources, _runners, _quota, _pace):
+    for rule in (_stuck, _waiting, _runaway, _orphans, _zombies, _dead, _sources, _runners, _quota, _pace, _no_issue):
         items.extend(rule(snap, now, policy))
     items.sort(key=lambda i: (_SEV_RANK.get(i.severity, 9), -i.age, i.text))
     return items

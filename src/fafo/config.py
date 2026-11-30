@@ -486,11 +486,14 @@ def _parse_attention(data: object) -> AttentionPolicy:
     if not isinstance(data, dict):
         raise _bad("attention", "must be a table")
     for k in data:
-        if k != "enabled" and k not in ATTENTION_LIMITS:
+        if k not in ("enabled", "no_issue") and k not in ATTENTION_LIMITS:
             raise _bad("attention", f"unknown key '{k}'")
     enabled = data.get("enabled", True)
     if not isinstance(enabled, bool):
         raise _bad("attention.enabled", "must be true or false")
+    no_issue = data.get("no_issue", True)
+    if not isinstance(no_issue, bool):
+        raise _bad("attention.no_issue", "must be true or false")
     values: dict[str, float | int] = {}
     for key, (low, high, unit) in ATTENTION_LIMITS.items():
         if key not in data:
@@ -500,7 +503,7 @@ def _parse_attention(data: object) -> AttentionPolicy:
         if not ok or not low <= v <= high or (isinstance(v, float) and not math.isfinite(v)):
             raise _bad(f"attention.{key}", f"must be a number from {low} to {high} {unit}")
         values[key] = v if key == "max_lines" else float(v)
-    return AttentionPolicy(enabled=enabled, **values)
+    return AttentionPolicy(enabled=enabled, no_issue=no_issue, **values)
 
 
 # [pace] option -> (lowest, highest, unit); every value but enabled is a number in range.

@@ -45,6 +45,8 @@ class Session:
     address: str = ""  # full session id, for manual cross-session messaging
     project_source: ProjectSource = "live"  # live repo, last-known repo (idle), folder name, or repo from recent activity
     activity: ActivityState = "unknown"  # CPU time moving (active) or flat (idle); see activity.py
+    issue: str = ""  # `owner/repo#N` or `#N` from a brief line or the branch name; see links.py
+    pr: str = ""  # `owner/repo#N` named by a brief line; never looked up
 
 
 @dataclass
