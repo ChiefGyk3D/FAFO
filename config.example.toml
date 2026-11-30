@@ -290,6 +290,8 @@ enabled = true
 ## records when a process started, not when it became busy, and the line says so.
 ## cpu_pct: a process or session at or above this percent of one core (a runaway).
 ## orphan_minutes: a shell older than this whose only child is a bare sleep.
+## waiting_minutes: a session shown as waiting (input needed) for at least this long. The snapshot has no
+## waiting-since time, so the session's age stands in for it and the line says so.
 ## stale_factor: a source whose last good read is older than this many times its interval_s (a source
 ## that is down or stale is always listed). A runner that is down or unknown, and a quota window at
 ## or above quota_pct, are listed too. max_lines caps the block; the rest shows as "+N more".
@@ -299,6 +301,7 @@ enabled = true
 # busy_minutes = 30
 # cpu_pct = 85
 # orphan_minutes = 60
+# waiting_minutes = 30
 # stale_factor = 3
 # quota_pct = 90
 # max_lines = 8
