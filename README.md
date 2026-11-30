@@ -457,6 +457,17 @@ only. `"prompt"` shows the first 60 characters of your last message. Masking is 
 (token shapes and keyword phrases such as `password: ...`), so it may still display other
 sensitive prose, on screen and in screenshots. Use it only if you are comfortable with that.
 
+### Project from activity
+
+A session started from a shared parent folder is grouped under that folder's name. FAFO then looks
+at the absolute paths in the session's newest tool calls (`attribution_window`, default 40; the
+last 64 KB of the transcript, paths only) and, when one repo has at least `attribution_min_hits`
+(3) of them and at least `attribution_min_share` (70) percent of the paths that sit in a repo,
+groups the session under that repo and marks it `(from activity)`. A worktree maps back to its
+main repo. Anything less keeps the folder group. `attribution_window = 0` turns it off. A snapshot
+with such a session carries `project_source` = `activity`, which readers that predate it refuse
+(the schema is strict), so run the collector and readers from the same release.
+
 ### Snapshot compatibility
 
 The snapshot is strict JSON with a version number. Version 2 (current) adds `llms`, the list of

@@ -68,6 +68,7 @@ _GROUP_ORDER = ("codex", "gemini", "other")
 _CAP_NAME = 64
 _CAP_ID = 128
 _CAP_PROJECT = 64
+ACTIVITY_MARK = " (from activity)"
 _CAP_TASK = 120
 _CAP_CMD = 200
 _CAP_SHORT = 64
@@ -550,6 +551,8 @@ def project_label(value: str, source: str, cap: int = _CAP_PROJECT) -> str:
     of an idle session (the name is cut to cap - 1 first so the marker always fits)."""
     if source == "last":
         return _s(value, cap - 1) + "~"
+    if source == "activity":  # attributed from the session's recent tool calls, not its folder
+        return _s(value, max(cap - len(ACTIVITY_MARK), 1)) + ACTIVITY_MARK
     return _s(value, cap)
 
 
