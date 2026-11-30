@@ -481,6 +481,7 @@ warning), then oldest first, and the block is capped (`max_lines`, default 8) wi
 | Rule | Listed when |
 | --- | --- |
 | stuck | a Claude session is busy, its CPU time is flat, and the session is older than `busy_minutes` (30) |
+| waiting | a session is waiting for input (`waiting  input needed`) and is older than `waiting_minutes` (30); the line reads `name waiting for input 4h25m` |
 | runaway | a process or session is at or above `cpu_pct` (85); the line gives kind, pid and CPU |
 | orphan | a shell older than `orphan_minutes` (60) whose only child is a bare `sleep` |
 | source | a source is down or stale, or its last good read is older than `stale_factor` (3) times its `interval_s` |
@@ -490,7 +491,7 @@ warning), then oldest first, and the block is capped (`max_lines`, default 8) wi
 Limits of what the snapshot knows: it records when a session process started, not when it became busy, and no
 per-session progress signal exists besides the CPU activity word. So "stuck" uses the session's age as a stand-in
 for the busy time and the line says `busy start not recorded`; a session whose CPU activity is unknown is never
-listed. Hung agents and collector stalls are not detected here: a stale collector shows as its usual banner, and
+listed. The same holds for "waiting": no waiting-since time is recorded, so session age stands in and the line says `wait start not recorded`. Hung agents and collector stalls are not detected here: a stale collector shows as its usual banner, and
 source ages are measured against the snapshot time. Thresholds live in the `[attention]` table of
 `config.example.toml`; `enabled = false` turns the block off. In the terminal UI a filter hides the
 block, and `fafo json` is unchanged (`views.json` carries `attention` and `attention_hidden`).
