@@ -7,6 +7,7 @@ import json
 from dataclasses import asdict, dataclass
 
 from ..jsonsafe import finite_copy
+from ..links import link_text
 from ..model import Snapshot
 from .view import (
     UNKNOWN,
@@ -158,7 +159,7 @@ def _session_row(n: SessionNode, indent: int = 0) -> _Row:
             n.elapsed,
             n.cpu,
             n.agent,
-            n.branch,
+            " ".join(p for p in (n.branch, link_text(n.link_issue, n.link_pr)) if p),
             n.rss,
         ],
         prefix="* " if n.is_current else "  ",
@@ -179,24 +180,28 @@ def _proc_row(p: ProcNode, indent: int, unattached: bool = False) -> _Row:
 # right after the name when the width is short.
 _N_HEAD = ["NAME", "FLAG", "STATE", "TASK", "AGE", "CPU", "MEM", "HELPERS"]
 _N_PRIO = list(_N_HEAD)
+# The LINKS column (issue, PR; #192) exists only when some session has a link, so a table
+# without links keeps its layout. It is the first column dropped when the width is short.
+_N_HEAD_LINKS = [*_N_HEAD[:4], "LINKS", *_N_HEAD[4:]]
+_N_PRIO_LINKS = [*_N_PRIO, "LINKS"]
 _MARK_HERE = "  > "
 _MARK_NONE = "    "
 
 
-def _line_row(n: SessionNode) -> _Row:
-    return _Row(
-        [
-            n.label or n.name or "-",
-            f"! {n.issue}" if n.issue else "",
-            _state(_session_state(n) or "unknown", n.stale, n.age),
-            n.task,
-            n.elapsed,
-            f"cpu {n.cpu_total}",
-            n.rss_total,
-            n.helper_text,
-        ],
-        prefix=_MARK_HERE if n.is_current else _MARK_NONE,
-    )
+def _line_row(n: SessionNode, with_links: bool = False) -> _Row:
+    cells = [
+        n.label or n.name or "-",
+        f"! {n.issue}" if n.issue else "",
+        _state(_session_state(n) or "unknown", n.stale, n.age),
+        n.task,
+        n.elapsed,
+        f"cpu {n.cpu_total}",
+        n.rss_total,
+        n.helper_text,
+    ]
+    if with_links:
+        cells.insert(4, link_text(n.link_issue, n.link_pr))
+    return _Row(cells, prefix=_MARK_HERE if n.is_current else _MARK_NONE)
 
 
 def _issue_line(p: ProcNode) -> str:
@@ -333,6 +338,7 @@ def format_table(
     lines.append("SESSIONS")
     if views.sessions:
         items: list[_Item] = []
+        with_links = any(link_text(n.link_issue, n.link_pr) for n in views.sessions)
         open_keys, note = _select_projects(views, project)
         if note:
             items.append(note)
@@ -345,14 +351,15 @@ def format_table(
             if labeled:
                 items.append(f"    MAIN {g.main}".rstrip())
             for n in members:
-                items.append(_line_row(n))
+                items.append(_line_row(n, with_links))
                 items += _child_lines(n, open_)
             if open_:
                 items += _attached_items("OTHER AI", g.other_ai, g.other_ai_hidden)
                 items += _attached_items("CI", g.ci, g.ci_hidden)
         if views.sessions_hidden:
             items.append(f"  +{views.sessions_hidden} more sessions")
-        lines += _grid(_N_HEAD, items, _N_PRIO, {"TASK"}, width)[1:]  # no header row
+        head, prio = (_N_HEAD_LINKS, _N_PRIO_LINKS) if with_links else (_N_HEAD, _N_PRIO)
+        lines += _grid(head, items, prio, {"TASK"}, width)[1:]  # no header row
     else:
         lines.append("  none")
 

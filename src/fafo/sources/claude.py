@@ -22,6 +22,7 @@ from typing import Any, Protocol
 import psutil
 
 from ..attribution import GitRunner, attribute, attribute_from_paths_why
+from ..links import branch_of, brief_refs, issue_from_branch
 from ..model import Proc, Session, Stamped
 from ..proccache import ProcCache
 from ..redact import mask_credentials, redact_argv, sanitize_text
@@ -503,6 +504,8 @@ class ClaudeSource:
             task = waiting
         else:
             task = self._label(sid, now) or waiting or (state if state in _STATES else "")
+        branch = branch_of(cwd, self.git)
+        issue, pr = brief_refs(sid, self.projects, now)
         result.sessions.append(
             Session(
                 pid=pid,
@@ -512,7 +515,7 @@ class ClaudeSource:
                 project_rule=rule,
                 task=task,
                 state=state,
-                branch="",
+                branch=branch,
                 worktree=sanitize_text(cwd, MAX_CWD) if cwd else "",
                 started=e["started_s"],
                 cpu=usage[0],
@@ -520,6 +523,8 @@ class ClaudeSource:
                 name=_label(e.get("name"), MAX_NAME),
                 address=sid,
                 project_source=source,
+                issue=issue or issue_from_branch(branch),
+                pr=pr,
             )
         )
         result.procs.extend(row for row, _ in kids)

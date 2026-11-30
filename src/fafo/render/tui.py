@@ -574,6 +574,8 @@ def build_drill_page(
         kv("pid", str(node.pid))
         kv("worktree", node.worktree or "-")
         kv("branch", node.branch or "-")
+        kv("issue link", node.link_issue or "-")
+        kv("pr link", node.link_pr or "-")
         kv("elapsed", f"{node.elapsed}   cpu {node.cpu}   mem {node.rss}")
         lines.append(("", "fg"))
         total = len(node.children) + node.children_hidden + node.collapsed

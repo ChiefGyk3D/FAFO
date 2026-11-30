@@ -290,6 +290,8 @@ class SessionNode:
     helpers_hidden: int = 0
     project_source: str = "live"
     activity: str = "unknown"
+    link_issue: str = ""  # links.py: `owner/repo#N` or `#N`; "" when none was found
+    link_pr: str = ""
     # Collapsed Sessions block (additive; the pane tolerates files without them):
     label: str = ""  # name for display; the pid is added in parentheses when two names match
     cpu_total: str = ""  # cpu of the session plus all its processes
@@ -608,6 +610,8 @@ def _session_node(
         stale=stale,
         age=(age_text(field_age) if field_age > stale_after_s else snap_age) if stale else "",
         activity=clean_activity(s.activity),
+        link_issue=_s(s.issue, _CAP_SHORT),
+        link_pr=_s(s.pr, _CAP_SHORT),
     )
 
 

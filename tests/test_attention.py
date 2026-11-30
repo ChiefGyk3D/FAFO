@@ -31,6 +31,7 @@ def sess(pid, state="busy", activity="idle", up=40 * MIN, cpu=1.0, name="alpha")
         project_rule="adapter", task="Bash: ls", state=state, branch="main",
         worktree="/work/example", started=NOW - up, cpu=cpu, rss=100 * MB,
         name=name, address=f"sid-{pid}", activity=activity,
+        issue="#1",  # linked, so the no-issue rule (#192) stays out of the other rules' tests
     )
 
 

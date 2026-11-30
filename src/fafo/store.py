@@ -467,9 +467,9 @@ _SESSION_SPEC = {
     "pid": _int, "agent": _str, "session_id": _str, "project_rule": _str, "task": _str,
     "state": _str, "branch": _str, "worktree": _str, "started": _float, "cpu": _float,
     "rss": _int, "name": _str, "address": _str, "project_source": _project_source,
-    "activity": _activity,
+    "activity": _activity, "issue": _str, "pr": _str,
 }
-_SESSION_OPTIONAL = {"name": "", "address": "", "project_source": "live", "activity": "unknown"}  # absent in older snapshots
+_SESSION_OPTIONAL = {"name": "", "address": "", "project_source": "live", "activity": "unknown", "issue": "", "pr": ""}  # absent in older snapshots
 
 
 class _Drop(Exception):

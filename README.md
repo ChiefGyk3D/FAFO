@@ -473,6 +473,20 @@ else is guessed. `fafo doctor` shows why sessions did or did not attribute as re
 with such a session carries `project_source` = `activity`, which readers that predate it refuse
 (the schema is strict), so run the collector and readers from the same release.
 
+### Issue and PR links
+
+A Claude session shows the branch of its directory and the issue and pull request it works on, in
+the table (a LINKS column, shown only when some session has a link), the terminal UI session detail
+and `views.json` (`link_issue`, `link_pr`). FAFO reads three local things and nothing else: the
+branch (one fixed `git symbolic-ref` call, no shell, a timeout, a minimal environment), lines that
+start with `issue: owner/repo#N` or `pr: owner/repo#N` in your own messages in the last 64 KB of the
+session transcript (only the matched reference is kept; a reference found once is remembered while
+the collector runs), and a number at the start of the branch name (`feat/192-links` gives `#192`).
+A pull request is shown only when a brief names it: FAFO makes no network call and reads no token,
+so it never looks a PR up. Values that do not match the strict patterns are dropped. A snapshot
+whose sessions carry links has the new `issue` and `pr` session keys, which readers that predate
+them refuse (the schema is strict), so run the collector and readers from the same release.
+
 ### Needs attention
 
 When something needs a person, `fafo table`, the Claude pane and the terminal UI (Sessions page) start with a
@@ -492,6 +506,7 @@ warning), then oldest first, and the block is capped (`max_lines`, default 8) wi
 | source | a source is down or stale, or its last good read is older than `stale_factor` (3) times its `interval_s` |
 | runner | a runner row is down (critical) or unknown |
 | quota | a quota window is at or above `quota_pct` (90); 100 is critical |
+| no-issue | a busy local Claude session whose current folder is in a repo (shown as a live repo, not `(from activity)` or last known), with CPU time moving, has no issue or PR link (see Issue and PR links); the line reads `name active with no issue linked`. Other agents are never listed; `[attention] no_issue = false` turns off only this rule |
 
 Limits of what the snapshot knows: it records when a session process started, not when it became busy, and no
 per-session progress signal exists besides the CPU activity word. So "stuck" uses the session's age as a stand-in
