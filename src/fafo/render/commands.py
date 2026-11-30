@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from ..attribution import MAX_NAME
-from ..config import load_config
+from ..config import load_reader_config
 from ..model import Session
 from ..redact import sanitize_text
 from ..store import read_snapshot
@@ -184,14 +184,14 @@ def _current_id(requested: str | None, snap: Any) -> str | None:
 
 
 def _snapshot_path(args: argparse.Namespace) -> Path:
-    cfg = load_config(args.config)  # a bad config raises ConfigError: the caller exits 2
+    cfg = load_reader_config(args.config)  # a bad config raises ConfigError: the caller exits 2
     if args.snapshot is not None:
         return args.snapshot.expanduser()
     return cfg.snapshot_path
 
 
 def _helper_policy(args: argparse.Namespace) -> HelperPolicy:
-    return policy_from_config(load_config(args.config))
+    return policy_from_config(load_reader_config(args.config))
 
 
 def _clean(text: str) -> str:

@@ -534,6 +534,27 @@ def _parse_pace(data: object) -> PacePolicy:
     return PacePolicy(enabled=enabled, **values)
 
 
+def resolve_config_path(path: Path | None) -> Path | None:
+    """The config a reader (table, tui, json, ...) uses. A given path wins. Otherwise
+    $FAFO_CONFIG, else $XDG_CONFIG_HOME/fafo/fafo.toml, else ~/.config/fafo/fafo.toml, when that
+    file exists; None (built-in defaults, no error) when it does not (#220)."""
+    if path is not None:
+        return path
+    env = os.environ.get("FAFO_CONFIG")
+    if env:
+        cand = Path(env).expanduser()
+    else:
+        xdg = os.environ.get("XDG_CONFIG_HOME")
+        base = Path(xdg) if xdg else Path.home() / ".config"
+        cand = base / "fafo" / "fafo.toml"
+    return cand if cand.is_file() else None
+
+
+def load_reader_config(path: Path | None) -> Config:
+    """load_config for the readers: one place that applies the default config location."""
+    return load_config(resolve_config_path(path))
+
+
 def load_config(path: Path | None) -> Config:
     data: dict = {}
     if path is not None:
