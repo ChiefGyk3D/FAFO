@@ -30,6 +30,7 @@ from ..config import load_reader_config
 from ..model import Session
 from ..redact import sanitize_text
 from ..store import read_snapshot
+from ..usage import read_usage, usage_path
 from .events import INTERVAL_DEFAULT, interval_arg
 from .table import format_json, format_sessions, format_table
 from .view import HelperPolicy, build_views, policy_from_config
@@ -208,8 +209,10 @@ def _emit(text: str) -> None:
 def _cmd_table(args: argparse.Namespace) -> int:
     snap = read_snapshot(_snapshot_path(args))
     sid = _current_id(args.session, snap)
+    helpers = _helper_policy(args)
+    usage = read_usage(usage_path(_snapshot_path(args)), _now()) if helpers.usage.enabled else None
     views = build_views(
-        snap, _now(), current_session_id=sid, helpers=_helper_policy(args), show_all=args.all
+        snap, _now(), current_session_id=sid, helpers=helpers, show_all=args.all, usage=usage
     )
     width = args.width if args.width is not None else default_width()
     shown = format_table(views, width, expand=args.expand, project=args.project)

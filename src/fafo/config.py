@@ -15,6 +15,7 @@ from .attention import AttentionPolicy
 from .pace import PacePolicy
 from .redact import ARGS_MODES, _secret_name
 from .repospec import valid_repo
+from .usage import UsageConfigError, UsagePolicy, parse_usage
 
 SOURCE_NAMES = (
     "host",
@@ -48,7 +49,7 @@ MAX_SHOW_VALUE_ARGS = 32
 _VALUE_FLAG = re.compile(r"-{1,2}[A-Za-z][A-Za-z0-9-]{0,30}")
 TOP_KEYS = {
     "snapshot_path", "show_args", "show_value_args", "args_mode", "sources", "aliases",
-    "collapse_helpers", "boring_procs", "attention", "pace",
+    "collapse_helpers", "boring_procs", "attention", "pace", "usage",
 }
 DEFAULT_BORING_PROCS = (
     "sleep", "tail", "bash", "sh", "zsh", "dash", "cat", "head", "wc", "grep", "timeout",
@@ -121,6 +122,7 @@ class Config:
     show_value_args: frozenset[str] = frozenset(DEFAULT_SHOW_VALUE_ARGS)
     attention: AttentionPolicy = field(default_factory=AttentionPolicy)
     pace: PacePolicy = field(default_factory=PacePolicy)
+    usage: UsagePolicy = field(default_factory=UsagePolicy)
     _alias_re: re.Pattern[str] | None = field(default=None, repr=False, compare=False)
     _alias_map: dict[str, str] = field(default_factory=dict, repr=False, compare=False)
 
@@ -594,6 +596,10 @@ def load_config(path: Path | None) -> Config:
 
     attention = _parse_attention(data.get("attention"))
     pace = _parse_pace(data.get("pace"))
+    try:
+        usage = parse_usage(data.get("usage"))
+    except UsageConfigError as exc:
+        raise ConfigError(str(exc)) from None
 
     args_mode = data.get("args_mode", "allowlist")
     if not isinstance(args_mode, str) or args_mode not in ARGS_MODES:
@@ -618,6 +624,7 @@ def load_config(path: Path | None) -> Config:
         show_value_args=show_value,
         attention=attention,
         pace=pace,
+        usage=usage,
         _alias_re=_compile_aliases(aliases),
         _alias_map=alias_map,
     )

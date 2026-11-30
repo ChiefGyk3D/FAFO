@@ -434,6 +434,13 @@ def format_table(
         if j.invalid or j.unread:
             lines.append(f"  {j.invalid} unreadable job files, {j.unread} not examined")
 
+    if views.usage:
+        lines.append("")
+        lines.append("USAGE")
+        for u in views.usage:
+            mark = {"crit": "!! ", "warn": "!  "}.get(u.level, "   ")
+            lines.append(f"{mark}{u.label}  {u.text}")
+
     if views.quota:
         lines.append("")
         lines.append(f"QUOTA {ACCOUNT_LABEL}")

@@ -336,6 +336,33 @@ enabled = true
 # pace_warn = 1.5
 #@ END example
 
+## Token usage (#195). Counts only: the collector reads the token numbers (input, output, cache
+## read, cache creation) from the transcripts of live Claude sessions and keeps one row per UTC
+## day, provider and session id in usage_days.json beside the snapshot (numbers only, 0600, at most
+## 14 days). Never prompt text, a path or message content. A USAGE block shows in the table, the
+## terminal UI and views.json only when there is data. A cap counts input + output + cache creation
+## tokens (cache reads are shown, not counted); 0 = no cap. NEEDS ATTENTION lists a session or the
+## day at cap_warn_pct (warning) and at 100 percent (critical), only when that cap is set.
+## Prices (USD per million tokens, yours: none is built in and none is fetched) add a spend
+## estimate; a price left out counts as 0. max_files_per_tick and max_bytes_per_tick bound the
+## reading per collector tick, and a scan stops starting new transcript lookups after 0.5 seconds
+## (a soft limit: checked between lookups, not inside a single filesystem call).
+#@ BEGIN example
+# [usage]
+# enabled = true
+# cap_warn_pct = 80
+# max_files_per_tick = 8
+# max_bytes_per_tick = 4194304
+#
+# [usage.claude]
+# day_cap = 20000000
+# session_cap = 5000000
+# price_input = 3.0
+# price_output = 15.0
+# price_cache_read = 0.3
+# price_cache_creation = 3.75
+#@ END example
+
 # Hostnames and IPs are replaced by these aliases before anything is written.
 [aliases]
 "ai-server.example.invalid" = "ai-server"

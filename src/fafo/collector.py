@@ -27,6 +27,7 @@ from .render.export import write_views
 from .render.view import build_views, policy_from_config
 from .source import Ctx, Source, SourceResult
 from .store import write_snapshot
+from .usage import PROVIDER_CLAUDE, USAGE_NAME, UsageMeter
 
 BACKOFF_CAP_S = 60.0
 ERROR_MAX_LEN = 200
@@ -213,6 +214,8 @@ class Collector:
         self._history = HistoryRing(
             self._store_path.with_name(HISTORY_NAME), cfg.pace, clock=clock
         )
+        # Token counts per session and day (usage.py): counts only, bounded, never raises.
+        self._usage = UsageMeter(self._store_path.with_name(USAGE_NAME), cfg.usage)
         self.views_write_failures = 0
         self._clock = clock
         self._memo = _Memo(cfg)
@@ -341,6 +344,7 @@ class Collector:
                 _log.exception("snapshot write failed")
             if snap is not None:
                 self._record_history(snap)
+                self._record_usage(snap)
             if snap is not None and self._write_views_file:
                 self._write_views(snap)
             self._stop.wait(self._tick_s)
@@ -353,6 +357,20 @@ class Collector:
         except Exception as exc:  # noqa: BLE001 - the optional history must never end the collector loop
             _log.warning("quota history failed: %s", type(exc).__name__)
 
+    def _record_usage(self, snap: Snapshot) -> None:
+        """One bounded token-count pass over the live Claude sessions' transcripts. scan() never
+        raises; this guard keeps even a bug in the lookup out of the loop."""
+        try:
+            projects = next(
+                (getattr(s.source, "projects", None) for s in self._states if s.source.name == "claude"),
+                None,
+            )
+            if projects is not None:
+                ids = [s.session_id for s in snap.sessions if s.agent == "claude"]
+                self._usage.scan(PROVIDER_CLAUDE, projects, ids, self._clock())
+        except Exception as exc:  # noqa: BLE001 - optional usage counts must never end the collector loop
+            _log.warning("usage scan failed: %s", type(exc).__name__)
+
     def _write_views(self, snap: Snapshot) -> None:
         """Write views.json from the snapshot just written. Never raises; logs no values."""
         try:
@@ -363,7 +381,10 @@ class Collector:
                 if helpers.pace.enabled
                 else None
             )
-            views = build_views(snap, now, helpers=helpers, sparks=sparks)
+            views = build_views(
+                snap, now, helpers=helpers, sparks=sparks,
+                usage=self._usage.data() if helpers.usage.enabled else None,
+            )
             write_views(self._views_path, views, snapshot=snap, generated=now)
         except Exception as exc:  # noqa: BLE001 - views are optional, the snapshot is not
             self.views_write_failures += 1

@@ -122,6 +122,8 @@ def views_to_dict(
             row.pop("windows")
         if not row["spark"]:
             row.pop("spark")
+    if not doc.get("usage"):
+        doc.pop("usage", None)  # additive key: absent unless there is token data
     doc["age_s"] = _finite(views.age_s)
     for a in doc["attention"]:
         a["age"] = _finite(a["age"]) or 0.0
@@ -243,6 +245,13 @@ def encode_bounded(doc: dict) -> bytes:
     lines = list(doc.get("attention", []))
     hidden = doc.get("attention_hidden", 0)
     minimal.update(attention=lines, attention_hidden=hidden)
+    usage = list(doc.get("usage", []))  # a few short count lines; the first to go when it is tight
+    if usage:
+        minimal["usage"] = usage
+        while usage and len(_encode(minimal)) > MAX_BYTES:
+            usage.pop()
+        if not usage:
+            minimal.pop("usage")
     while lines and len(_encode(minimal)) > MAX_BYTES:
         lines.pop()
         hidden += 1
