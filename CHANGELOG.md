@@ -7,6 +7,10 @@ release may change behavior, and the notes say so.
 
 ## [Unreleased]
 
+### Fixed
+
+- Runners (#157): every ssh call in one poll (host load, memory, disk and workers, keep-awake, status verb, status alias) now shares the one poll deadline. Each call gets only the time left, capped at the default ssh deadline, and is skipped with a per-host note when under a second remains, so one slow host can no longer overrun the poll. Nothing is retried in the same poll.
+
 ### Added
 
 - Attribution reads more of a Bash command (#203): `~/`, `$HOME/` and `${HOME}/` tokens expand with the session user's own home (`~user`, other variables and any `..` in an expanded token are refused), and relative tokens that follow a `cd` to an absolute or home-based directory in the same command resolve under it; nothing else is guessed and no shell runs. The thresholds are unchanged. `fafo doctor` adds `attribution=` reason counts (`attributed`, `no-paths`, `no-repo`, `below-min-hits`, `split-share`; codes only, no paths) to the claude line.
