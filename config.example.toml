@@ -68,6 +68,21 @@ timeout_s = 5
 # keyword phrases), so it may still show other sensitive prose on screen and in screenshots;
 # use it only if you are comfortable with that.
 # task_labels = "activity"
+## Project from activity. When a session runs from a parent folder, its group is named after
+## that folder. The collector then looks at the paths in the session's newest tool calls (read
+## from the last 64 KB of its transcript; only absolute paths are taken, nothing else is kept
+## or logged) and maps each to its repository (a worktree maps back to its main repo). If one
+## repo has at least attribution_min_hits of them and at least attribution_min_share percent of
+## the paths that sit in a repo, the session is grouped under that repo and marked
+## "(from activity)". Otherwise the folder group stays: nothing is guessed. Sessions that
+## already sit in a repo are never changed.
+## attribution_window: how many of the newest tool calls to look at (0 to 1000; 0 turns this
+## off). Default 40.
+# attribution_window = 40
+## attribution_min_hits: fewest paths a repo needs (1 to 1000). Default 3.
+# attribution_min_hits = 3
+## attribution_min_share: smallest share in percent (50 to 100). Default 70.
+# attribution_min_share = 70
 
 ## Claude quota: the 5-hour and weekly usage windows, read from a JSON cache file that another
 ## tool writes (FAFO never writes it). Off until this table exists; usage_cache is required.

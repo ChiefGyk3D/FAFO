@@ -230,4 +230,80 @@ def attribute(
     return "unknown", "cwd-name"
 
 
+MAX_WALK_UP = 8
+MAX_PATHS = 4096
+
+
+def _repo_of_dir(directory: str, git: GitRunner, now: Callable[[], float]) -> tuple[str, str] | None:
+    """(toplevel, repo name) for a directory. A linked worktree with no remote is mapped back to
+    its main repository through the common git dir, so the name is the repo's, not the worktree's."""
+    found = _lookup(directory, git, now)
+    if found is None:
+        return None
+    top, name = found
+    if name != _clean(os.path.basename(top.rstrip("/"))):
+        return found  # the name came from the remote, which every worktree shares
+    key = (id(git), "common\0" + top)
+    t = now()
+    with _cache_lock:
+        hit = _cache.get(key)
+        if hit is not None and 0 <= t - hit[0] < CACHE_TTL_S:
+            return hit[1]
+    common = git.run(["rev-parse", "--git-common-dir"], top, GIT_TIMEOUT_S)
+    result = found
+    if common and "\n" not in common and os.path.isabs(common):
+        norm = common.rstrip("/")
+        if os.path.basename(norm) == ".git":
+            main = _clean(os.path.basename(os.path.dirname(norm)))
+            if main:
+                result = (top, main)
+    with _cache_lock:
+        _cache[key] = (t, result)
+    return result
+
+
+def attribute_from_paths(
+    paths: Sequence[str],
+    *,
+    min_hits: int,
+    min_share: int,
+    git: GitRunner | None = None,
+    now: Callable[[], float] = time.monotonic,
+) -> str | None:
+    """Repo name that dominates the given absolute paths, or None when no repo does honestly.
+
+    Each path is mapped to its repo (a worktree to its main repo). Paths outside any repo are
+    not counted. A repo wins only with at least `min_hits` paths and at least `min_share`
+    percent of the paths that map to a repo; anything less returns None (nothing is guessed).
+    """
+    runner: GitRunner = git if git is not None else _DEFAULT_GIT
+    tops: dict[str, str] = {}  # toplevel -> name, reused so one repo costs a few git calls
+    counts: Counter[str] = Counter()
+    for raw in list(paths)[:MAX_PATHS]:
+        if not isinstance(raw, str) or not os.path.isabs(raw):
+            continue
+        hit = max(
+            (t for t in tops if raw == t or raw.startswith(t + "/")), key=len, default=None
+        )
+        if hit is None:
+            directory = raw if _usable_dir(raw) else os.path.dirname(raw.rstrip("/")) or "/"
+            for _ in range(MAX_WALK_UP):
+                if _usable_dir(directory) or directory == "/":
+                    break
+                directory = os.path.dirname(directory)
+            found = _repo_of_dir(directory, runner, now) if _usable_dir(directory) else None
+            if found is None:
+                continue
+            tops[found[0]] = found[1]
+            hit = found[0]
+        counts[tops[hit]] += 1
+    total = sum(counts.values())
+    if not total:
+        return None
+    name, n = counts.most_common(1)[0]
+    if n < min_hits or n * 100 < min_share * total:
+        return None
+    return name
+
+
 _DEFAULT_GIT: GitRunner = SubprocessGit()

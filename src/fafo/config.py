@@ -56,11 +56,21 @@ MAX_BORING = 64
 _PROC_NAME = re.compile(r"[A-Za-z0-9._-]{1,32}")
 SOURCE_KEYS = {"enabled", "interval_s", "timeout_s"}
 TASK_LABEL_MODES = ("off", "activity", "prompt")
+# Attribution from recent activity (sources.claude): option -> (lowest, highest, unit).
+# A window of 0 turns the feature off.
+ATTRIBUTION_LIMITS = {
+    "attribution_window": (0, 1000, "of tool calls"),
+    "attribution_min_hits": (1, 1000, "of paths"),
+    "attribution_min_share": (50, 100, "of percent"),
+}
 SECRET_WORDS = ("token", "password", "secret", "key")
 
 # Source-specific option keys, per source. Anything else is an unknown key.
 OPTION_KEYS: dict[str, frozenset[str]] = {
-    "claude": frozenset({"sessions_dir", "task_labels"}),
+    "claude": frozenset({
+        "sessions_dir", "task_labels", "attribution_window", "attribution_min_hits",
+        "attribution_min_share",
+    }),
     "claude_quota": frozenset({"usage_cache"}),
     "codex": frozenset({"active_cpu_pct", "strict_file_modes"}),
     "codex_quota": frozenset({"codex_home", "stale_after_s"}),
@@ -314,6 +324,11 @@ def _parse_options(source: str, body: dict) -> dict[str, Any]:
             out[k] = _opt_path(v, n)
         elif k == "stale_after_s":
             out[k] = _positive_number(v, n)
+        elif k in ATTRIBUTION_LIMITS:
+            lo, hi, what = ATTRIBUTION_LIMITS[k]
+            if type(v) is not int or not lo <= v <= hi:
+                raise _bad(n, f"must be a whole number {what} from {lo} to {hi}")
+            out[k] = v
         elif k == "task_labels":
             if v not in TASK_LABEL_MODES:
                 raise _bad(n, "must be one of: " + ", ".join(TASK_LABEL_MODES))

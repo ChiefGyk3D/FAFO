@@ -83,6 +83,9 @@ def _claude(scfg: SourceCfg, cfg: Config, env: Mapping[str, str]) -> Source:
         args_mode=cfg.args_mode,
         value_flags=cfg.show_value_args,
         task_labels=scfg.options.get("task_labels", "activity"),
+        attribution_window=scfg.options.get("attribution_window", 40),
+        attribution_min_hits=scfg.options.get("attribution_min_hits", 3),
+        attribution_min_share=scfg.options.get("attribution_min_share", 70),
     )
 
 
