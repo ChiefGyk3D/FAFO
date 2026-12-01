@@ -1,0 +1,160 @@
+"""Codex token totals in the usage ring (#228, feeds #195): counts only, only ever rising."""
+
+import logging
+import os
+from pathlib import Path
+
+import pytest
+
+from fafo import usage
+from fafo.collector import Collector
+from fafo.config import Config, SourceCfg
+from fafo.model import Session, Snapshot, Stamped
+from fafo.render.view import build_views
+from fafo.source import SourceResult
+from fafo.usage import UsageMeter, UsagePolicy
+
+SID = "0199aaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+SID2 = "0199aaaa-bbbb-cccc-dddd-ffffffffffff"
+T0 = 1_700_000_000.0  # 2023-11-14 UTC
+DAY0, DAY1 = "2023-11-14", "2023-11-15"
+
+
+def meter(tmp_path: Path, **kw) -> UsageMeter:
+    return UsageMeter(tmp_path / "snap" / usage.USAGE_NAME, UsagePolicy(**kw))
+
+
+def rows(m, sid=SID):
+    return {d: t for d, p, s, t in m.data().rows if p == "codex" and s == sid}
+
+
+def test_totals_become_a_row_for_today(tmp_path):
+    m = meter(tmp_path)
+    m.record("codex", [(SID, (800, 300, 200, 0))], T0)
+    assert rows(m) == {DAY0: (800, 300, 200, 0)}
+
+
+def test_a_total_that_goes_down_never_lowers_the_row(tmp_path):
+    m = meter(tmp_path)
+    m.record("codex", [(SID, (800, 300, 200, 0))], T0)
+    m.record("codex", [(SID, (10, 5, 0, 0))], T0 + 5)
+    assert rows(m) == {DAY0: (800, 300, 200, 0)}
+
+
+def test_running_total_is_not_counted_twice_across_days(tmp_path):
+    m = meter(tmp_path)
+    m.record("codex", [(SID, (1000, 100, 0, 0))], T0)
+    m.record("codex", [(SID, (1500, 400, 0, 0))], T0 + 86400)
+    assert rows(m) == {DAY0: (1000, 100, 0, 0), DAY1: (500, 300, 0, 0)}
+
+
+def test_row_survives_a_restart_and_does_not_shrink(tmp_path):
+    m = meter(tmp_path)
+    m.record("codex", [(SID, (800, 300, 200, 0))], T0)
+    m._flush(m._rows, T0)
+    again = meter(tmp_path)
+    again.record("codex", [(SID, (700, 100, 0, 0))], T0 + 20)
+    assert rows(again) == {DAY0: (800, 300, 200, 0)}
+
+
+@pytest.mark.parametrize(
+    "sid, tok",
+    [("not an id", (1, 1, 1, 1)), (SID, (True, 0, 0, 0)), (SID, (-1, 0, 0, 0)), (SID, (10**30, 0, 0, 0)),
+     (SID, ("5", 0, 0, 0)), (SID, (1, 2, 3)), (SID, None), (7, (1, 1, 1, 1)), ("", (1, 1, 1, 1))],
+)
+def test_hostile_totals_are_read_as_nothing(tmp_path, sid, tok):
+    m = meter(tmp_path)
+    m.record("codex", [(sid, tok)], T0)
+    assert m.data().rows == ()
+
+
+def test_record_never_raises_on_hostile_input(tmp_path):
+    m = meter(tmp_path)
+    m.record("codex", 5, T0)  # not iterable
+    m.record("codex", [object()], T0)
+    m.record("bad provider!", [(SID, (1, 1, 1, 1))], T0)
+    m.record("codex", [(SID, (1, 1, 1, 1))], float("nan"))
+    assert m.data().rows == ()
+
+
+def test_disabled_policy_records_nothing(tmp_path):
+    m = meter(tmp_path, enabled=False)
+    m.record("codex", [(SID, (1, 1, 1, 1))], T0)
+    assert m.data().rows == ()
+
+
+def test_session_count_is_bounded(tmp_path):
+    m = meter(tmp_path)
+    many = [(f"0199aaaa-bbbb-cccc-dddd-{n:012d}", (1, 1, 0, 0)) for n in range(usage.MAX_SESSIONS + 30)]
+    m.record("codex", many, T0)
+    assert len(m.data().rows) == usage.MAX_SESSIONS
+
+
+def test_ring_file_holds_counts_only(tmp_path):
+    m = meter(tmp_path)
+    m.record("codex", [(SID, (800, 300, 200, 0))], T0)
+    m._flush(m._rows, T0)
+    text = (tmp_path / "snap" / usage.USAGE_NAME).read_text()
+    assert "codex" in text and SID in text and "/" not in text.replace("\\/", "")
+
+
+# -- the collector feeds the meter ---------------------------------------------------------
+
+
+class Totals:
+    name = "codex_sessions"
+
+    def __init__(self, totals=None, boom=False):
+        self._totals = totals if totals is not None else [(SID, (800, 300, 200, 0))]
+        self._boom = boom
+
+    def collect(self, ctx):
+        return SourceResult()
+
+    def usage_totals(self):
+        if self._boom:
+            raise RuntimeError("no")
+        return self._totals
+
+
+def collector(tmp_path, src):
+    cfg = Config(
+        sources={src.name: SourceCfg()}, aliases={}, snapshot_path=tmp_path / "snap" / "snapshot.json",
+        show_args=set(),
+    )
+    return Collector(cfg, [src], cfg.snapshot_path, clock=lambda: T0)
+
+
+def test_collector_records_codex_totals(tmp_path):
+    col = collector(tmp_path, Totals())
+    col._record_usage(Snapshot(version=2, taken=T0, host={}))
+    assert rows(col._usage) == {DAY0: (800, 300, 200, 0)}
+
+
+def test_collector_survives_a_broken_totals_call(tmp_path, caplog):
+    col = collector(tmp_path, Totals(boom=True))
+    with caplog.at_level(logging.WARNING):
+        col._record_usage(Snapshot(version=2, taken=T0, host={}))
+    assert col._usage.data().rows == ()
+
+
+def test_collector_without_the_source_records_nothing(tmp_path):
+    class Other(Totals):
+        name = "other"
+
+    col = collector(tmp_path, Other())
+    col._record_usage(Snapshot(version=2, taken=T0, host={}))
+    assert col._usage.data().rows == ()
+
+
+def test_codex_session_gets_a_usage_line_and_the_day_total(tmp_path):
+    s = Session(pid=5, agent="codex", session_id=SID, project=Stamped("widgets", T0),
+                project_rule="cwd-git", task="codex", state="idle", branch="", worktree="",
+                started=T0 - 60, cpu=0.0, rss=1, name="codex-0199aaaa", address=SID)
+    snap = Snapshot(version=2, taken=T0, host={}, sessions=[s])
+    m = meter(tmp_path)
+    m.record("codex", [(SID, (800, 300, 200, 0))], T0)
+    v = build_views(snap, T0, usage=m.data())
+    labels = [u.label for u in v.usage]
+    assert "codex today" in labels and any(label.startswith("session codex-0199") for label in labels)
+    assert os.path  # keep the import used

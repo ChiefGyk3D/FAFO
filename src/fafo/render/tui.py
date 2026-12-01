@@ -223,6 +223,8 @@ def _session_cells(node: SessionNode, twisty: str, kids: int) -> dict[str, Cell]
         "TASK": (task, "down" if node.issue and not dim else c_main),
         "BRANCH": (node.branch, "stale" if dim else "idle"),
         "ELAPSED": (node.elapsed, c_main),
+        "MODEL": (node.model, c_main),
+        "TOKENS": (node.tokens, c_main),
         "CPU": (node.cpu_total or node.cpu, c_main),
         "MEM": (node.rss_total or node.rss, c_main),
         "HELPERS": (node.helper_text, c_main),
@@ -255,7 +257,10 @@ SESSION_COLS = [
     Col("CPU", 5, 8, right=True),
     Col("MEM", 6, 9, right=True),
     Col("HELPERS", 11, 11, right=True),
+    Col("MODEL", 16, 12),  # Codex rollout facts (#228); left out of the page when nobody has them
+    Col("TOKENS", 17, 13, right=True),
 ]
+CODEX_COLS = frozenset({"MODEL", "TOKENS"})
 PROC_COLS = [
     Col("PID", 8, 1),
     Col("SESSION", 22, 3),
@@ -388,7 +393,9 @@ def build_sessions_page(
             return " ", _session_cells(it.a, "  ", 0), False
         return " ", _proc_cells(it.a), False
 
-    return Page(SESSION_COLS, items, cells, "no sessions")
+    with_codex = any(n.model or n.tokens for n in views.sessions)
+    cols = SESSION_COLS if with_codex else [c for c in SESSION_COLS if c.head not in CODEX_COLS]
+    return Page(cols, items, cells, "no sessions")
 
 
 def build_procs_page(
@@ -577,6 +584,9 @@ def build_drill_page(
         kv("issue link", node.link_issue or "-")
         kv("pr link", node.link_pr or "-")
         kv("elapsed", f"{node.elapsed}   cpu {node.cpu}   mem {node.rss}")
+        if node.model or node.tokens:
+            kv("model", node.model or "-")
+            kv("tokens", node.tokens or "-")
         lines.append(("", "fg"))
         total = len(node.children) + node.children_hidden + node.collapsed
         lines.append((f"children ({total})", "head"))

@@ -786,6 +786,23 @@ function pviews(over: Record<string, unknown> = {}) {
   })
 }
 
+test('a Codex session line shows model and tokens, and only when some session has them', async ($, on) => {
+  await load($, on, pviews({
+    sessions: [
+      pnode(1, { agent: 'codex', state: 'busy', model: 'gpt-5 high', tokens: '1.3M tok ctx 21%' }),
+      pnode(2, { state: 'idle' }),
+    ],
+    projects: [{ name: 'alpha', summary: '2 sessions: 1 busy, 1 idle', total: 2, issue: false, pids: [1001, 1002], hidden: 0 }],
+  }))
+  const ui = await draw($, 160)
+  const codex = (await lines(ui)).find(t => /^ {2}work-1 /.test(t)) ?? ''
+  expect(codex).toContain('gpt-5 high')
+  expect(codex).toContain('1.3M tok ctx 21%')
+  await load($, on, pviews())
+  const plain = (await lines(await draw($, 160))).join('\n')
+  expect(plain).not.toContain(' tok ')
+})
+
 test('project headers, one line per session, and only the offending child', async ($, on) => {
   await load($, on, pviews())
   const ui = await draw($, 140)

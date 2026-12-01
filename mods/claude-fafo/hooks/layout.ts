@@ -240,6 +240,8 @@ const lineCols: Col[] = [
   { key: 'state', min: 5, max: 8 },
   { key: 'task', min: 10, max: 30, flex: true },
   { key: 'elapsed', min: 3, max: 8 },
+  { key: 'model', min: 8, max: 18 },
+  { key: 'tokens', min: 8, max: 17 },
   { key: 'cpu', min: 5, max: 9 },
   { key: 'rss', min: 3, max: 7 },
   { key: 'helpers', min: 9, max: 12 },
@@ -255,6 +257,8 @@ function lineCell(s: Sess, mark: string): Record<string, string> {
     cpu: s.cpuTotal ? `cpu ${s.cpuTotal}` : '',
     rss: s.rssTotal,
     helpers: s.helperText,
+    model: s.model,
+    tokens: s.tokens,
   }
 }
 
@@ -333,7 +337,8 @@ function projectBody(views: Views, projects: Project[], ownId: string | null, w:
   for (const s of views.sessions) if (s.pid !== null) byPid.set(s.pid, s)
   const listed = projects.flatMap(p => p.pids.map(pid => byPid.get(pid)).filter((s): s is Sess => !!s))
   const flagAny = listed.some(s => s.issue !== '')
-  const defs = flagAny ? lineCols : lineCols.filter(c => c.key !== 'flag')
+  const codexAny = listed.some(s => s.model !== '' || s.tokens !== '')
+  const defs = lineCols.filter(c => (flagAny || c.key !== 'flag') && (codexAny || (c.key !== 'model' && c.key !== 'tokens')))
   const avail = Math.max(1, w - 2)
   const sc = pickColumns(defs, listed.map(s => lineCell(s, '')), avail)
   const pc = pickColumns(procCols, listed.flatMap(s => s.children).map(procCell), Math.max(1, w - 4))

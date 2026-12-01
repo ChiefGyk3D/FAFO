@@ -267,6 +267,43 @@ def test_symlinked_day_directory_is_never_followed(tmp_path):
     assert match(reader(tmp_path)) is None
 
 
+def _walk_returns(monkeypatch, name):
+    """The walk reports this file although it is not a plain file by the time it is opened: a swap
+    between the directory scan and the open. The open itself must refuse it."""
+    monkeypatch.setattr(cs, "_walk_newest", lambda root, limit: [(("2026", "12", "01"), name)])
+
+
+def test_symlink_swapped_in_after_the_scan_is_refused_at_open(tmp_path, monkeypatch):
+    real = tmp_path / "elsewhere.jsonl"
+    real.write_text("\n".join(FULL) + "\n")
+    day = tmp_path / "sessions" / "2026" / "12" / "01"
+    day.mkdir(parents=True)
+    name = f"rollout-2026-12-01T10-00-00-{SID}.jsonl"
+    (day / name).symlink_to(real)
+    _walk_returns(monkeypatch, name)
+    assert match(reader(tmp_path)) is None
+
+
+def test_fifo_swapped_in_after_the_scan_does_not_hang_the_open(tmp_path, monkeypatch):
+    import threading
+
+    day = tmp_path / "sessions" / "2026" / "12" / "01"
+    day.mkdir(parents=True)
+    name = f"rollout-2026-12-01T10-00-00-{SID}.jsonl"
+    os.mkfifo(day / name)
+    _walk_returns(monkeypatch, name)
+    out = []
+    t = threading.Thread(target=lambda: out.append(match(reader(tmp_path))), daemon=True)
+    t.start()
+    t.join(3)
+    if t.is_alive():  # unblock the stuck open so the test process can end
+        fd = os.open(day / name, os.O_WRONLY | os.O_NONBLOCK)
+        os.close(fd)
+        t.join(3)
+        pytest.fail("the open of a FIFO blocked")
+    assert out == [None]
+
+
 def test_fifo_named_like_a_rollout_does_not_hang(tmp_path):
     p = tmp_path / "sessions" / "2026" / "12" / "01"
     p.mkdir(parents=True)

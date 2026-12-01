@@ -44,7 +44,7 @@ def test_codex_fields_roundtrip(tmp_path):
 
 
 def test_older_snapshot_reads_with_defaults(tmp_path):
-    path, doc = _write(tmp_path)
+    path, _doc = _write(tmp_path)
     got = read_snapshot(path).sessions[0]
     assert (got.model, got.effort, got.tokens, got.context_pct, got.task_started) == ("", "", None, None, None)
 

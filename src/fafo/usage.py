@@ -89,6 +89,7 @@ TICK_DEADLINE_S = 0.5  # discovery plus reads of one scan, on the monotonic cloc
 MIN_TICK_BYTES = 1024 * 1024  # a tick must be able to hold one maximal line
 MAX_TICK_BYTES = 64 * 1024 * 1024
 PROVIDER_CLAUDE = "claude"
+PROVIDER_CODEX = "codex"
 
 _NAME = re.compile(r"[A-Za-z0-9_.-]{1,32}")
 _DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")  # ASCII digits only: the days compare as text
@@ -147,6 +148,11 @@ def _max(a: Tokens, b: Tokens) -> Tokens:
 def counted(t: Tokens) -> int:
     """The figure a cap is compared with: input + output + cache creation."""
     return min(MAX_SUM, t[0] + t[1] + t[3])
+
+
+def tok_text(n: int) -> str:
+    """A token count for display: 512, 1.3k, 2.0M, 1.5B."""
+    return _tok(n)
 
 
 def _tok(n: int) -> str:
@@ -551,6 +557,9 @@ class UsageMeter:
         self._last_write: float | None = None  # monotonic clock; None = never written
         self._seq = 0
         self._warned = False
+        # (provider, session id) -> (UTC day, total at the start of that day, newest total): for
+        # providers that report a running total (Codex), so a day gets only what rose that day.
+        self._running: OrderedDict[tuple[str, str], tuple[str, Tokens, Tokens]] = OrderedDict()
 
     def data(self) -> UsageData:
         rows = self._rows or {}
@@ -570,11 +579,7 @@ class UsageMeter:
         today = _day_of(now)
         if not pol.enabled or today is None or _NAME.fullmatch(provider) is None:
             return
-        if self._rows is None:
-            ring = read_usage(self._path, now)
-            self._rows = {(d, p, s): t for d, p, s, t in ring.rows}
-            self._capped = set(ring.capped)
-        rows = self._rows
+        rows = self._load(now)
         sids: list[str] = []
         for s in session_ids:
             if type(s) is str and _ID.fullmatch(s) and s not in sids:
@@ -624,12 +629,67 @@ class UsageMeter:
                     if new != old:
                         rows[key] = new
                         self._dirty = True
+        self._finish(rows, now)
+
+    def _load(self, now: float) -> dict[Key, Tokens]:
+        if self._rows is None:
+            ring = read_usage(self._path, now)
+            self._rows = {(d, p, s): t for d, p, s, t in ring.rows}
+            self._capped = set(ring.capped)
+        return self._rows
+
+    def _finish(self, rows: dict[Key, Tokens], now: float) -> None:
         self._trim(rows, now, self._capped)
         mono = _mono()  # the throttle never reads the wall clock, which can step either way
         last = self._last_write
         if self._dirty and (last is None or mono < last or mono - last >= WRITE_INTERVAL_S):
             self._last_write = mono  # a failing write is throttled like a good one
             self._flush(rows, now)
+
+    def record(self, provider: str, totals: Iterable[object], now: float) -> None:
+        """One tick for a provider that reports a running total per session (Codex): each item is
+        (session id, (input, output, cache read, cache creation)). Counts only. A day's row is the
+        rise since the total first seen that day, and a row only ever grows (a total that goes
+        down is not believed). Never raises."""
+        try:
+            self._record(provider, totals, now)
+        except Exception as exc:  # noqa: BLE001 - optional feature; class name only, never a value
+            if not self._warned:
+                self._warned = True
+                _log.warning("usage: record skipped (%s)", type(exc).__name__)
+
+    def _record(self, provider: str, totals: Iterable[object], now: float) -> None:
+        pol = self._policy
+        today = _day_of(now)
+        if not pol.enabled or today is None or _NAME.fullmatch(provider) is None:
+            return
+        rows = self._load(now)
+        for n, item in enumerate(totals):
+            if n >= MAX_SESSIONS:
+                break
+            if type(item) is not tuple or len(item) != 2:
+                continue
+            sid, tok = item
+            if type(sid) is not str or _ID.fullmatch(sid) is None:
+                continue
+            if type(tok) is not tuple or len(tok) != 4 or any(
+                type(v) is not int or not 0 <= v <= MAX_TOKENS for v in tok
+            ):
+                continue
+            key = (provider, sid)
+            old = self._running.pop(key, None)
+            newest = _max(old[2], tok) if old is not None else tok
+            base = _ZERO if old is None else old[1] if old[0] == today else old[2]
+            self._running[key] = (today, base, newest)
+            while len(self._running) > MAX_FILES_CACHED:
+                self._running.popitem(last=False)
+            rkey = (today, provider, sid)
+            prev = rows.get(rkey, _ZERO)
+            new = _max(prev, _sub(newest, base))
+            if new != prev:
+                rows[rkey] = new
+                self._dirty = True
+        self._finish(rows, now)
 
     @staticmethod
     def _trim(rows: dict[Key, Tokens], now: float, capped: set[tuple[str, str]] | None = None) -> None:

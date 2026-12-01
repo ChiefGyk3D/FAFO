@@ -326,11 +326,38 @@ Each project that is open in the pane shows its labeled `MAIN`, `OTHER AI` and `
 ### Configuration
 
 FAFO needs no config file. Without one, five local sources are enabled: `host`, `claude`,
-`codex`, `gemini` and `codex_quota`. `ollama`, `runners`, `copilot`, `codex_jobs`, `ledger`, `llm_leases` and `claude_quota` are off until configured. To change
+`codex`, `gemini` and `codex_quota`. `ollama`, `runners`, `copilot`, `codex_jobs`, `codex_sessions`, `ledger`, `llm_leases` and `claude_quota` are off until configured. To change
 anything, copy `config.example.toml` somewhere and pass it with `--config PATH` to `run`,
 `doctor` or any render command; FAFO does not search for a config file on its own.
 
 Quota levels: a window's percent used is `ok` below 60, `warn` from 60 to under 85 and `crit` from 85. The Quota page and the Claude pane color rows by their worst window (default text, yellow, red in the dark theme; stale rows stay dimmed). A window with no known percent has no level and no color. The thresholds are constants in `render/view.py`, not settings.
+
+Codex sessions (`[sources.codex_sessions]`, off until configured): shows each Codex session with its project, task,
+model, effort, elapsed time, state, tokens and context fill, in `fafo table`, the terminal UI and the Claude pane,
+and attaches it to its project (the git repository of its folder) instead of UNATTACHED. A Codex process is tied to
+its rollout file (`<codex_home>/sessions/YYYY/MM/DD/rollout-*.jsonl`) by the session id from the codex-here hook
+record when there is one, else by the newest rollout whose recorded folder equals the process folder, that was written
+within `recent_s` seconds (default 3600) and not before the process started. Two processes in one folder get two
+rollouts; the `codex-code-mode-host` helper never claims one. With no match the process keeps its plain row.
+Options: `codex_home` (default `$CODEX_HOME`, else `~/.codex`), `task_labels` (`activity` default, `prompt`,
+`off`; the same masking as the Claude labels), `max_files_per_tick` (1 to 64, default 8), `max_bytes_per_tick`
+(64 KiB to 64 MiB, default 2 MiB) and `recent_s` (60 to 86400). Shown: model and effort words, running token
+total (input plus output), context fill (the last request's input plus output over the model's context window:
+an estimate) and, while a turn runs, the elapsed time since that turn started. Token counts also feed the USAGE
+block as provider `codex` (counts only; a day's row is the rise since the total first seen that day, so a restart
+on a later day can count a running session's whole total once; a total that goes down is ignored).
+Rollout files are private conversations, so the source opens everything below `codex_home` without following
+links (a symlink, FIFO or directory named like a rollout is never read; the file must be a regular file you own,
+at most 4 GiB), reads the first line and the last 256 KB of the newest files once and then only what was
+appended (a file whose device, inode, size and mtime are unchanged is not read again), and refuses lines over
+256 KB, nested deeper than 12 levels, with a duplicate key or with NaN or Infinity. A half-written last line waits
+for the next pass. It keeps the session id, a folder name, a repository name, the model and effort words, token
+counts, the context window, the turn start and one label of at most 80 characters; a folder name with a control
+character is dropped. Nothing from a file is logged or written, and no file is changed. The layout it reads is what
+Codex writes today, not a documented interface; if Codex changes it, the fields simply stay empty. The snapshot
+`sessions` rows gain optional `model`, `effort`, `tokens`, `context_pct` and `task_started` (left out of the file
+while unset; older readers refuse a snapshot that carries them, as the schema is strict) and `views.json` rows gain
+`model` and `tokens` text.
 
 Claude quota (`[sources.claude_quota]`, off until configured): shows the 5-hour and weekly usage
 windows (used percent, time to reset) in the QUOTA block. It reads `usage_cache`, a JSON file that
