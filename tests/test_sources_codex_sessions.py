@@ -1,0 +1,352 @@
+"""Codex rollout reader (#228): fields, matching, and hostile-file guards.
+
+Every fixture is hand made with invented values; no real rollout content is used. Every guard test
+below goes red when its guard is reverted (see the review notes in the commit).
+"""
+
+import json
+import logging
+import os
+import stat
+from pathlib import Path
+
+import pytest
+
+from fafo.config import SourceCfg
+from fafo.source import Ctx
+from fafo.sources import codex_sessions as cs
+from fafo.sources.codex_sessions import CodexSessionsSource, RolloutReader
+
+NOW = 1_800_000_000.0
+SID = "0199aaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+SID2 = "0199aaaa-bbbb-cccc-dddd-ffffffffffff"
+CWD = "/work/proj-one"
+CANARY = "tok" + "-" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+
+
+def ctx(now=NOW):
+    return Ctx(cfg=SourceCfg(), clock=lambda: now, log=logging.getLogger("fafo.test.cs"))
+
+
+def iso(epoch):
+    from datetime import UTC, datetime
+
+    return datetime.fromtimestamp(epoch, UTC).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
+def meta(sid=SID, cwd=CWD, repo="https://example.com/acme/widgets.git", ts=NOW - 600):
+    return json.dumps(
+        {
+            "timestamp": iso(ts),
+            "type": "session_meta",
+            "payload": {
+                "id": sid, "cwd": cwd, "timestamp": iso(ts), "source": "cli",
+                "git": {"repository_url": repo, "branch": "main"},
+            },
+        }
+    )
+
+
+def turn(model="gpt-test-1", effort="high"):
+    return json.dumps({"timestamp": iso(NOW - 500), "type": "turn_context",
+                       "payload": {"model": model, "effort": effort, "cwd": CWD}})
+
+
+def ev(kind, ts=NOW - 400, **payload):
+    return json.dumps({"timestamp": iso(ts), "type": "event_msg", "payload": {"type": kind, **payload}})
+
+
+def started(ts=NOW - 400):
+    return ev("task_started", ts, started_at=int(ts), model_context_window=200000)
+
+
+def done(ts=NOW - 100):
+    return ev("task_complete", ts, completed_at=int(ts))
+
+
+def usage(i=1000, c=200, o=300, r=50, total=None):
+    return {"input_tokens": i, "cached_input_tokens": c, "output_tokens": o,
+            "reasoning_output_tokens": r, "total_tokens": i + o if total is None else total}
+
+
+def tokens(total=None, last=None, window=200000, ts=NOW - 300):
+    return ev("token_count", ts, info={
+        "total_token_usage": total or usage(), "last_token_usage": last or usage(i=40000, o=2000),
+        "model_context_window": window})
+
+
+def tool(name="exec_command", args=None, ts=NOW - 200):
+    return json.dumps({"timestamp": iso(ts), "type": "response_item",
+                       "payload": {"type": "function_call", "name": name,
+                                   "arguments": json.dumps(args or {"command": ["git", "status"]})}})
+
+
+def prompt(text, ts=NOW - 450):
+    return ev("user_message", ts, message=text)
+
+
+def make(home, lines, name=f"rollout-2026-12-01T10-00-00-{SID}.jsonl", day="2026/12/01", mtime=NOW - 5):
+    path = Path(home) / "sessions" / day / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines) + "\n")
+    if mtime is not None:
+        os.utime(path, (mtime, mtime))
+    return path
+
+
+def reader(home, **kw):
+    kw.setdefault("task_labels", "activity")
+    return RolloutReader(Path(home), **kw)
+
+
+def match(rd, now=NOW, sid=SID, cwd=CWD, started=NOW - 900, taken=None):
+    rd.refresh(now)
+    return rd.match(sid, cwd, started, now, taken if taken is not None else set())
+
+
+FULL = [meta(), turn(), prompt("fix the widget"), started(), tool(), tokens(), done()]
+
+
+def test_fields_from_a_full_rollout(tmp_path):
+    make(tmp_path, FULL)
+    info = match(reader(tmp_path))
+    assert info is not None
+    assert info.session_id == SID and info.cwd == CWD and info.repo == "widgets"
+    assert info.model == "gpt-test-1" and info.effort == "high"
+    assert info.tokens == 1300  # input + output of the running total
+    assert info.state == "idle"  # task_complete came last
+    assert info.task_started == pytest.approx(NOW - 400)
+    assert info.ctx_pct == pytest.approx(21.0)  # (40000 + 2000) / 200000
+    assert info.task.startswith("exec_command: git")
+
+
+def test_running_task_is_busy(tmp_path):
+    make(tmp_path, [meta(), turn(), started(), tokens()])
+    assert match(reader(tmp_path)).state == "busy"
+
+
+def test_prompt_mode_label_is_masked_and_activity_mode_never_shows_it(tmp_path):
+    secret = f"fix it, the password is {CANARY}"
+    make(tmp_path, [meta(), turn(), prompt(secret), started(), tool()])
+    assert CANARY not in match(reader(tmp_path, task_labels="prompt")).task
+    info = match(reader(tmp_path, task_labels="activity"))
+    assert "fix it" not in info.task and CANARY not in info.task
+    assert match(reader(tmp_path, task_labels="off")).task == ""
+
+
+def test_match_by_cwd_when_no_session_id(tmp_path):
+    make(tmp_path, FULL)
+    rd = reader(tmp_path)
+    assert match(rd, sid=None).session_id == SID
+    assert match(rd, sid=None, cwd="/work/other") is None
+
+
+def test_cwd_match_needs_a_recent_rollout_written_after_process_start(tmp_path):
+    make(tmp_path, FULL, mtime=NOW - 100000)  # stale
+    assert match(reader(tmp_path, recent_s=3600), sid=None) is None
+    make(tmp_path, FULL, mtime=NOW - 2000)  # recent enough, but written before the process began
+    assert match(reader(tmp_path), sid=None, started=NOW - 100) is None
+
+
+def test_two_processes_in_one_folder_get_different_rollouts(tmp_path):
+    make(tmp_path, FULL)
+    make(tmp_path, [meta(sid=SID2), turn(), started()], name=f"rollout-2026-12-01T10-05-00-{SID2}.jsonl",
+         mtime=NOW - 2)
+    rd = reader(tmp_path)
+    taken: set[str] = set()
+    a = match(rd, sid=None, taken=taken)
+    taken.add(a.key)
+    b = rd.match(None, CWD, NOW - 900, NOW, taken)
+    assert {a.session_id, b.session_id} == {SID, SID2}
+
+
+def test_match_by_session_id_ignores_cwd(tmp_path):
+    make(tmp_path, FULL)
+    assert match(reader(tmp_path), cwd="/somewhere/else").session_id == SID
+
+
+def test_incremental_read_follows_a_growing_file(tmp_path):
+    path = make(tmp_path, [meta(), turn(), started()])
+    rd = reader(tmp_path)
+    assert match(rd).state == "busy"
+    with open(path, "a") as f:
+        f.write(tokens(total=usage(i=5000, o=500)) + "\n" + done() + "\n")
+    os.utime(path, (NOW - 1, NOW - 1))
+    info = match(rd)
+    assert info.state == "idle" and info.tokens == 5500
+
+
+def test_unchanged_file_is_not_read_again(tmp_path, monkeypatch):
+    make(tmp_path, FULL)
+    rd = reader(tmp_path)
+    match(rd)
+    calls = []
+    real = os.pread
+    monkeypatch.setattr(cs.os, "pread", lambda *a: calls.append(a) or real(*a))
+    rd.refresh(NOW)
+    assert calls == []
+
+
+def test_truncated_last_line_is_ignored_then_completed(tmp_path):
+    path = make(tmp_path, [meta(), turn(), started()])
+    rd = reader(tmp_path)
+    line = done()
+    with open(path, "a") as f:
+        f.write(line[: len(line) // 2])  # a half written line: no newline yet
+    os.utime(path, (NOW - 3, NOW - 3))
+    assert match(rd).state == "busy"
+    with open(path, "a") as f:
+        f.write(line[len(line) // 2:] + "\n")
+    os.utime(path, (NOW - 2, NOW - 2))
+    assert match(rd).state == "idle"
+
+
+def test_token_total_going_down_never_lowers_the_figure(tmp_path):
+    make(tmp_path, [meta(), turn(), tokens(total=usage(i=9000, o=1000)), tokens(total=usage(i=10, o=5))])
+    assert match(reader(tmp_path)).tokens == 10000
+
+
+def test_oversize_line_is_skipped_not_parsed(tmp_path, monkeypatch):
+    monkeypatch.setattr(cs, "MAX_LINE", 2000)
+    big = json.dumps({"type": "event_msg", "timestamp": iso(NOW), "payload": {
+        "type": "token_count", "pad": "x" * 5000, "info": {"total_token_usage": usage(i=777, o=0)}}})
+    make(tmp_path, [meta(), turn(), big, started()])
+    info = match(reader(tmp_path))
+    assert info is not None and info.tokens is None and info.state == "busy"
+
+
+def test_oversize_file_is_refused(tmp_path, monkeypatch):
+    make(tmp_path, FULL)
+    monkeypatch.setattr(cs, "MAX_FILE_BYTES", 100)
+    assert match(reader(tmp_path)) is None
+
+
+def test_duplicate_keys_refuse_the_line(tmp_path):
+    dup = '{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":' \
+          '{"input_tokens":1,"output_tokens":1,"total_tokens":2,"total_tokens":999999}}}}'
+    make(tmp_path, [meta(), turn(), dup])
+    assert match(reader(tmp_path)).tokens is None
+
+
+def test_nan_and_infinity_are_refused(tmp_path):
+    bad = '{"type":"event_msg","payload":{"type":"token_count","info":{"model_context_window":NaN,' \
+          '"total_token_usage":{"input_tokens":Infinity,"output_tokens":1,"total_tokens":1}}}}'
+    make(tmp_path, [meta(), turn(), bad])
+    info = match(reader(tmp_path))
+    assert info.tokens is None and info.ctx_pct is None
+
+
+def test_deep_nesting_is_refused(tmp_path):
+    deep = '{"type":"event_msg","payload":{"type":"token_count","x":' + "[" * 200 + "]" * 200 + "}}"
+    make(tmp_path, [meta(), turn(), deep, started()])
+    assert match(reader(tmp_path)).state == "busy"  # the deep line was skipped; the rest read
+
+
+def test_numbers_are_checked_bools_and_huge_ints_read_as_missing(tmp_path):
+    odd = tokens(total={"input_tokens": True, "output_tokens": 10**30, "total_tokens": "5"})
+    make(tmp_path, [meta(), turn(), odd])
+    assert match(reader(tmp_path)).tokens is None
+
+
+def test_symlinked_rollout_is_never_followed(tmp_path):
+    real = tmp_path / "elsewhere.jsonl"
+    real.write_text("\n".join(FULL) + "\n")
+    link = tmp_path / "sessions" / "2026" / "12" / "01" / f"rollout-2026-12-01T10-00-00-{SID}.jsonl"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(real)
+    assert match(reader(tmp_path)) is None
+
+
+def test_symlinked_day_directory_is_never_followed(tmp_path):
+    real = tmp_path / "realday"
+    real.mkdir()
+    (real / f"rollout-2026-12-01T10-00-00-{SID}.jsonl").write_text("\n".join(FULL) + "\n")
+    month = tmp_path / "sessions" / "2026" / "12"
+    month.mkdir(parents=True)
+    (month / "01").symlink_to(real)
+    assert match(reader(tmp_path)) is None
+
+
+def test_fifo_named_like_a_rollout_does_not_hang(tmp_path):
+    p = tmp_path / "sessions" / "2026" / "12" / "01"
+    p.mkdir(parents=True)
+    os.mkfifo(p / f"rollout-2026-12-01T10-00-00-{SID}.jsonl")
+    assert match(reader(tmp_path)) is None
+
+
+def test_file_owned_by_someone_else_is_refused(tmp_path, monkeypatch):
+    make(tmp_path, FULL)
+    monkeypatch.setattr(cs, "_euid", lambda: os.geteuid() + 1)
+    assert match(reader(tmp_path)) is None
+
+
+def test_missing_home_is_absent_not_an_error(tmp_path):
+    src = CodexSessionsSource(reader(tmp_path / "nope"))
+    assert src.collect(ctx()).status == "absent"
+
+
+def test_source_reports_ok_and_feeds_usage_totals(tmp_path):
+    make(tmp_path, FULL)
+    src = CodexSessionsSource(reader(tmp_path))
+    assert src.collect(ctx()).status is None
+    totals = src.usage_totals()
+    assert totals == [(SID, (800, 300, 200, 0))]  # uncached input, output, cached read, cache new
+
+
+@pytest.mark.parametrize(
+    "cwd",
+    ["relative/dir", "/work/a\nb", "/work/\x1b[31mred", "/work/\x00nul", "/" + "a" * 5000, 7, None, ""],
+)
+def test_hostile_cwd_never_matches_or_reaches_output(tmp_path, cwd):
+    make(tmp_path, [meta(cwd=cwd), turn(), started()])
+    rd = reader(tmp_path)
+    rd.refresh(NOW)
+    got = rd.match(SID, "/work/proj-one", NOW - 900, NOW, set())
+    assert got is None or got.cwd == ""  # an unusable cwd is dropped, the row can still match by id
+    assert rd.match(None, str(cwd) if isinstance(cwd, str) else "/x", NOW - 900, NOW, set()) is None
+
+
+def test_hostile_strings_in_model_effort_and_label_are_cleaned(tmp_path):
+    esc = "\x1b]0;pwn\x07"
+    make(tmp_path, [meta(), turn(model=esc + "m", effort="hi\ngh"), started(),
+                    tool(name=esc + "evil", args={"command": [esc + "x"]})])
+    info = match(reader(tmp_path))
+    for text in (info.model, info.effort, info.task):
+        assert "\x1b" not in text and "\x07" not in text and "\n" not in text
+
+
+def test_nothing_is_logged(tmp_path, caplog):
+    make(tmp_path, FULL)
+    caplog.set_level(logging.DEBUG)
+    match(reader(tmp_path))
+    CodexSessionsSource(reader(tmp_path)).collect(ctx())
+    text = caplog.text
+    assert str(tmp_path) not in text and "fix the widget" not in text and SID not in text
+
+
+def test_per_tick_file_cap(tmp_path):
+    for n in range(5):
+        sid = f"0199aaaa-bbbb-cccc-dddd-00000000000{n}"
+        make(tmp_path, [meta(sid=sid), turn()], name=f"rollout-2026-12-01T10-0{n}-00-{sid}.jsonl",
+             mtime=NOW - 10 + n)
+    rd = reader(tmp_path, max_files=2)
+    rd.refresh(NOW)
+    assert len(rd._files) <= 2
+
+
+def test_cache_is_bounded(tmp_path, monkeypatch):
+    monkeypatch.setattr(cs, "MAX_CACHED", 3)
+    for n in range(6):
+        sid = f"0199aaaa-bbbb-cccc-dddd-00000000000{n}"
+        make(tmp_path, [meta(sid=sid), turn()], name=f"rollout-2026-12-01T10-0{n}-00-{sid}.jsonl",
+             mtime=NOW - 10 + n)
+    rd = reader(tmp_path, max_files=6)
+    rd.refresh(NOW)
+    assert len(rd._files) <= 3
+
+
+def test_mode_of_files_is_not_changed_and_nothing_is_written(tmp_path):
+    path = make(tmp_path, FULL)
+    before = (path.read_bytes(), stat.S_IMODE(path.stat().st_mode))
+    match(reader(tmp_path))
+    assert (path.read_bytes(), stat.S_IMODE(path.stat().st_mode)) == before

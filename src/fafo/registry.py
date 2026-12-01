@@ -26,6 +26,13 @@ from .source import Source
 from .sources.claude import ClaudeSource
 from .sources.codex import CodexSource
 from .sources.codex_jobs import CodexJobsSource
+from .sources.codex_sessions import (
+    DEFAULT_MAX_BYTES,
+    DEFAULT_MAX_FILES,
+    DEFAULT_RECENT_S,
+    CodexSessionsSource,
+    RolloutReader,
+)
 from .sources.copilot import CopilotSource
 from .sources.gemini import GeminiSource
 from .sources.host import HostSource
@@ -111,6 +118,20 @@ def _codex_jobs(scfg: SourceCfg, cfg: Config, env: Mapping[str, str]) -> Source:
         window_minutes=scfg.options.get("window_minutes", 60),
         show_titles=scfg.options.get("show_titles", False),
         strict_file_modes=scfg.options.get("strict_file_modes", False),
+    )
+
+
+def _codex_sessions(scfg: SourceCfg, cfg: Config, env: Mapping[str, str]) -> Source:
+    o = scfg.options
+    home = o.get("codex_home") or env.get("CODEX_HOME") or "~/.codex"
+    return CodexSessionsSource(
+        RolloutReader(
+            _path(home),
+            task_labels=o.get("task_labels", "activity"),
+            max_files=o.get("max_files_per_tick", DEFAULT_MAX_FILES),
+            max_bytes=o.get("max_bytes_per_tick", DEFAULT_MAX_BYTES),
+            recent_s=o.get("recent_s", DEFAULT_RECENT_S),
+        )
     )
 
 
@@ -228,6 +249,7 @@ SOURCE_FACTORIES: dict[str, Factory] = {
     "claude_quota": _claude_quota,
     "codex": _codex,
     "codex_jobs": _codex_jobs,
+    "codex_sessions": _codex_sessions,
     "ledger": _ledger,
     "llm_leases": _llm_leases,
     "gemini": _gemini,
@@ -303,7 +325,19 @@ def build(
     for name, built_name in built:
         if built_name != name:
             raise ConfigError(f"sources.{name}: built a source with a different name")
+    _link_codex_sessions(res.sources)
     return res
+
+
+def _link_codex_sessions(sources: list[Source]) -> None:
+    """Hand the rollout reader of the codex_sessions source to the codex source, so the process
+    rows it finds can be tied to their sessions. Neither is required to exist."""
+    reader = next((s.reader for s in sources if isinstance(s, CodexSessionsSource)), None)
+    if reader is None:
+        return
+    for src in sources:
+        if isinstance(src, CodexSource):
+            src.attach_sessions(reader)
 
 
 def build_sources(

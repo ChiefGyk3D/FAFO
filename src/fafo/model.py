@@ -47,6 +47,15 @@ class Session:
     activity: ActivityState = "unknown"  # CPU time moving (active) or flat (idle); see activity.py
     issue: str = ""  # `owner/repo#N` or `#N` from a brief line or the branch name; see links.py
     pr: str = ""  # `owner/repo#N` named by a brief line; never looked up
+    # Codex rollout facts (#228), all optional: absent in older snapshots and left out of the file
+    # when unset. tokens is the running input plus output; context_pct is the share of the model's
+    # context window the last request filled (an estimate); task_started is the epoch start of
+    # the current or last turn.
+    model: str = ""
+    effort: str = ""
+    tokens: int | None = None
+    context_pct: float | None = None
+    task_started: float | None = None
 
 
 @dataclass

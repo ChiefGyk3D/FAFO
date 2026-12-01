@@ -105,6 +105,22 @@ def _omit_default_source(plain) -> None:
                 del s["project_source"]
 
 
+_CODEX_DEFAULTS = {"model": "", "effort": "", "tokens": None, "context_pct": None, "task_started": None}
+
+
+def _omit_default_codex(plain) -> None:
+    """Leave out the Codex rollout fields (#228) while they hold their defaults, so a snapshot
+    with no Codex session data keeps the exact key set older readers accept. A row that carries
+    them is refused by older readers by design: the schema is strict."""
+    sessions = plain.get("sessions") if isinstance(plain, dict) else None
+    if isinstance(sessions, list):
+        for s in sessions:
+            if isinstance(s, dict):
+                for k, default in _CODEX_DEFAULTS.items():
+                    if k in s and s[k] == default:
+                        del s[k]
+
+
 # Largest snapshot file the reader accepts: twice the 2 MiB export cap, since a snapshot carries
 # every source's rows before the export trims them. Anything bigger is refused unread.
 MAX_SNAPSHOT_BYTES = 4 * 1024 * 1024
@@ -125,6 +141,7 @@ def write_snapshot(
     if replaced:
         _log.warning("snapshot: sanitized %d values (nulled, dropped or truncated)", replaced)
     _omit_default_source(plain)
+    _omit_default_codex(plain)
     if plain.get("jobs") is None:
         plain.pop("jobs", None)  # additive key: absent unless a jobs source ran
     if plain.get("ledger") is None:
@@ -468,8 +485,10 @@ _SESSION_SPEC = {
     "state": _str, "branch": _str, "worktree": _str, "started": _float, "cpu": _float,
     "rss": _int, "name": _str, "address": _str, "project_source": _project_source,
     "activity": _activity, "issue": _str, "pr": _str,
+    "model": _str, "effort": _str, "tokens": _opt_int, "context_pct": _opt_float_checked,
+    "task_started": _opt_float_checked,
 }
-_SESSION_OPTIONAL = {"name": "", "address": "", "project_source": "live", "activity": "unknown", "issue": "", "pr": ""}  # absent in older snapshots
+_SESSION_OPTIONAL = {"name": "", "address": "", "project_source": "live", "activity": "unknown", "issue": "", "pr": "", **_CODEX_DEFAULTS}  # absent in older snapshots
 
 
 class _Drop(Exception):

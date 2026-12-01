@@ -27,17 +27,21 @@ import stat
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import psutil
 
 from ..activity import ActivityTracker, observe_activity
+from ..attribution import GitRunner, attribute
 from ..filemodes import here_bits_ok
 from ..model import Proc, Session, Stamped
 from ..proccache import ProcCache
 from ..redact import redact_argv, sanitize_text
 from ..source import Ctx, SourceResult
 from ..zombie import is_zombie, safe_call, zombie_name
+
+if TYPE_CHECKING:
+    from .codex_sessions import CodexInfo, RolloutReader
 
 MAX_ROWS = 128
 MAX_TABLE = 50000  # processes examined per pass
@@ -344,6 +348,47 @@ def is_codex(argv: tuple[str, ...]) -> bool:
     return runs_cli(argv, "codex")
 
 
+def _proc_cwd(entry: Entry) -> str | None:
+    """The process working folder, or None (not readable, not ours, gone, or a stub without one)."""
+    try:
+        cwd = entry.handle.cwd()
+    except (psutil.Error, OSError, ValueError, TypeError, AttributeError):
+        return None
+    return cwd if type(cwd) is str and cwd else None
+
+
+def _session_row(
+    pid: int, agent: str, sid: str, entry: Entry, cpu: float, rss: int, now: float,
+    activity: str, info: CodexInfo | None, cwd: str | None, git: GitRunner | None,
+) -> Session:
+    """One Codex session. With rollout data (`info`) the project, model, tokens and state come
+    from it; without, the row is as the hook record alone made it."""
+    project, rule, source = "", "none", "live"
+    if info is not None or cwd:
+        kw: dict[str, Any] = {} if git is None else {"git": git}
+        folder = cwd or (info.cwd if info is not None else "")
+        project, rule = attribute(folder or None, [], **kw) if folder else ("", "none")
+        if rule in ("cwd-name", "none") and info is not None and info.repo:
+            project, rule = info.repo, "adapter"
+        elif rule == "cwd-name":
+            source = "folder"
+    extra: dict[str, Any] = {}
+    if info is not None:
+        extra = {
+            "model": info.model, "effort": info.effort, "tokens": info.tokens,
+            "context_pct": info.ctx_pct, "task_started": info.task_started,
+        }
+    return Session(
+        pid=pid, agent=agent, session_id=sid,
+        project=Stamped(project, now), project_rule=rule,
+        task=(info.task if info is not None and info.task else agent),
+        state=info.state if info is not None else "unknown",
+        branch="", worktree="", started=entry.started, cpu=cpu, rss=rss,
+        name=f"{agent}-{sid[:_NAME_ID_CHARS]}", address=sid,
+        project_source=source, activity=activity, **extra,
+    )
+
+
 def default_lister() -> Iterable[Any]:
     return psutil.process_iter()
 
@@ -412,8 +457,11 @@ def collect_procs(
     here: Callable[[list[int]], list[HereRecord]] | None = None,
     now: float = 0.0,
     tracker: ActivityTracker | None = None,
+    reader: RolloutReader | None = None,
+    git: GitRunner | None = None,
 ) -> SourceResult:
     table = read_table(lister)
+    taken: set[str] = set()  # rollouts already tied to a process in this pass
     records: dict[int, HereRecord] = {}
     if here is not None:  # only the live matching processes are looked up
         live = [pid for pid in sorted(table) if match(table[pid].argv)]
@@ -451,20 +499,22 @@ def collect_procs(
         # PID reuse: the process now holding this pid (a codex process, as the match above
         # requires) must have started shortly before the hook wrote the record, and the record
         # cannot be written later than now.
-        if (
+        rec_ok = (
             rec is not None
             and rec.started_at <= now + CLOCK_SLACK_S
             and rec.started_at - MAX_HOOK_DELAY_S <= entry.started <= rec.started_at + CLOCK_SLACK_S
-        ):
-            sessions.append(
-                Session(
-                    pid=pid, agent=agent, session_id=rec.session_id,
-                    project=Stamped("", now), project_rule="none", task=agent, state="unknown",
-                    branch="", worktree="", started=entry.started, cpu=cpu, rss=rss,
-                    name=f"{agent}-{rec.session_id[:_NAME_ID_CHARS]}", address=rec.session_id,
-                    activity=activity,
-                )
-            )
+        )
+        info: CodexInfo | None = None
+        cwd: str | None = None
+        hook_sid = rec.session_id if rec_ok and rec is not None else None
+        if reader is not None and _base(entry.argv[0]) not in _CODEX_HOSTS:
+            cwd = _proc_cwd(entry)
+            info = reader.match(hook_sid, cwd, entry.started, now, taken)
+            if info is not None:
+                taken.add(info.key)
+        sid = hook_sid or (info.session_id if info is not None else None)
+        if sid is not None:
+            sessions.append(_session_row(pid, agent, sid, entry, cpu, rss, now, activity, info, cwd, git))
             if len(rows) + len(sessions) >= MAX_ROWS:
                 break
             continue
@@ -507,7 +557,11 @@ class CodexSource:
         here_dir: Path | None = None,
         tracker: ActivityTracker | None = None,
         strict_file_modes: bool = False,
+        sessions: RolloutReader | None = None,
+        git: GitRunner | None = None,
     ) -> None:
+        self._sessions = sessions
+        self._git = git
         self._strict_file_modes = strict_file_modes
         self._tracker = tracker if tracker is not None else ActivityTracker()
         self._here_dir = here_dir
@@ -517,12 +571,17 @@ class CodexSource:
         self._lister: Lister = lister if lister is not None else default_lister
         self._show_args = set(show_args or ())
 
+    def attach_sessions(self, reader: RolloutReader) -> None:
+        """Tie the processes found to their Codex rollouts (the codex_sessions source's reader)."""
+        self._sessions = reader
+
     def collect(self, ctx: Ctx) -> SourceResult:
         here_dir = self._here_dir
         strict = self._strict_file_modes
         return collect_procs(
             self._lister, is_codex, "codex", self._show_args, self._cache, args_mode=self._args_mode,
             value_flags=self._value_flags, now=ctx.clock(), tracker=self._tracker,
+            reader=self._sessions, git=self._git,
             here=(lambda pids: read_here_dir(here_dir, pids, strict)) if here_dir is not None else None,
         )
 
