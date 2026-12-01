@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import inspect
 import logging
 import os
 import threading
@@ -17,7 +18,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, get_args
+from typing import Any, Protocol, get_args
 
 from .config import Config, SourceCfg
 from .history import HISTORY_NAME, HistoryRing, read_sparks
@@ -27,7 +28,7 @@ from .render.export import write_views
 from .render.view import build_views, policy_from_config
 from .source import Ctx, Source, SourceResult
 from .store import write_snapshot
-from .usage import PROVIDER_CLAUDE, USAGE_NAME, UsageMeter
+from .usage import PROVIDER_CLAUDE, USAGE_NAME, UsageData, UsageMeter
 
 BACKOFF_CAP_S = 60.0
 ERROR_MAX_LEN = 200
@@ -192,6 +193,29 @@ class _State:
     worker: threading.Thread | None = None
 
 
+class SnapshotHook(Protocol):
+    """The on_snapshot contract: called after each snapshot with (snapshot, now) and, when [usage]
+    is enabled, the collector's frozen UsageData as the keyword `usage`. A hook that takes only
+    (snapshot, now) is still called with two arguments."""
+
+    def __call__(self, snap: Snapshot, now: float, *, usage: UsageData | None = None) -> None: ...
+
+
+def _accepts_usage(hook: Callable[..., object] | None) -> bool:
+    """True when hook can take a `usage` keyword (a named parameter or **kwargs). Read once."""
+    if hook is None:
+        return False
+    try:
+        params = inspect.signature(hook).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(
+        p.kind is p.VAR_KEYWORD
+        or (p.name == "usage" and p.kind in (p.KEYWORD_ONLY, p.POSITIONAL_OR_KEYWORD))
+        for p in params
+    )
+
+
 class Collector:
     def __init__(
         self,
@@ -203,6 +227,7 @@ class Collector:
         tick_s: float | None = None,
         views_path: Path | None = None,
         write_views_file: bool = True,
+        on_snapshot: SnapshotHook | Callable[[Snapshot, float], None] | None = None,
     ) -> None:
         self._cfg = cfg
         self._store_path = Path(store_path)
@@ -210,6 +235,10 @@ class Collector:
             Path(views_path) if views_path is not None else self._store_path.with_name("views.json")
         )
         self._write_views_file = write_views_file
+        # Optional metrics hook; see metrics_server.py. Whether it takes the usage keyword is read
+        # once here, not per tick.
+        self._on_snapshot = on_snapshot
+        self._hook_takes_usage = _accepts_usage(on_snapshot)
         # Quota history ring beside the snapshot; record() throttles itself and never raises.
         self._history = HistoryRing(
             self._store_path.with_name(HISTORY_NAME), cfg.pace, clock=clock
@@ -347,6 +376,8 @@ class Collector:
                 self._record_usage(snap)
             if snap is not None and self._write_views_file:
                 self._write_views(snap)
+            if snap is not None and self._on_snapshot is not None:
+                self._notify(snap)
             self._stop.wait(self._tick_s)
 
     def _record_history(self, snap: Snapshot) -> None:
@@ -356,6 +387,24 @@ class Collector:
             self._history.record(snap.quota, snap.host)
         except Exception as exc:  # noqa: BLE001 - the optional history must never end the collector loop
             _log.warning("quota history failed: %s", type(exc).__name__)
+
+    def _notify(self, snap: Snapshot) -> None:
+        """The optional snapshot hook. Never raises; logs the exception class only."""
+        hook = self._on_snapshot
+        if hook is None:
+            return
+        try:
+            usage = (
+                self._usage.data()
+                if self._hook_takes_usage and policy_from_config(self._cfg).usage.enabled
+                else None
+            )
+            if usage is None:
+                hook(snap, self._clock())
+            else:  # frozen UsageData: the hook's worker may keep it without racing the next tick
+                hook(snap, self._clock(), usage=usage)
+        except Exception as exc:  # noqa: BLE001 - an optional export must never end the loop
+            _log.warning("snapshot hook failed: %s", type(exc).__name__)
 
     def _record_usage(self, snap: Snapshot) -> None:
         """One bounded token-count pass over the live Claude sessions' transcripts. scan() never

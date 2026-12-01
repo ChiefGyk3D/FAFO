@@ -336,6 +336,27 @@ enabled = true
 # pace_warn = 1.5
 #@ END example
 
+## Metrics export (#196), OFF by default: nothing listens unless this table says enabled = true.
+## OpenMetrics text for Grafana or a status bar: session, process, runner and attention COUNTS,
+## quota percentages and pace, and source ages. Never a prompt, task, path, branch, command line
+## or session name. The Unix socket (metrics.sock beside the snapshot, mode 0600, in a private
+## directory) needs no token: the file mode is the access control. tcp = true adds a listener on
+## 127.0.0.1 only (there is no address option) and then REQUIRES tcp_port and token_file: a file
+## of 32 to 512 characters (A-Z a-z 0-9 . _ ~ + / = -), owned by you, mode 0600, never a symlink.
+## The token is never read from the config, argv or the environment. Generate one with
+## `umask 077; head -c 36 /dev/urandom | base64 | tr -d '\n' > ~/.config/fafo/metrics.token`.
+## Scrape with `curl --unix-socket PATH http://x/metrics` or, for TCP,
+## `curl -H "Authorization: Bearer $(cat TOKEN_FILE)" http://127.0.0.1:PORT/metrics`.
+## max_connections: simultaneous scrapers (1 to 32). timeout_s: whole-request deadline (0.2 to 30).
+# [metrics]
+# enabled = true
+# socket = true
+# tcp = false
+# tcp_port = 9109
+# token_file = "/home/you/.config/fafo/metrics.token"
+# max_connections = 4
+# timeout_s = 2
+
 ## Token usage (#195). Counts only: the collector reads the token numbers (input, output, cache
 ## read, cache creation) from the transcripts of live Claude sessions and keeps one row per UTC
 ## day, provider and session id in usage_days.json beside the snapshot (numbers only, 0600, at most

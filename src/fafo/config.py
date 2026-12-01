@@ -8,7 +8,7 @@ import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from . import activity
 from .attention import AttentionPolicy
@@ -16,6 +16,9 @@ from .pace import PacePolicy
 from .redact import ARGS_MODES, _secret_name
 from .repospec import valid_repo
 from .usage import UsageConfigError, UsagePolicy, parse_usage
+
+if TYPE_CHECKING:
+    from .metrics import MetricsCfg
 
 SOURCE_NAMES = (
     "host",
@@ -49,7 +52,7 @@ MAX_SHOW_VALUE_ARGS = 32
 _VALUE_FLAG = re.compile(r"-{1,2}[A-Za-z][A-Za-z0-9-]{0,30}")
 TOP_KEYS = {
     "snapshot_path", "show_args", "show_value_args", "args_mode", "sources", "aliases",
-    "collapse_helpers", "boring_procs", "attention", "pace", "usage",
+    "collapse_helpers", "boring_procs", "attention", "pace", "usage", "metrics",
 }
 DEFAULT_BORING_PROCS = (
     "sleep", "tail", "bash", "sh", "zsh", "dash", "cat", "head", "wc", "grep", "timeout",
@@ -122,6 +125,7 @@ class Config:
     show_value_args: frozenset[str] = frozenset(DEFAULT_SHOW_VALUE_ARGS)
     attention: AttentionPolicy = field(default_factory=AttentionPolicy)
     pace: PacePolicy = field(default_factory=PacePolicy)
+    metrics: MetricsCfg | None = None  # [metrics]; None = off (see metrics.py)
     usage: UsagePolicy = field(default_factory=UsagePolicy)
     _alias_re: re.Pattern[str] | None = field(default=None, repr=False, compare=False)
     _alias_map: dict[str, str] = field(default_factory=dict, repr=False, compare=False)
@@ -164,6 +168,7 @@ _ALLOWED_SECRET_KEYS = frozenset(
         "sources.runners.token_file",
         "sources.copilot.token_file",
         "sources.runners.hosts.key_path",
+        "metrics.token_file",
     }
 )
 
@@ -596,6 +601,9 @@ def load_config(path: Path | None) -> Config:
 
     attention = _parse_attention(data.get("attention"))
     pace = _parse_pace(data.get("pace"))
+    from .metrics import parse_metrics  # late: metrics.py imports this module
+
+    metrics = parse_metrics(data.get("metrics"))
     try:
         usage = parse_usage(data.get("usage"))
     except UsageConfigError as exc:
@@ -624,6 +632,7 @@ def load_config(path: Path | None) -> Config:
         show_value_args=show_value,
         attention=attention,
         pace=pace,
+        metrics=metrics,
         usage=usage,
         _alias_re=_compile_aliases(aliases),
         _alias_map=alias_map,
