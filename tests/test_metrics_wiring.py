@@ -379,3 +379,37 @@ def test_close_while_rendering_publishes_nothing_and_drops_the_snapshot(tmp_path
         gate.set()
         ms.build_views = orig
         pub.close()
+
+
+def _hook_calls(tmp_path, hook):
+    cfg = _usage_cfg(tmp_path)
+    col = Collector(cfg, [One()], cfg.snapshot_path, on_snapshot=hook)
+    t = _run(col)
+    return col, t
+
+
+def test_two_argument_hook_still_receives_snapshots_with_usage_enabled(tmp_path):
+    got = []
+
+    def hook(snap, now):
+        got.append(now)
+
+    col, t = _hook_calls(tmp_path, hook)
+    try:
+        assert _wait(lambda: len(got) >= 2)  # called every tick, not failing silently
+    finally:
+        col.stop()
+        t.join(5)
+
+
+def test_keyword_and_var_keyword_hooks_receive_usage(tmp_path):
+    for make in (lambda g: (lambda snap, now, usage=None: g.append(usage)),
+                 lambda g: (lambda snap, now, **kw: g.append(kw.get("usage")))):
+        got = []
+        col, t = _hook_calls(tmp_path, make(got))
+        try:
+            assert _wait(got.copy)  # a copy is truthy once the hook has run
+            assert got[0] is not None and hasattr(got[0], "rows")
+        finally:
+            col.stop()
+            t.join(5)

@@ -186,7 +186,7 @@ def render_metrics(snap: Snapshot, now: object, views: object | None = None) -> 
     out.family("fafo_procs", "Processes tracked.", [("", str(min(len(procs), _MAX_COUNT)))])
     host = snap.host if isinstance(snap.host, dict) else {}
     cpu = _number(host.get("cpu_percent"), 0.0)
-    out.family("fafo_cpu_percent", "Host CPU use in percent.", [("", cpu)] if cpu else [])
+    out.family("fafo_cpu_percent", "Host CPU use in percent.", [("", cpu)] if cpu is not None else [])
 
     used: list[tuple[str, str]] = []
     pace: list[tuple[str, str]] = []

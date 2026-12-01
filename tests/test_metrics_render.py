@@ -190,3 +190,10 @@ def test_proc_rows_past_the_cap_are_counted_as_truncated():
     text = render_metrics(_snap(procs=[proc] * (MAX_PROC_ROWS + 1)), NOW)
     assert "fafo_metrics_truncated 1\n" in text
     assert f"fafo_procs {MAX_PROC_ROWS + 1}\n" in text  # the total stays the full count
+
+
+def test_zero_and_clamped_negative_cpu_export_a_zero_sample():
+    for cpu in (0.0, 0, -3.0):
+        text = render_metrics(_snap(host={"cpu_percent": cpu}), NOW)
+        assert "fafo_cpu_percent 0\n" in text, cpu
+    assert "\nfafo_cpu_percent " not in render_metrics(_snap(host={}), NOW)
