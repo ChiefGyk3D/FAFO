@@ -407,7 +407,7 @@ def test_source_reports_ok_and_feeds_usage_totals(tmp_path):
 
 @pytest.mark.parametrize(
     "cwd",
-    ["relative/dir", "/work/a\nb", "/work/\x1b[31mred", "/work/\x00nul", "/" + "a" * 5000, 7, None, ""],
+    ["relative/dir", "/work/a\nb", "/work/\x1b[31mred", "/work/\x00nul", "/" + "a" * 5000, 7, None, "", "/work/a" + chr(0x2028) + "b", "/work/a" + chr(0x200B) + "b"],
 )
 def test_hostile_cwd_never_matches_or_reaches_output(tmp_path, cwd):
     make(tmp_path, [meta(cwd=cwd), turn(), started()])
@@ -466,7 +466,8 @@ def test_mode_of_files_is_not_changed_and_nothing_is_written(tmp_path):
 
 
 def test_first_line_must_be_session_meta(tmp_path):
-    make(tmp_path, [turn(), meta(), started()])
+    fake = json.dumps({"type": "turn_context", "payload": {"id": SID, "cwd": CWD}})  # a valid id, wrong type
+    make(tmp_path, [fake, turn(), started()])
     assert match(reader(tmp_path)) is None
 
 
