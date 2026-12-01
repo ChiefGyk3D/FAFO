@@ -12,8 +12,8 @@ from fafo.registry import build
 from fafo.source import Ctx
 from fafo.sources.codex import CodexSource
 from fafo.sources.codex_sessions import CodexSessionsSource, RolloutReader
-from tests.test_sources_codex import FakeProc
-from tests.test_sources_codex_sessions import FULL, NOW, SID, SID2, done, make, meta, started, turn
+from test_sources_codex import FakeProc
+from test_sources_codex_sessions import FULL, NOW, SID, SID2, done, make, meta, started, turn
 
 REMOTE = "https://example.com/acme/widgets.git"
 

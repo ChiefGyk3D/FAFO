@@ -8,7 +8,7 @@ import pytest
 
 from fafo.model import Session, Stamped
 from fafo.store import read_snapshot, write_snapshot
-from tests.test_store import make_snapshot
+from test_store import make_snapshot
 
 NEW = {"model", "effort", "tokens", "context_pct", "task_started"}
 OLD_TOP = {"version", "taken", "host", "sessions", "procs", "llm", "llms", "runners", "quota", "health"}
