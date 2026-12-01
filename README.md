@@ -350,8 +350,9 @@ total (input plus output), context fill (the last request's input plus output ov
 an estimate) and, while a turn runs, the elapsed time since that turn started. Token counts also feed the USAGE
 block as provider `codex` (counts only). The first total seen for a session is a baseline and counts for nothing:
 a day's row is the rise since the baseline, or since the total first seen that day, so a restart never counts a
-running session's whole lifetime total again. The cost is that tokens a session spent before the collector first saw
-it, or while the collector was stopped, are not counted. Only rollouts written within `recent_s` are considered. A
+running session's whole lifetime total again. After a restart the new rise is added to the row the day already
+holds (the row is the ring file; nothing else is stored). The cost is that tokens a session spent before the
+collector first saw it, or while the collector was stopped, are not counted. Only rollouts written within `recent_s` are considered. A
 total that goes down is ignored; input and output are checked separately, so a rise in one cannot hide a fall in the
 other.
 Rollout files are private conversations, so the source opens everything below `codex_home` without following

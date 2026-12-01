@@ -335,6 +335,32 @@ def test_byte_budget_limits_a_pass(tmp_path, monkeypatch):
     assert len(rd._infos) == 2 and all(i.state == "busy" for i in rd._infos.values())
 
 
+@pytest.mark.parametrize("max_bytes", [1, 500, 700, 1500])
+def test_a_pass_never_reads_more_than_the_byte_budget(tmp_path, monkeypatch, max_bytes):
+    monkeypatch.setattr(cs, "MAX_LINE", 400)
+    monkeypatch.setattr(cs, "TAIL_BYTES", 300)
+    monkeypatch.setattr(cs, "HEAD_SCAN", 200)
+    filler = [ev("agent_message", NOW - 450, message="x" * 60) for _ in range(40)]
+    for n, sid in enumerate((SID, SID2)):
+        make(tmp_path, [meta(sid=sid), turn(), started(), *filler, tokens(), done()],
+             name=f"rollout-2026-12-01T10-0{n}-00-{sid}.jsonl", mtime=NOW - 10 + n)
+    got = []
+    real = os.pread
+
+    def spy(fd, n, off):
+        data = real(fd, n, off)
+        got.append(len(data))
+        return data
+
+    monkeypatch.setattr(os, "pread", spy)
+    rd = reader(tmp_path, max_bytes=max_bytes)
+    for _ in range(40):
+        got.clear()
+        rd.refresh(NOW)
+        assert sum(got) <= rd._max_bytes  # the pass cap (never below one maximal line)
+    assert max_bytes < 1000 or len(rd._infos) == 2  # a roomy budget still gets everything read
+
+
 def test_long_file_is_read_from_its_head_and_tail_only(tmp_path, monkeypatch):
     monkeypatch.setattr(cs, "TAIL_BYTES", 3000)
     monkeypatch.setattr(cs, "HEAD_SCAN", 1500)

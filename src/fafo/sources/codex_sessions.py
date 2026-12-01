@@ -248,12 +248,13 @@ def _read_at(fd: int, start: int, want: int) -> bytes:
     return bytes(buf)
 
 
-def _first_line(fd: int, size: int) -> tuple[bytes, int]:
+def _first_line(fd: int, size: int, budget: int) -> tuple[bytes, int]:
     """(bytes read, index of the first newline or -1): read in small blocks, at most MAX_LINE + 1
-    bytes, and stop at the first newline."""
+    bytes and at most `budget` bytes, and stop at the first newline."""
     buf = bytearray()
-    while len(buf) <= MAX_LINE and len(buf) < size:
-        chunk = os.pread(fd, min(HEAD_BLOCK, MAX_LINE + 1 - len(buf)), len(buf))
+    cap = min(MAX_LINE + 1, budget)
+    while len(buf) < cap and len(buf) < size:
+        chunk = os.pread(fd, min(HEAD_BLOCK, cap - len(buf)), len(buf))
         if not chunk:
             break
         buf += chunk
@@ -366,11 +367,16 @@ class RolloutReader:
             _close(fd)
 
     def _read(self, fd: int, f: _F, st: os.stat_result, budget: int) -> int:
+        """Read what is new in one file within `budget` bytes in all (every read below is capped by
+        what is left); returns the bytes read. A file the budget could not finish is not marked
+        unchanged, so the next pass carries on."""
         used = 0
         size = st.st_size
         if f.head_end == 0:
-            head, nl = _first_line(fd, size)
+            head, nl = _first_line(fd, size, budget)
             used += len(head)
+            if nl < 0 and len(head) < min(MAX_LINE + 1, size):
+                return used  # the budget ran out inside the first line: try again next pass
             if nl < 0:
                 f.bad = True
             else:
@@ -384,11 +390,17 @@ class RolloutReader:
         if skip:
             pos = size - TAIL_BYTES
             if f.offset == f.head_end:  # first read of a long file: its early lines too
-                used += self._early(fd, f, min(HEAD_SCAN, pos - f.head_end), st.st_mtime)
-        want = min(size - pos, max(1, budget - used))
-        if want <= 0:
+                n = min(HEAD_SCAN, pos - f.head_end)
+                if n > budget - used - 2:
+                    return used  # not enough left for the early lines and a tail byte: next pass
+                used += self._early(fd, f, n, st.st_mtime)
+        left = budget - used - (1 if skip else 0)  # the lookbehind byte counts too
+        want = min(size - pos, left)
+        if size - pos <= 0:
             f.size, f.mtime_ns = size, st.st_mtime_ns
             return used
+        if want <= 0:
+            return used  # the budget is spent: the rest waits for the next pass
         if skip:  # one byte of lookbehind tells whether the window starts a line
             raw = _read_at(fd, pos - 1, want + 1)
             used += len(raw)

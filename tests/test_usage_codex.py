@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 
 import pytest
+from test_sources_codex_sessions import FULL, make
 
 from fafo import usage
 from fafo.collector import Collector
@@ -14,7 +15,6 @@ from fafo.render.view import build_views
 from fafo.source import SourceResult
 from fafo.sources.codex_sessions import RolloutReader
 from fafo.usage import UsageMeter, UsagePolicy
-from test_sources_codex_sessions import FULL, make
 
 SID = "0199aaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 SID2 = "0199aaaa-bbbb-cccc-dddd-ffffffffffff"
