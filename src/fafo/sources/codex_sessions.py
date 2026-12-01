@@ -583,18 +583,24 @@ class RolloutReader:
         for gap, rid, key, _info in pairs:
             gaps_of_req.setdefault(rid, []).append((gap, key))
             gaps_of_key.setdefault(key, []).append((gap, rid))
+        # A near tie is a guess, and everything that takes part in one is out: a process or rollout
+        # in an ambiguous pair is never assigned, so it cannot leave a false "remainder" match.
+        out_r: set[int] = set()
+        out_k: set[str] = set()
+        for gap, rid, key, _info in pairs:
+            if any(abs(g - gap) <= AMBIG_S for g, k in gaps_of_req[rid] if k != key) or any(
+                abs(g - gap) <= AMBIG_S for g, r in gaps_of_key[key] if r != rid
+            ):
+                out_r.add(rid)
+                out_k.add(key)
         done_r: set[int] = set()
         done_k: set[str] = set()
         for gap, rid, key, info in pairs:
-            if rid in done_r or key in done_k:
+            if rid in out_r or key in out_k or rid in done_r or key in done_k:
                 continue
             done_r.add(rid)
             done_k.add(key)
-            near = any(abs(g - gap) <= AMBIG_S for g, k in gaps_of_req[rid] if k != key) or any(
-                abs(g - gap) <= AMBIG_S for g, r in gaps_of_key[key] if r != rid
-            )
-            if not near:  # a near tie with another pair is a guess: the plain row stays
-                out[rid] = self._label(info, now)
+            out[rid] = self._label(info, now)
         return out
 
     def _label(self, info: CodexInfo, now: float) -> CodexInfo:

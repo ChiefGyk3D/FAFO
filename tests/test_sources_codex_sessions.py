@@ -178,6 +178,18 @@ def test_an_ambiguous_assignment_gives_plain_rows_not_wrong_ones(tmp_path):
     assert got == {}
 
 
+def test_an_ambiguous_pair_does_not_leave_a_false_match_for_the_remainder(tmp_path):
+    # Processes at T-100 and T-90, rollouts created at T-94 and T. Process 2 and rollout 1 are the
+    # closest pair (gap 4) but process 1 ties with it (gap 6), so neither process nor rollout 1
+    # may be used: rollout 2 must not go to process 1 (a 100 second gap) as the "remainder".
+    t = NOW - 300
+    rd = _pair_home(tmp_path, t - 94, t)
+    got = rd.assign([(1, None, CWD, t - 100), (2, None, CWD, t - 90)], NOW)
+    assert got == {}
+    got = rd.assign([(2, None, CWD, t - 90), (1, None, CWD, t - 100)], NOW)
+    assert got == {}
+
+
 def test_one_process_two_close_rollouts_is_ambiguous_but_a_clear_one_matches(tmp_path):
     rd = _pair_home(tmp_path, NOW - 601, NOW - 600)
     assert rd.assign([(1, None, CWD, NOW - 600)], NOW) == {}
