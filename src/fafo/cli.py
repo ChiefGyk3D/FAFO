@@ -81,7 +81,8 @@ def _cmd_run(args: argparse.Namespace, factories: Mapping[str, Factory] | None) 
         print(f"fafo: skipping {name}: {_safe(cfg, why)}", file=sys.stderr)
     for name, note in res.notes.items():
         print(f"fafo: {name}: {_safe(cfg, note)}", file=sys.stderr)
-    collector = Collector(cfg, res.sources, cfg.snapshot_path)
+    server, hook = _start_metrics(cfg)
+    collector = Collector(cfg, res.sources, cfg.snapshot_path, on_snapshot=hook)
 
     def on_signal(signum: int, frame: object) -> None:
         collector.stop()
@@ -92,7 +93,30 @@ def _cmd_run(args: argparse.Namespace, factories: Mapping[str, Factory] | None) 
     finally:
         for s, h in old.items():
             signal.signal(s, h)
+        if hook is not None:
+            hook.close()  # joins the publish worker
+        if server is not None:
+            server.close()
     return EXIT_OK
+
+
+def _start_metrics(cfg: Config) -> tuple[Any, Any]:
+    """(server, snapshot hook), or (None, None) when [metrics] is off or nothing could start.
+    Prints fixed words only: never the socket path, the port or the token file."""
+    if cfg.metrics is None:
+        return None, None
+    from .metrics_server import MetricsPublisher, MetricsServer, socket_path_for
+
+    server = MetricsServer(cfg.metrics, socket_path_for(cfg))
+    started = server.start()
+    for kind, up in started.items():
+        if cfg.metrics.socket if kind == "socket" else cfg.metrics.tcp:
+            word = "listening" if up else "refused (see the log)"
+            print(f"fafo: metrics {kind} listener {word}", file=sys.stderr)
+    if not any(started.values()):
+        server.close()
+        return None, None
+    return server, MetricsPublisher(cfg, server)
 
 
 # -- doctor ------------------------------------------------------------------------------------

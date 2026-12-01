@@ -1,0 +1,253 @@
+"""Optional metrics export: the [metrics] config and the OpenMetrics text built from a snapshot.
+
+OFF by default. The text carries counts, states and percentages only: never a prompt, a task, a
+path, a branch, a process command line or a session name. Every label value is either one of a
+fixed set or a short token that matches TOKEN_RE exactly; any other value drops its series.
+Every number goes through the same total helpers the views use (a huge integer, NaN, infinity or
+a bool is not a number and its sample is left out), so rendering cannot raise or emit invalid text.
+
+This module does no I/O. The listeners are in metrics_server.py.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from collections.abc import Iterable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from .config import _bad, _path_ok
+from .model import Snapshot
+from .pace import WINDOW_SECONDS, compute_pace, iter_windows, safe_str
+from .pace import _num as _pace_num
+
+TOKEN_RE = re.compile(r"[a-z0-9_-]{1,32}")
+SEVERITIES = ("crit", "warn")  # the fixed allowlist for fafo_attention_items
+MAX_SERIES_PER_FAMILY = 64
+MAX_BODY_BYTES = 256 * 1024
+# Rows examined per family, taken before any iteration, so the work does not grow with a huge or
+# hostile snapshot. Rows past a cap are counted in fafo_metrics_truncated, not examined.
+MAX_SESSION_ROWS = 2000
+MAX_RUNNER_ROWS = 256
+MAX_HEALTH_ROWS = 256
+MAX_PROC_ROWS = 5000  # rows the attention rules see; fafo_procs still counts them all
+CONTENT_TYPE = "application/openmetrics-text; version=1.0.0; charset=utf-8"
+_MAX_COUNT = 10**12
+_MAX_WINDOWS = 256
+
+# [metrics] option -> (lowest, highest, unit). Every numeric option is a plain number in range.
+METRICS_LIMITS = {
+    "tcp_port": (1024, 65535, "port"),
+    "max_connections": (1, 32, "connections"),
+    "timeout_s": (0.2, 30.0, "seconds"),
+}
+_METRICS_KEYS = frozenset({"enabled", "socket", "tcp", "token_file", *METRICS_LIMITS})
+
+
+@dataclass(frozen=True)
+class MetricsCfg:
+    """Validated [metrics]. A Config carries None when nothing is enabled. There is no bind
+    address option: TCP listens on 127.0.0.1 and nowhere else."""
+
+    enabled: bool = False
+    socket: bool = True
+    tcp: bool = False
+    tcp_port: int = 0
+    token_file: Path | None = None
+    max_connections: int = 4
+    timeout_s: float = 2.0
+
+
+def parse_metrics(data: object) -> MetricsCfg | None:
+    """None (off) for a missing table or enabled = false. Anything hostile raises ConfigError
+    only, and the error never carries the offending value."""
+    if data is None:
+        return None
+    if not isinstance(data, dict):
+        raise _bad("metrics", "must be a table")
+    for k in data:
+        if k not in _METRICS_KEYS:
+            raise _bad("metrics", f"unknown key '{safe_str(k)[:40]}'")
+    flags: dict[str, bool] = {}
+    for key, default in (("enabled", False), ("socket", True), ("tcp", False)):
+        v = data.get(key, default)
+        if not isinstance(v, bool):
+            raise _bad(f"metrics.{key}", "must be true or false")
+        flags[key] = v
+    values: dict[str, Any] = {}
+    for key, (low, high, unit) in METRICS_LIMITS.items():
+        if key not in data:
+            continue
+        v = data[key]
+        whole = key != "timeout_s"
+        ok = type(v) is int if whole else type(v) in (int, float)
+        if ok and isinstance(v, float) and not math.isfinite(v):
+            ok = False
+        if not ok or not low <= v <= high:
+            raise _bad(f"metrics.{key}", f"must be a number from {low} to {high} {unit}")
+        values[key] = v if whole else float(v)
+    token_file: Path | None = None
+    if "token_file" in data:
+        raw = data["token_file"]
+        if not _path_ok(raw) or not str(raw).startswith("/"):
+            raise _bad("metrics.token_file", "must be an absolute path")
+        token_file = Path(raw)
+    if flags["tcp"]:
+        if "tcp_port" not in values:
+            raise _bad("metrics.tcp_port", "is required when tcp is on")
+        if token_file is None:
+            raise _bad("metrics.token_file", "is required when tcp is on")
+    if not flags["enabled"]:
+        return None
+    if not flags["socket"] and not flags["tcp"]:
+        raise _bad("metrics", "enabled with neither socket nor tcp")
+    return MetricsCfg(token_file=token_file, **flags, **values)
+
+
+# -- rendering --------------------------------------------------------------------------------
+
+
+def _label(value: object) -> str | None:
+    """The value when it is a short token from the strict alphabet, else None (series dropped)."""
+    if isinstance(value, str) and TOKEN_RE.fullmatch(value):
+        return value
+    return None
+
+
+def _number(value: object, low: float | None = None, high: float | None = None) -> str | None:
+    """Text for one sample value, or None. Total: never raises, never NaN, infinity or a bool."""
+    n = _pace_num(value)
+    if n is None:
+        return None
+    if low is not None:
+        n = max(low, n)
+    if high is not None:
+        n = min(high, n)
+    if not math.isfinite(n):
+        return None
+    if n == int(n) and abs(n) < 1e15:
+        return str(int(n))
+    return repr(round(n, 3))
+
+
+class _Out:
+    def __init__(self) -> None:
+        self.lines: list[str] = []
+
+    def family(self, name: str, help_: str, samples: Iterable[tuple[str, str]]) -> None:
+        """One gauge family. samples: (label text with braces or "", value text)."""
+        self.lines.append(f"# TYPE {name} gauge")
+        self.lines.append(f"# HELP {name} {help_}")
+        for n, (labels, value) in enumerate(samples):
+            if n >= MAX_SERIES_PER_FAMILY:
+                break
+            self.lines.append(f"{name}{labels} {value}")
+
+
+def _pairs(**kv: str) -> str:
+    return "{" + ",".join(f'{k}="{v}"' for k, v in kv.items()) + "}"
+
+
+def _counts(values: Iterable[object]) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for v in values:
+        lab = _label(v)
+        if lab is None:
+            continue
+        if lab not in out and len(out) >= MAX_SERIES_PER_FAMILY:
+            continue
+        out[lab] = min(_MAX_COUNT, out.get(lab, 0) + 1)
+    return out
+
+
+def render_metrics(snap: Snapshot, now: object, views: object | None = None) -> str:
+    """OpenMetrics text for one snapshot. `views` (build_views output) adds the attention counts.
+    Total over hostile snapshot content."""
+    out = _Out()
+    cut = 0
+
+    def rows(value: object, cap: int) -> list:
+        nonlocal cut
+        if not isinstance(value, list):
+            return []
+        cut += max(0, len(value) - cap)
+        return value[:cap]
+
+    sessions = rows(snap.sessions, MAX_SESSION_ROWS)
+    out.family(
+        "fafo_sessions", "Agent sessions by state.",
+        [(_pairs(state=k), str(v)) for k, v in sorted(_counts(
+            getattr(s, "state", None) for s in sessions).items())],
+    )
+    procs = snap.procs if isinstance(snap.procs, list) else []
+    cut += max(0, len(procs) - MAX_PROC_ROWS)  # fafo_procs below stays the total count
+    out.family("fafo_procs", "Processes tracked.", [("", str(min(len(procs), _MAX_COUNT)))])
+    host = snap.host if isinstance(snap.host, dict) else {}
+    cpu = _number(host.get("cpu_percent"), 0.0)
+    out.family("fafo_cpu_percent", "Host CPU use in percent.", [("", cpu)] if cpu else [])
+
+    used: list[tuple[str, str]] = []
+    pace: list[tuple[str, str]] = []
+    try:
+        windows = list(iter_windows(snap.quota))[:_MAX_WINDOWS]
+    except Exception:  # noqa: BLE001 - a hostile quota shape means no quota series
+        windows = []
+    for prov, win, pct, resets, stale in windows:
+        p, w = _label(prov), _label(win)
+        val = _number(pct, 0.0, 100.0)
+        if p is None or w is None or val is None:
+            continue
+        used.append((_pairs(provider=p, window=w), val))
+        length = WINDOW_SECONDS.get(win)
+        if length is not None and not stale:
+            res = compute_pace(pct, resets, length)
+            ratio = _number(res.ratio, 0.0, 99.9) if res is not None else None
+            if ratio is not None:
+                pace.append((_pairs(provider=p, window=w), ratio))
+    out.family("fafo_quota_used_percent", "Quota window used, percent.", used)
+    out.family("fafo_quota_pace_ratio", "Quota used divided by window time elapsed.", pace)
+
+    sev = {s: 0 for s in SEVERITIES}
+    items = getattr(views, "attention", None)
+    if isinstance(items, list):
+        for it in items:
+            s = getattr(it, "severity", None)
+            if s in sev:
+                sev[s] += 1
+    out.family(
+        "fafo_attention_items", "NEEDS ATTENTION lines shown, by severity.",
+        [(_pairs(severity=k), str(v)) for k, v in sev.items()] if isinstance(items, list) else [],
+    )
+    runners = rows(snap.runners, MAX_RUNNER_ROWS)
+    out.family(
+        "fafo_runners", "CI runners by state.",
+        [(_pairs(state=k), str(v)) for k, v in sorted(_counts(
+            getattr(r, "state", None) for r in runners).items())],
+    )
+    now_n = _pace_num(now)
+    ages: list[tuple[str, str]] = []
+    for h in rows(snap.health, MAX_HEALTH_ROWS):
+        name = _label(getattr(h, "name", None))
+        last = _pace_num(getattr(h, "last_ok", None))
+        if name is None or last is None or last <= 0 or now_n is None:
+            continue
+        age = _number(max(0.0, now_n - last), 0.0)
+        if age is not None:
+            ages.append((_pairs(source=name), age))
+    out.family("fafo_source_age_seconds", "Seconds since each source last answered.", ages)
+    taken = _number(snap.taken, 0.0)
+    out.family(
+        "fafo_snapshot_timestamp_seconds", "Collector snapshot time, epoch seconds.",
+        [("", taken)] if taken is not None else [],
+    )
+    out.family(
+        "fafo_metrics_truncated", "Rows left unexamined because a family hit its row cap.",
+        [("", str(min(cut, _MAX_COUNT)))],
+    )
+    out.lines.append("# EOF")
+    return "\n".join(out.lines) + "\n"
+
+
+__all__ = ["CONTENT_TYPE", "MAX_BODY_BYTES", "MetricsCfg", "parse_metrics", "render_metrics"]

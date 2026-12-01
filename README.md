@@ -534,6 +534,42 @@ sparkline (`24H`) on the terminal UI Quota page. A trend arrow in the table line
 already at the width limit. Configure with `[pace]` in `config.example.toml`; `enabled = false` turns all of
 it off.
 
+### Metrics export
+
+Optional and off by default: nothing listens unless `[metrics]` sets `enabled = true` (see
+`config.example.toml`). It serves OpenMetrics text at `GET /metrics` for Grafana or a status bar:
+`fafo_sessions{state}`, `fafo_procs`, `fafo_cpu_percent`, `fafo_quota_used_percent{provider,window}`,
+`fafo_quota_pace_ratio{provider,window}` (when a pace is known), `fafo_attention_items{severity}` (the
+lines shown, so capped by `[attention] max_lines`), `fafo_runners{state}`, `fafo_source_age_seconds{source}`,
+`fafo_snapshot_timestamp_seconds` and `fafo_metrics_truncated`. Counts, states and percentages only: no prompt, task, path,
+branch, command line or session name. A label value is a fixed word or a token of `a-z0-9_-` (1 to 32
+characters); any other value drops its series. Token usage (#195) is not exported yet. The body is built
+from the snapshot the collector just wrote and held in memory; a request never reads a transcript or runs
+a command, and a render failure makes the endpoint answer 503 rather than serve a stale or broken body.
+
+Threat model. The text is low-sensitivity but still describes what your agents are doing and how hard
+your quota is being used, so it is for you alone.
+- Who can read it. The default transport is a Unix socket, `metrics.sock` beside the snapshot, mode
+  0600, in a directory that must be owned by you with no group or other permission (a looser directory
+  or a symlink as the directory refuses the listener). Only your user, and root, can connect, so no
+  token is needed. A stale socket of yours is replaced; anything else at that path, or a socket another
+  FAFO answers on, is left alone and the listener is refused.
+- Why loopback, and why a token. `tcp = true` adds a listener on `127.0.0.1` and nowhere else (there is
+  no address option; `0.0.0.0`, `::` and host names are not accepted). Loopback is reachable by every
+  local user and by any local web page that can make a request, so TCP needs a bearer token from a
+  file you name in `token_file`: a regular file owned by you, mode 0600, not a symlink, holding 32 to
+  512 characters. It is read once at start, compared in constant time, never put in argv, the
+  environment, the config or a log, and never echoed. If the file is missing or unsafe the TCP listener
+  does not start (the Unix socket is unaffected). Rotating the token needs a restart. The token travels
+  in clear text on loopback, so do not forward the port to another host without a tunnel that
+  authenticates and encrypts.
+- Limits. `GET /metrics` only (405 for other methods, 404 for other paths); a request with a body is
+  refused and never read; the request line, header bytes and header count are capped; each connection
+  has one total deadline (`timeout_s`) and is closed after one response; at most `max_connections`
+  connections and threads exist at once, and extra connections are dropped; the response is capped at
+  256 KiB. Rendering is bounded and off the collector thread: the collector only hands the newest snapshot to one worker thread through a one-slot mailbox (older unrendered snapshots are replaced, nothing queues), and the worker examines at most 2000 sessions, 256 runners and 256 source rows per snapshot; rows past a cap (processes included, past 5000) are counted in `fafo_metrics_truncated` and not examined. `fafo_procs` stays the total process count, while process-derived attention uses the bounded prefix. Usage-cap warnings (`[usage]`) reach `fafo_attention_items` through the collector's frozen usage counts, handed off with the snapshot (the usage file is not reread). `close()` stops publishing at once; its join is bounded (5 s) because a render is not provably bounded, so shutdown may abandon a slow worker, which publishes nothing. The listener threads are daemon threads.
+- Residual. The bind uses a process-wide umask for a moment, so another thread creating a file at that instant gets a stricter mode (never looser). Stale-socket cleanup at start (check, probe, then unlink), and the removal after a failed post-bind check and at close (an inode check right before the unlink), are all a stat followed by an unlink, which cannot be made atomic on a pathname: a process running as your own user can swap the entry in that gap. That same user can already kill the collector and read the socket, the token file and the snapshot, so this is documented, not claimed closed.
+
 ### Token usage
 
 A USAGE block shows token totals for the day and for each live Claude session, against caps you set. Counts

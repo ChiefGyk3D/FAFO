@@ -203,6 +203,7 @@ class Collector:
         tick_s: float | None = None,
         views_path: Path | None = None,
         write_views_file: bool = True,
+        on_snapshot: Callable[[Snapshot, float], None] | None = None,
     ) -> None:
         self._cfg = cfg
         self._store_path = Path(store_path)
@@ -210,6 +211,7 @@ class Collector:
             Path(views_path) if views_path is not None else self._store_path.with_name("views.json")
         )
         self._write_views_file = write_views_file
+        self._on_snapshot = on_snapshot  # optional metrics hook; see metrics_server.py
         # Quota history ring beside the snapshot; record() throttles itself and never raises.
         self._history = HistoryRing(
             self._store_path.with_name(HISTORY_NAME), cfg.pace, clock=clock
@@ -347,6 +349,8 @@ class Collector:
                 self._record_usage(snap)
             if snap is not None and self._write_views_file:
                 self._write_views(snap)
+            if snap is not None and self._on_snapshot is not None:
+                self._notify(snap)
             self._stop.wait(self._tick_s)
 
     def _record_history(self, snap: Snapshot) -> None:
@@ -356,6 +360,20 @@ class Collector:
             self._history.record(snap.quota, snap.host)
         except Exception as exc:  # noqa: BLE001 - the optional history must never end the collector loop
             _log.warning("quota history failed: %s", type(exc).__name__)
+
+    def _notify(self, snap: Snapshot) -> None:
+        """The optional snapshot hook. Never raises; logs the exception class only."""
+        hook = self._on_snapshot
+        if hook is None:
+            return
+        try:
+            usage = self._usage.data() if policy_from_config(self._cfg).usage.enabled else None
+            if usage is None:
+                hook(snap, self._clock())
+            else:  # frozen UsageData: the hook's worker may keep it without racing the next tick
+                hook(snap, self._clock(), usage=usage)
+        except Exception as exc:  # noqa: BLE001 - an optional export must never end the loop
+            _log.warning("snapshot hook failed: %s", type(exc).__name__)
 
     def _record_usage(self, snap: Snapshot) -> None:
         """One bounded token-count pass over the live Claude sessions' transcripts. scan() never
