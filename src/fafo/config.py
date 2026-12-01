@@ -73,7 +73,7 @@ ATTRIBUTION_LIMITS = {
 # Codex session reader (sources.codex_sessions): option -> (lowest, highest, unit).
 SESSIONS_LIMITS = {
     "max_files_per_tick": (1, 64, "of rollout files"),
-    "max_bytes_per_tick": (64 * 1024, 64 * 1024 * 1024, "of bytes"),
+    "max_bytes_per_tick": (1024 * 1024, 64 * 1024 * 1024, "of bytes"),
     "recent_s": (60, 86400, "of seconds"),
 }
 SECRET_WORDS = ("token", "password", "secret", "key")

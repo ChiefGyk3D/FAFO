@@ -341,7 +341,7 @@ within `recent_s` seconds (default 3600) and not before the process started. Two
 rollouts; the `codex-code-mode-host` helper never claims one. With no match the process keeps its plain row.
 Options: `codex_home` (default `$CODEX_HOME`, else `~/.codex`), `task_labels` (`activity` default, `prompt`,
 `off`; the same masking as the Claude labels), `max_files_per_tick` (1 to 64, default 8), `max_bytes_per_tick`
-(64 KiB to 64 MiB, default 2 MiB) and `recent_s` (60 to 86400). Shown: model and effort words, running token
+(1 MiB to 64 MiB, default 2 MiB) and `recent_s` (60 to 86400). Shown: model and effort words, running token
 total (input plus output), context fill (the last request's input plus output over the model's context window:
 an estimate) and, while a turn runs, the elapsed time since that turn started. Token counts also feed the USAGE
 block as provider `codex` (counts only; a day's row is the rise since the total first seen that day, so a restart

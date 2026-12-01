@@ -70,6 +70,7 @@ MAX_CACHED = MAX_FILES_LIMIT
 MAX_FILE_BYTES = 4 * 1024**3  # a larger file is refused unread
 TAIL_BYTES = 256 * 1024  # the first read of a long file starts this far from its end
 MAX_LINE = 256 * 1024
+HEAD_BLOCK = 8192
 MAX_TOKENS = 10**12
 MAX_WINDOW = 10**9
 MAX_EPOCH_S = 4e9
@@ -231,6 +232,21 @@ def _read_at(fd: int, start: int, want: int) -> bytes:
     return bytes(buf)
 
 
+def _first_line(fd: int, size: int) -> tuple[bytes, int]:
+    """(bytes read, index of the first newline or -1): read in small blocks, at most MAX_LINE + 1
+    bytes, and stop at the first newline."""
+    buf = bytearray()
+    while len(buf) <= MAX_LINE and len(buf) < size:
+        chunk = os.pread(fd, min(HEAD_BLOCK, MAX_LINE + 1 - len(buf)), len(buf))
+        if not chunk:
+            break
+        buf += chunk
+        nl = buf.find(b"\n")
+        if nl >= 0:
+            return bytes(buf), nl
+    return bytes(buf), -1
+
+
 class RolloutReader:
     """Bounded, read-only cache of the newest rollouts under one Codex home. Thread-safe."""
 
@@ -246,7 +262,7 @@ class RolloutReader:
         self.codex_home = Path(codex_home)
         self.task_labels = task_labels if task_labels in _tr.MODES else "off"
         self._max_files = max(1, min(int(max_files), MAX_FILES_LIMIT))
-        self._max_bytes = max(1, int(max_bytes))
+        self._max_bytes = max(MAX_LINE + 1, int(max_bytes))  # a pass must hold one maximal line
         self._recent_s = float(recent_s)
         self._files: dict[tuple[tuple[str, ...], str], _F] = {}
         self._lock = threading.Lock()
@@ -337,10 +353,9 @@ class RolloutReader:
         used = 0
         size = st.st_size
         if f.head_end == 0:
-            head = _read_at(fd, 0, min(size, MAX_LINE + 1))
+            head, nl = _first_line(fd, size)
             used += len(head)
-            nl = head.find(b"\n")
-            if nl < 0 or nl > MAX_LINE:
+            if nl < 0:
                 f.bad = True
             else:
                 self._meta(f, head[:nl])

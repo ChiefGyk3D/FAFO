@@ -237,15 +237,72 @@ def test_nan_and_infinity_are_refused(tmp_path):
 
 
 def test_deep_nesting_is_refused(tmp_path):
-    deep = '{"type":"event_msg","payload":{"type":"token_count","x":' + "[" * 200 + "]" * 200 + "}}"
+    deep = (
+        '{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":'
+        '{"input_tokens":777,"output_tokens":0}},"x":' + "[" * 200 + "]" * 200 + "}}"
+    )
     make(tmp_path, [meta(), turn(), deep, started()])
-    assert match(reader(tmp_path)).state == "busy"  # the deep line was skipped; the rest read
+    info = match(reader(tmp_path))
+    assert info.tokens is None and info.state == "busy"  # the deep line was skipped; the rest read
 
 
-def test_numbers_are_checked_bools_and_huge_ints_read_as_missing(tmp_path):
-    odd = tokens(total={"input_tokens": True, "output_tokens": 10**30, "total_tokens": "5"})
-    make(tmp_path, [meta(), turn(), odd])
+@pytest.mark.parametrize(
+    "total",
+    [
+        {"input_tokens": True, "output_tokens": 5},
+        {"input_tokens": 10, "output_tokens": 10**30},
+        {"input_tokens": "5", "output_tokens": 1},
+        {"input_tokens": -1, "output_tokens": 1},
+        {"input_tokens": 1.5, "output_tokens": 1},
+        {"input_tokens": 5},
+    ],
+)
+def test_numbers_are_checked_bools_and_huge_ints_read_as_missing(tmp_path, total):
+    make(tmp_path, [meta(), turn(), tokens(total=total)])
     assert match(reader(tmp_path)).tokens is None
+
+
+def test_byte_budget_limits_a_pass(tmp_path, monkeypatch):
+    monkeypatch.setattr(cs, "MAX_LINE", 400)
+    body = [ev("agent_message", NOW - 450, message="y" * 60) for _ in range(12)]
+    for n, sid in enumerate((SID, SID2)):
+        make(tmp_path, [meta(sid=sid), turn(), *body, started()],
+             name=f"rollout-2026-12-01T10-0{n}-00-{sid}.jsonl", mtime=NOW - 10 + n)
+    rd = reader(tmp_path, max_bytes=500)
+    rd.refresh(NOW)
+    assert len(rd._infos) == 1  # one pass could not reach the second file
+    for _ in range(30):
+        rd.refresh(NOW)
+    assert len(rd._infos) == 2 and all(i.state == "busy" for i in rd._infos.values())
+
+
+def test_long_file_is_read_from_its_tail_only(tmp_path, monkeypatch):
+    monkeypatch.setattr(cs, "TAIL_BYTES", 3000)
+    filler = [ev("agent_message", NOW - 450, message="x" * 90) for _ in range(300)]
+    path = make(tmp_path, [meta(), turn(model="early-model"), started(), *filler, tokens(), done()])
+    reads = []
+    real = os.pread
+
+    def spy(fd, n, off):
+        data = real(fd, n, off)
+        reads.append(len(data))
+        return data
+
+    monkeypatch.setattr(cs.os, "pread", spy)
+    info = match(reader(tmp_path))
+    assert info.tokens == 1300 and info.state == "idle"
+    assert info.model == ""  # the early turn context lies before the tail
+    assert sum(reads) < 12000 < path.stat().st_size  # the head block plus the tail, not the file
+
+
+def test_rewritten_or_replaced_file_starts_over(tmp_path):
+    path = make(tmp_path, [meta(), turn(model="old-model"), tokens(total=usage(i=9000, o=1000)), started()])
+    rd = reader(tmp_path)
+    assert match(rd).tokens == 10000
+    path.unlink()
+    make(tmp_path, [meta(), turn(model="new-model")])  # a new, shorter file under the same name
+    info = match(rd)
+    assert info.model == "new-model" and info.tokens is None and info.state == "unknown"
 
 
 def test_symlinked_rollout_is_never_followed(tmp_path):
@@ -292,6 +349,9 @@ def test_fifo_swapped_in_after_the_scan_does_not_hang_the_open(tmp_path, monkeyp
     name = f"rollout-2026-12-01T10-00-00-{SID}.jsonl"
     os.mkfifo(day / name)
     _walk_returns(monkeypatch, name)
+    preads = []
+    real = os.pread
+    monkeypatch.setattr(cs.os, "pread", lambda *a: preads.append(a) or real(*a))
     out = []
     t = threading.Thread(target=lambda: out.append(match(reader(tmp_path))), daemon=True)
     t.start()
@@ -301,7 +361,7 @@ def test_fifo_swapped_in_after_the_scan_does_not_hang_the_open(tmp_path, monkeyp
         os.close(fd)
         t.join(3)
         pytest.fail("the open of a FIFO blocked")
-    assert out == [None]
+    assert out == [None] and preads == []  # refused on the descriptor, never read
 
 
 def test_fifo_named_like_a_rollout_does_not_hang(tmp_path):
