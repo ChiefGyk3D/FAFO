@@ -85,7 +85,35 @@ def test_a_restart_does_not_count_the_whole_total_again(tmp_path):
     again = meter(tmp_path)
     again.record("codex", [(SID, (900, 350, 200, 0))], T0 + 20)
     again.record("codex", [(SID, (950, 360, 200, 0))], T0 + 25)
-    assert rows(again) == {DAY0: (100, 50, 0, 0)}  # the earlier row stays; the new rise (50, 10) is smaller
+    assert rows(again) == {DAY0: (150, 60, 0, 0)}  # the earlier row stays and the new rise (50, 10) adds to it
+
+
+def test_a_restart_adds_the_new_rise_to_the_earlier_one(tmp_path):
+    m = meter(tmp_path)
+    m.record("codex", [(SID, (800, 300, 200, 0))], T0)
+    m.record("codex", [(SID, (900, 350, 200, 0))], T0 + 5)  # rise (100, 50) before the restart
+    m._flush(m._rows, T0)
+    again = meter(tmp_path)
+    again.record("codex", [(SID, (900, 350, 200, 0))], T0 + 20)  # baseline after the restart
+    again.record("codex", [(SID, (1100, 450, 200, 0))], T0 + 25)  # rise (200, 100) after it
+    assert rows(again) == {DAY0: (300, 150, 0, 0)}  # the two segments add up, they do not max
+    again._flush(again._rows, T0 + 30)
+    third = meter(tmp_path)  # and a second restart keeps adding
+    third.record("codex", [(SID, (1100, 450, 200, 0))], T0 + 40)
+    third.record("codex", [(SID, (1150, 460, 200, 0))], T0 + 45)
+    assert rows(third) == {DAY0: (350, 160, 0, 0)}
+
+
+def test_a_restart_sum_is_bounded(tmp_path):
+    m = meter(tmp_path)
+    big = usage.MAX_TOKENS
+    m.record("codex", [(SID, (0, 0, 0, 0))], T0)
+    m.record("codex", [(SID, (big, 0, 0, 0))], T0 + 5)
+    m._flush(m._rows, T0)
+    again = meter(tmp_path)
+    again.record("codex", [(SID, (0, 0, 0, 0))], T0 + 20)
+    again.record("codex", [(SID, (big, 0, 0, 0))], T0 + 25)
+    assert rows(again)[DAY0][0] == min(usage.MAX_SUM, 2 * big)
 
 
 @pytest.mark.parametrize(

@@ -559,7 +559,7 @@ class UsageMeter:
         self._warned = False
         # (provider, session id) -> (UTC day, total at the start of that day, newest total): for
         # providers that report a running total (Codex), so a day gets only what rose that day.
-        self._running: OrderedDict[tuple[str, str], tuple[str, Tokens, Tokens]] = OrderedDict()
+        self._running: OrderedDict[tuple[str, str], tuple[str, Tokens, Tokens, Tokens]] = OrderedDict()
 
     def data(self) -> UsageData:
         rows = self._rows or {}
@@ -684,12 +684,16 @@ class UsageMeter:
             # only what rises after it is. (Tokens spent before this process first saw it are lost,
             # never invented.)
             base = tok if old is None else old[1] if old[0] == today else old[2]
-            self._running[key] = (today, base, newest)
-            while len(self._running) > MAX_FILES_CACHED:
-                self._running.popitem(last=False)
             rkey = (today, provider, sid)
             prev = rows.get(rkey, _ZERO)
-            new = _max(prev, _sub(newest, base))
+            # What the row already held when this process started following the session today (an
+            # earlier run's rise) is carried and the new rise is added to it; a running pair's carry
+            # never changes, so the row is carry + (newest - base) and only grows.
+            carry = prev if old is None or old[0] != today else old[3]
+            self._running[key] = (today, base, newest, carry)
+            while len(self._running) > MAX_FILES_CACHED:
+                self._running.popitem(last=False)
+            new = _max(prev, _add(carry, _sub(newest, base)))
             if new != prev:
                 rows[rkey] = new
                 self._dirty = True
