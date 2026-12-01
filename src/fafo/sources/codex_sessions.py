@@ -571,14 +571,22 @@ class RolloutReader:
             infos = sorted(self._infos.values(), key=lambda i: i.key)
         out: dict[int, CodexInfo] = {}
         by_folder: list[tuple[int, str, float]] = []
-        for rid, sid, cwd, started in reqs:  # a hook record names its rollout: no guessing
+        for rid, sid, cwd, started in reqs:  # a hook record names its rollout, but is still checked
             if type(sid) is str and _UUID.fullmatch(sid):
                 want = sid.lower()
-                cands = [i for i in infos if i.session_id == want and i.key not in used]
-                if cands:
-                    pick = max(cands, key=lambda i: (i.mtime, i.key))
-                    used.add(pick.key)
-                    out[rid] = self._label(pick, now)
+                if math.isfinite(started) and math.isfinite(now):
+                    # The same tests as a folder match (created time known and near the process
+                    # start, written recently, not before the start). Two plausible claimants of one
+                    # id are a guess, never settled by mtime, and a copy already taken counts too.
+                    cands = [
+                        i for i in infos
+                        if i.session_id == want and i.created is not None
+                        and 0 <= now - i.mtime <= self._recent_s and i.mtime >= started - START_SLACK_S
+                        and abs(i.created - started) <= MAX_START_GAP_S
+                    ]
+                    if len(cands) == 1 and cands[0].key not in used:
+                        used.add(cands[0].key)
+                        out[rid] = self._label(cands[0], now)
                 continue
             folder = _clean_cwd(cwd)
             if folder and math.isfinite(started) and math.isfinite(now):

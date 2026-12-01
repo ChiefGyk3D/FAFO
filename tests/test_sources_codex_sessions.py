@@ -218,7 +218,7 @@ def test_one_process_two_close_rollouts_is_ambiguous_but_a_clear_one_matches(tmp
 
 def test_a_hook_id_request_keeps_its_rollout_from_a_folder_request(tmp_path):
     rd = _pair_home(tmp_path, NOW - 800, NOW - 790)
-    got = rd.assign([(1, None, CWD, NOW - 795), (2, SID, "/elsewhere", NOW - 310)], NOW)
+    got = rd.assign([(1, None, CWD, NOW - 795), (2, SID, "/elsewhere", NOW - 800)], NOW)
     assert got[2].session_id == SID  # by id
     assert got[1].session_id == SID2  # SID is taken, so the folder request takes the other
 
@@ -229,6 +229,66 @@ def test_a_taken_rollout_is_skipped(tmp_path):
     assert first.session_id == SID2
     other = rd.match(None, CWD, NOW - 770, NOW, {first.key})
     assert other.session_id == SID
+
+
+def _dup(tmp_path, *, ts, mtime, name):
+    make(tmp_path, [meta(ts=ts), turn(), started()], name=name, day="2026/12/01", mtime=mtime)
+
+
+GENUINE = f"rollout-2026-12-01T10-00-00-{SID}.jsonl"
+OTHER = f"rollout-2026-12-01T10-30-00-{SID}.jsonl"
+
+
+def test_a_hook_id_match_needs_a_rollout_created_near_the_process_start(tmp_path):
+    for ts in (NOW - 605 - 3600, NOW + 3600):  # far before the start, and in the future
+        for p in tmp_path.glob("**/*.jsonl"):
+            p.unlink()
+        _dup(tmp_path, ts=ts, mtime=NOW - 5, name=GENUINE)
+        assert match(reader(tmp_path)) is None
+
+
+def test_a_hook_id_match_needs_a_created_time(tmp_path):
+    first = json.loads(meta())
+    del first["timestamp"]
+    make(tmp_path, [json.dumps(first), turn(), started()], mtime=NOW - 5)
+    assert match(reader(tmp_path)) is None
+
+
+def test_a_hook_id_match_needs_a_recent_rollout(tmp_path):
+    _dup(tmp_path, ts=NOW - 600, mtime=NOW - 100_000, name=GENUINE)
+    assert match(reader(tmp_path)) is None
+    for p in tmp_path.glob("**/*.jsonl"):
+        p.unlink()
+    _dup(tmp_path, ts=NOW - 600, mtime=NOW + 5_000, name=GENUINE)  # written in the future
+    assert match(reader(tmp_path)) is None
+
+
+def test_a_stale_duplicate_of_the_hook_id_does_not_win_by_mtime(tmp_path):
+    _dup(tmp_path, ts=NOW - 600, mtime=NOW - 20, name=GENUINE)
+    _dup(tmp_path, ts=NOW - 90_000, mtime=NOW - 5, name=OTHER)  # newer mtime, created long ago
+    assert match(reader(tmp_path)).key.endswith(GENUINE)
+
+
+def test_two_plausible_rollouts_with_one_hook_id_give_a_plain_row(tmp_path):
+    _dup(tmp_path, ts=NOW - 600, mtime=NOW - 20, name=GENUINE)
+    _dup(tmp_path, ts=NOW - 590, mtime=NOW - 5, name=OTHER)
+    rd = reader(tmp_path)
+    assert match(rd) is None
+    assert rd.assign([(1, SID, CWD, NOW - 605)], NOW) == {}
+
+
+def test_a_duplicate_stays_ambiguous_when_one_copy_is_already_taken(tmp_path):
+    _dup(tmp_path, ts=NOW - 600, mtime=NOW - 20, name=GENUINE)
+    _dup(tmp_path, ts=NOW - 590, mtime=NOW - 5, name=OTHER)
+    rd = reader(tmp_path)
+    rd.refresh(NOW)
+    taken = {i.key for i in rd._infos.values() if i.key.endswith(OTHER)}
+    assert rd.match(SID, CWD, NOW - 605, NOW, taken) is None
+
+
+def test_a_single_genuine_hook_match_still_works(tmp_path):
+    _dup(tmp_path, ts=NOW - 600, mtime=NOW - 5, name=GENUINE)
+    assert match(reader(tmp_path)).session_id == SID
 
 
 def test_match_by_session_id_ignores_cwd(tmp_path):
@@ -564,9 +624,9 @@ def test_hostile_cwd_never_matches_or_reaches_output(tmp_path, cwd):
     make(tmp_path, [meta(cwd=cwd), turn(), started()])
     rd = reader(tmp_path)
     rd.refresh(NOW)
-    got = rd.match(SID, "/work/proj-one", NOW - 900, NOW, set())
+    got = rd.match(SID, "/work/proj-one", NOW - 605, NOW, set())
     assert got is None or got.cwd == ""  # an unusable cwd is dropped, the row can still match by id
-    assert rd.match(None, str(cwd) if isinstance(cwd, str) else "/x", NOW - 900, NOW, set()) is None
+    assert rd.match(None, str(cwd) if isinstance(cwd, str) else "/x", NOW - 605, NOW, set()) is None
 
 
 def test_hostile_strings_in_model_effort_and_label_are_cleaned(tmp_path):

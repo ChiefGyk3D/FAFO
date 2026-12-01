@@ -67,7 +67,7 @@ def source(home, procs, **kw):
 
 def test_process_attaches_to_its_project_by_folder(tmp_path, proj):
     make(tmp_path / "home", rollout_lines(proj))
-    res = source(tmp_path / "home", [CwdProc(50, 1, ["codex"], started=NOW - 900, cwd=proj)]).collect(ctx())
+    res = source(tmp_path / "home", [CwdProc(50, 1, ["codex"], started=NOW - 605, cwd=proj)]).collect(ctx())
     assert res.procs == [] and len(res.sessions) == 1
     s = res.sessions[0]
     assert (s.agent, s.pid, s.session_id) == ("codex", 50, SID)
@@ -79,28 +79,28 @@ def test_process_attaches_to_its_project_by_folder(tmp_path, proj):
 
 def test_no_matching_rollout_keeps_the_plain_process_row(tmp_path, proj):
     make(tmp_path / "home", rollout_lines("/somewhere/else"))
-    res = source(tmp_path / "home", [CwdProc(50, 1, ["codex"], started=NOW - 900, cwd=proj)]).collect(ctx())
+    res = source(tmp_path / "home", [CwdProc(50, 1, ["codex"], started=NOW - 605, cwd=proj)]).collect(ctx())
     assert res.sessions == [] and [p.pid for p in res.procs] == [50]
 
 
 def test_unreadable_process_folder_keeps_the_plain_row(tmp_path, proj):
     make(tmp_path / "home", rollout_lines(proj))
     err = psutil.AccessDenied(50)
-    res = source(tmp_path / "home", [CwdProc(50, 1, ["codex"], started=NOW - 900, cwd_error=err)]).collect(ctx())
+    res = source(tmp_path / "home", [CwdProc(50, 1, ["codex"], started=NOW - 605, cwd_error=err)]).collect(ctx())
     assert res.sessions == [] and len(res.procs) == 1
 
 
 def test_process_without_a_cwd_method_is_still_a_plain_row(tmp_path, proj):
     make(tmp_path / "home", rollout_lines(proj))
-    res = source(tmp_path / "home", [FakeProc(50, 1, ["codex"], started=NOW - 900)]).collect(ctx())
+    res = source(tmp_path / "home", [FakeProc(50, 1, ["codex"], started=NOW - 605)]).collect(ctx())
     assert res.sessions == [] and len(res.procs) == 1
 
 
 def test_helper_host_process_does_not_claim_a_rollout(tmp_path, proj):
     make(tmp_path / "home", rollout_lines(proj))
     procs = [
-        CwdProc(49, 1, ["codex-code-mode-host"], started=NOW - 900, cwd=proj),
-        CwdProc(50, 1, ["codex"], started=NOW - 900, cwd=proj),
+        CwdProc(49, 1, ["codex-code-mode-host"], started=NOW - 605, cwd=proj),
+        CwdProc(50, 1, ["codex"], started=NOW - 605, cwd=proj),
     ]
     res = source(tmp_path / "home", procs).collect(ctx())
     assert [s.pid for s in res.sessions] == [50] and [p.pid for p in res.procs] == [49]
@@ -137,7 +137,7 @@ def test_repo_name_from_rollout_when_the_folder_is_not_a_repo(tmp_path, proj):
         def run(self, args, cwd, timeout):
             return None
 
-    src = CodexSource(lister=lambda: [CwdProc(50, 1, ["codex"], started=NOW - 900, cwd=proj)],
+    src = CodexSource(lister=lambda: [CwdProc(50, 1, ["codex"], started=NOW - 605, cwd=proj)],
                       sessions=rd, git=NoRepo())
     s = src.collect(ctx()).sessions[0]
     assert s.project.value == "widgets" and s.project_rule == "adapter"
@@ -149,11 +149,11 @@ def test_hook_record_ties_the_process_by_id_even_in_another_folder(tmp_path, pro
     here = tmp_path / "state" / "codex-here"
     here.mkdir(parents=True, mode=0o700)
     rec = here / "50.json"
-    rec.write_text(json.dumps({"session_id": SID, "ppid": 50, "started_at": float(NOW - 890)}))
+    rec.write_text(json.dumps({"session_id": SID, "ppid": 50, "started_at": float(NOW - 595)}))
     os.chmod(rec, 0o600)
     rd = RolloutReader(home)
     rd.refresh(NOW)
-    src = CodexSource(lister=lambda: [CwdProc(50, 1, ["codex"], started=NOW - 900, cwd=proj)],
+    src = CodexSource(lister=lambda: [CwdProc(50, 1, ["codex"], started=NOW - 605, cwd=proj)],
                       sessions=rd, git=FakeGit(), here_dir=here)
     res = src.collect(ctx())
     assert [s.session_id for s in res.sessions] == [SID] and res.sessions[0].model == "gpt-test-1"
@@ -161,12 +161,12 @@ def test_hook_record_ties_the_process_by_id_even_in_another_folder(tmp_path, pro
 
 def test_hostile_rollout_folder_never_becomes_a_project(tmp_path, proj):
     make(tmp_path / "home", [meta(cwd="/work/\x1b[31mred\nline"), turn(), started(), done()])
-    res = source(tmp_path / "home", [CwdProc(50, 1, ["codex"], started=NOW - 900, cwd=proj)]).collect(ctx())
+    res = source(tmp_path / "home", [CwdProc(50, 1, ["codex"], started=NOW - 605, cwd=proj)]).collect(ctx())
     assert res.sessions == [] and len(res.procs) == 1
 
 
 def test_without_a_reader_nothing_changes(proj):
-    res = CodexSource(lister=lambda: [CwdProc(50, 1, ["codex"], started=NOW - 900, cwd=proj)]).collect(ctx())
+    res = CodexSource(lister=lambda: [CwdProc(50, 1, ["codex"], started=NOW - 605, cwd=proj)]).collect(ctx())
     assert res.sessions == [] and len(res.procs) == 1
 
 

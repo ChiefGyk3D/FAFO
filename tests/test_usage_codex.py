@@ -21,6 +21,7 @@ SID = "0199aaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 SID2 = "0199aaaa-bbbb-cccc-dddd-ffffffffffff"
 T0 = 1_700_000_000.0  # 2023-11-14 UTC
 DAY0, DAY1 = "2023-11-14", "2023-11-15"
+DAY1_START = 1_700_006_400.0  # 2023-11-15T00:00:00Z
 
 
 def meter(tmp_path: Path, **kw) -> UsageMeter:
@@ -207,6 +208,32 @@ def test_collector_hands_its_clock_to_the_totals_call(tmp_path):
     col = collector(tmp_path, Clocked())
     col._record_usage(Snapshot(version=2, taken=T0, host={}))
     assert seen == [T0]
+
+
+def test_collector_reads_its_clock_once_across_midnight(tmp_path):
+    """The rollouts are chosen and the rise is dated with one clock read (R4-2): a clock that
+    crosses UTC midnight between two reads must not date the rise to a day the totals were not
+    chosen for."""
+    late, early = DAY1_START - 1.0, DAY1_START + 1.0
+    ticks = iter([late, early, early, early])
+    seen = []
+
+    class Clocked(Totals):
+        def usage_totals(self, now):
+            seen.append(now)
+            return self._totals
+
+    src = Clocked()
+    cfg = Config(
+        sources={src.name: SourceCfg()}, aliases={}, snapshot_path=tmp_path / "snap" / "snapshot.json",
+        show_args=set(),
+    )
+    col = Collector(cfg, [src], cfg.snapshot_path, clock=lambda: next(ticks))
+    col._usage.record("codex", [(SID, (800, 300, 200, 0))], late)  # baseline, day 0
+    src._totals = [(SID, (900, 350, 200, 0))]
+    col._record_usage(Snapshot(version=2, taken=late, host={}))
+    assert seen == [late]
+    assert rows(col._usage) == {DAY0: (100, 50, 0, 0)}  # not dated to the day after
 
 
 def test_collector_survives_a_broken_totals_call(tmp_path, caplog):

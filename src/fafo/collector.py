@@ -426,7 +426,8 @@ class Collector:
                 None,
             )
             if callable(totals):
-                self._usage.record(PROVIDER_CODEX, totals(self._clock()), self._clock())
+                now = self._clock()  # one read: the rollouts chosen and the day dated agree (R4-2)
+                self._usage.record(PROVIDER_CODEX, totals(now), now)
         except Exception as exc:  # noqa: BLE001 - optional usage counts must never end the collector loop
             _log.warning("usage record failed: %s", type(exc).__name__)
 
