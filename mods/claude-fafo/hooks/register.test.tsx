@@ -787,7 +787,7 @@ function pviews(over: Record<string, unknown> = {}) {
 }
 
 test('a Codex session line shows model and tokens, and only when some session has them', async ($, on) => {
-  await load($, on, pviews({
+  const { ctl, clock } = await load($, on, pviews({
     sessions: [
       pnode(1, { agent: 'codex', state: 'busy', model: 'gpt-5 high', tokens: '1.3M tok ctx 21%' }),
       pnode(2, { state: 'idle' }),
@@ -798,7 +798,9 @@ test('a Codex session line shows model and tokens, and only when some session ha
   const codex = (await lines(ui)).find(t => /^ {2}work-1 /.test(t)) ?? ''
   expect(codex).toContain('gpt-5 high')
   expect(codex).toContain('1.3M tok ctx 21%')
-  await load($, on, pviews())
+  await ui.unmount()
+  ctl.file.value = JSON.stringify(pviews()) // one boot only: the harness refuses a second
+  await clock.advance(2000)
   const plain = (await lines(await draw($, 160))).join('\n')
   expect(plain).not.toContain(' tok ')
 })

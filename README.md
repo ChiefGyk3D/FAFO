@@ -336,16 +336,24 @@ Codex sessions (`[sources.codex_sessions]`, off until configured): shows each Co
 model, effort, elapsed time, state, tokens and context fill, in `fafo table`, the terminal UI and the Claude pane,
 and attaches it to its project (the git repository of its folder) instead of UNATTACHED. A Codex process is tied to
 its rollout file (`<codex_home>/sessions/YYYY/MM/DD/rollout-*.jsonl`) by the session id from the codex-here hook
-record when there is one, else by the newest rollout whose recorded folder equals the process folder, that was written
-within `recent_s` seconds (default 3600) and not before the process started. Two processes in one folder get two
-rollouts; the `codex-code-mode-host` helper never claims one. With no match the process keeps its plain row.
+record when there is one. Without one, the processes of a pass are paired with rollouts together: a rollout must have
+the process folder, have been written within `recent_s` seconds (default 3600) and not before the process started,
+and pairs are taken smallest gap first, the gap being the distance between the process start and the time on the
+rollout's first line. Two processes in one folder get two rollouts, each its own. When two pairs for one process or
+one rollout are within 2 seconds of each other in gap (or the rollout's first-line time is unreadable and there is
+more than one candidate), the pairing is a guess, so those processes keep their plain rows rather than show another
+session's numbers. The `codex-code-mode-host` helper never claims one. With no match the process keeps its plain row.
 Options: `codex_home` (default `$CODEX_HOME`, else `~/.codex`), `task_labels` (`activity` default, `prompt`,
 `off`; the same masking as the Claude labels), `max_files_per_tick` (1 to 64, default 8), `max_bytes_per_tick`
 (1 MiB to 64 MiB, default 2 MiB) and `recent_s` (60 to 86400). Shown: model and effort words, running token
 total (input plus output), context fill (the last request's input plus output over the model's context window:
 an estimate) and, while a turn runs, the elapsed time since that turn started. Token counts also feed the USAGE
-block as provider `codex` (counts only; a day's row is the rise since the total first seen that day, so a restart
-on a later day can count a running session's whole total once; a total that goes down is ignored).
+block as provider `codex` (counts only). The first total seen for a session is a baseline and counts for nothing:
+a day's row is the rise since the baseline, or since the total first seen that day, so a restart never counts a
+running session's whole lifetime total again. The cost is that tokens a session spent before the collector first saw
+it, or while the collector was stopped, are not counted. Only rollouts written within `recent_s` are considered. A
+total that goes down is ignored; input and output are checked separately, so a rise in one cannot hide a fall in the
+other.
 Rollout files are private conversations, so the source opens everything below `codex_home` without following
 links (a symlink, FIFO or directory named like a rollout is never read; the file must be a regular file you own,
 at most 4 GiB), reads the first line, the next 256 KB and the last 512 KB of the newest files once (a smaller file whole) and then only what was
@@ -355,9 +363,11 @@ for the next pass. It keeps the session id, a folder name, a repository name, th
 counts, the context window, the turn start and one label of at most 80 characters; a folder name with a control
 character is dropped. Nothing from a file is logged or written, and no file is changed. The layout it reads is what
 Codex writes today, not a documented interface; if Codex changes it, the fields simply stay empty. The snapshot
-`sessions` rows gain optional `model`, `effort`, `tokens`, `context_pct` and `task_started` (left out of the file
-while unset; older readers refuse a snapshot that carries them, as the schema is strict) and `views.json` rows gain
-`model` and `tokens` text.
+`sessions` rows are unchanged: the optional `model`, `effort`, `tokens`, `context_pct` and `task_started` of a Codex
+session are written as one optional object under `host` (`host.codex_sessions`, keyed `pid:session_id`, only the
+fields that are set; absent when no session has any). A reader from before this change still reads every session (it
+ignores that object) and shows them without these fields; this reader puts them back on their sessions and ignores a
+damaged entry instead of refusing the file. `views.json` rows gain `model` and `tokens` text.
 
 Claude quota (`[sources.claude_quota]`, off until configured): shows the 5-hour and weekly usage
 windows (used percent, time to reset) in the QUOTA block. It reads `usage_cache`, a JSON file that

@@ -106,14 +106,26 @@ def test_helper_host_process_does_not_claim_a_rollout(tmp_path, proj):
     assert [s.pid for s in res.sessions] == [50] and [p.pid for p in res.procs] == [49]
 
 
-def test_two_processes_in_one_folder_get_two_rollouts(tmp_path, proj):
+def test_two_processes_in_one_folder_each_keep_their_own_rollout(tmp_path, proj):
     home = tmp_path / "home"
-    make(home, rollout_lines(proj), mtime=NOW - 20)
-    make(home, rollout_lines(proj, SID2), name=f"rollout-2026-12-01T10-05-00-{SID2}.jsonl", mtime=NOW - 5)
+    make(home, [meta(sid=SID, cwd=proj, ts=NOW - 895), *FULL[1:]], mtime=NOW - 5)  # the OLDER file written last
+    make(home, [meta(sid=SID2, cwd=proj, ts=NOW - 795), *FULL[1:]],
+         name=f"rollout-2026-12-01T10-05-00-{SID2}.jsonl", mtime=NOW - 20)
     procs = [CwdProc(50, 1, ["codex"], started=NOW - 900, cwd=proj),
              CwdProc(51, 1, ["codex"], started=NOW - 800, cwd=proj)]
     res = source(home, procs).collect(ctx())
-    assert sorted(s.session_id for s in res.sessions) == sorted([SID, SID2])
+    assert {s.pid: s.session_id for s in res.sessions} == {50: SID, 51: SID2}
+
+
+def test_an_ambiguous_pair_of_processes_stay_plain_rows(tmp_path, proj):
+    home = tmp_path / "home"
+    make(home, [meta(sid=SID, cwd=proj, ts=NOW - 600), *FULL[1:]], mtime=NOW - 5)
+    make(home, [meta(sid=SID2, cwd=proj, ts=NOW - 600), *FULL[1:]],
+         name=f"rollout-2026-12-01T10-05-00-{SID2}.jsonl", mtime=NOW - 20)
+    procs = [CwdProc(50, 1, ["codex"], started=NOW - 601, cwd=proj),
+             CwdProc(51, 1, ["codex"], started=NOW - 601, cwd=proj)]
+    res = source(home, procs).collect(ctx())
+    assert res.sessions == [] and sorted(p.pid for p in res.procs) == [50, 51]
 
 
 def test_repo_name_from_rollout_when_the_folder_is_not_a_repo(tmp_path, proj):

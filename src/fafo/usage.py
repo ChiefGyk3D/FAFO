@@ -648,9 +648,10 @@ class UsageMeter:
 
     def record(self, provider: str, totals: Iterable[object], now: float) -> None:
         """One tick for a provider that reports a running total per session (Codex): each item is
-        (session id, (input, output, cache read, cache creation)). Counts only. A day's row is the
-        rise since the total first seen that day, and a row only ever grows (a total that goes
-        down is not believed). Never raises."""
+        (session id, (input, output, cache read, cache creation)). Counts only. The first total
+        seen for a session is a baseline and counts for nothing; a day's row is the rise since the
+        total first seen that day (or since the baseline), and a row only ever grows (a total that
+        goes down is not believed). Never raises."""
         try:
             self._record(provider, totals, now)
         except Exception as exc:  # noqa: BLE001 - optional feature; class name only, never a value
@@ -679,7 +680,10 @@ class UsageMeter:
             key = (provider, sid)
             old = self._running.pop(key, None)
             newest = _max(old[2], tok) if old is not None else tok
-            base = _ZERO if old is None else old[1] if old[0] == today else old[2]
+            # The first total seen is a baseline: a session's lifetime total is not today's usage,
+            # only what rises after it is. (Tokens spent before this process first saw it are lost,
+            # never invented.)
+            base = tok if old is None else old[1] if old[0] == today else old[2]
             self._running[key] = (today, base, newest)
             while len(self._running) > MAX_FILES_CACHED:
                 self._running.popitem(last=False)

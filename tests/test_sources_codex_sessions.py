@@ -148,16 +148,56 @@ def test_cwd_match_needs_a_recent_rollout_written_after_process_start(tmp_path):
     assert match(reader(tmp_path), sid=None, started=NOW - 100) is None
 
 
-def test_two_processes_in_one_folder_get_different_rollouts(tmp_path):
-    make(tmp_path, FULL)
-    make(tmp_path, [meta(sid=SID2), turn(), started()], name=f"rollout-2026-12-01T10-05-00-{SID2}.jsonl",
-         mtime=NOW - 2)
+def _pair_home(tmp_path, t1, t2, *, cwd=CWD):
+    """Two rollouts in one folder, created at t1 and t2."""
+    make(tmp_path, [meta(ts=t1, cwd=cwd), turn(), started()], mtime=NOW - 20)
+    make(tmp_path, [meta(sid=SID2, ts=t2, cwd=cwd), turn(), started()],
+         name=f"rollout-2026-12-01T10-05-00-{SID2}.jsonl", mtime=NOW - 5)
     rd = reader(tmp_path)
-    taken: set[str] = set()
-    a = match(rd, sid=None, taken=taken)
-    taken.add(a.key)
-    b = rd.match(None, CWD, NOW - 900, NOW, taken)
-    assert {a.session_id, b.session_id} == {SID, SID2}
+    rd.refresh(NOW)
+    return rd
+
+
+def test_two_processes_in_one_folder_each_get_their_own_rollout(tmp_path):
+    # SID created at NOW-800, SID2 at NOW-300. The older process (pid order first) started at
+    # NOW-810; the newer one at NOW-310. The newest-first greedy pick gave SID2 to the older one.
+    rd = _pair_home(tmp_path, NOW - 800, NOW - 300)
+    got = rd.assign([(1, None, CWD, NOW - 810), (2, None, CWD, NOW - 310)], NOW)
+    assert got[1].session_id == SID and got[2].session_id == SID2
+
+
+def test_assignment_does_not_depend_on_request_order(tmp_path):
+    rd = _pair_home(tmp_path, NOW - 800, NOW - 300)
+    got = rd.assign([(2, None, CWD, NOW - 310), (1, None, CWD, NOW - 810)], NOW)
+    assert got[1].session_id == SID and got[2].session_id == SID2
+
+
+def test_an_ambiguous_assignment_gives_plain_rows_not_wrong_ones(tmp_path):
+    rd = _pair_home(tmp_path, NOW - 600, NOW - 600)  # both rollouts created at the same second
+    got = rd.assign([(1, None, CWD, NOW - 601), (2, None, CWD, NOW - 601)], NOW)
+    assert got == {}
+
+
+def test_one_process_two_close_rollouts_is_ambiguous_but_a_clear_one_matches(tmp_path):
+    rd = _pair_home(tmp_path, NOW - 601, NOW - 600)
+    assert rd.assign([(1, None, CWD, NOW - 600)], NOW) == {}
+    rd = _pair_home(tmp_path, NOW - 800, NOW - 300)
+    assert rd.assign([(1, None, CWD, NOW - 301)], NOW)[1].session_id == SID2
+
+
+def test_a_hook_id_request_keeps_its_rollout_from_a_folder_request(tmp_path):
+    rd = _pair_home(tmp_path, NOW - 800, NOW - 300)
+    got = rd.assign([(1, None, CWD, NOW - 810), (2, SID, "/elsewhere", NOW - 310)], NOW)
+    assert got[2].session_id == SID  # by id
+    assert got[1].session_id == SID2  # SID is taken, so the folder request takes the other
+
+
+def test_a_taken_rollout_is_skipped(tmp_path):
+    rd = _pair_home(tmp_path, NOW - 800, NOW - 300)
+    first = rd.match(None, CWD, NOW - 301, NOW, set())
+    assert first.session_id == SID2
+    other = rd.match(None, CWD, NOW - 301, NOW, {first.key})
+    assert other.session_id == SID
 
 
 def test_match_by_session_id_ignores_cwd(tmp_path):
@@ -410,8 +450,53 @@ def test_source_reports_ok_and_feeds_usage_totals(tmp_path):
     make(tmp_path, FULL)
     src = CodexSessionsSource(reader(tmp_path))
     assert src.collect(ctx()).status is None
-    totals = src.usage_totals()
+    totals = src.usage_totals(NOW)
     assert totals == [(SID, (800, 300, 200, 0))]  # uncached input, output, cached read, cache new
+
+
+def test_usage_totals_leave_out_a_stale_rollout(tmp_path):
+    make(tmp_path, FULL, mtime=NOW - 60 * 86400)
+    rd = reader(tmp_path, recent_s=3600)
+    rd.refresh(NOW)
+    assert rd.usage_totals(NOW) == []
+    make(tmp_path, FULL, mtime=NOW - 100)
+    rd.refresh(NOW)
+    assert [s for s, _t in rd.usage_totals(NOW)] == [SID]
+
+
+def test_usage_totals_leave_out_a_rollout_from_the_future(tmp_path):
+    make(tmp_path, FULL, mtime=NOW + 10**7)
+    rd = reader(tmp_path)
+    rd.refresh(NOW)
+    assert rd.usage_totals(NOW) == []
+
+
+def _two_totals(tmp_path, first, second):
+    path = make(tmp_path, [meta(), turn(), started(), tokens(total=first)])
+    rd = reader(tmp_path)
+    rd.refresh(NOW)
+    with open(path, "a") as f:
+        f.write(tokens(total=second) + "\n")
+    os.utime(path, (NOW - 1, NOW - 1))
+    rd.refresh(NOW)
+    return rd.usage_totals(NOW)[0][1]
+
+
+def test_a_total_where_input_falls_but_the_sum_rises_is_not_believed(tmp_path):
+    first = usage(i=1000, c=0, o=100)
+    got = _two_totals(tmp_path, first, usage(i=900, c=0, o=400))  # sum 1300 > 1100, input fell
+    assert got == (1000, 100, 0, 0)
+
+
+def test_a_total_where_output_falls_but_the_sum_rises_is_not_believed(tmp_path):
+    first = usage(i=1000, c=0, o=500)
+    got = _two_totals(tmp_path, first, usage(i=2000, c=0, o=100))
+    assert got == (1000, 500, 0, 0)
+
+
+def test_a_total_where_both_rise_is_believed(tmp_path):
+    got = _two_totals(tmp_path, usage(i=1000, c=0, o=100), usage(i=1500, c=0, o=150))
+    assert got == (1500, 150, 0, 0)
 
 
 @pytest.mark.parametrize(

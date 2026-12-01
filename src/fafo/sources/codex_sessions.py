@@ -27,9 +27,14 @@ numbers, a few fixed-shape words and one short label:
 * Nothing from a file is logged: not a path, not text, not an id. Log lines carry fixed reason
   words only.
 
-Matching: `RolloutReader.match` ties one live Codex process to one rollout, by the session id from
-the codex-here hook record when there is one, else the newest rollout whose folder equals the
-process folder, whose mtime is recent (`recent_s`) and not older than the process start.
+Matching: `RolloutReader.assign` ties the live Codex processes of one pass to rollouts, one rollout
+per process. A process with a codex-here hook record gets the rollout of that session id. The rest
+are paired by folder: a rollout must have the process folder, a recent mtime (`recent_s`) and not
+be older than the process start; among the candidates the pairs are taken smallest gap first, the
+gap being the distance between the process start and the rollout's first-line time (ties by
+process order, then rollout name). When another pair for the same process or the same rollout is
+within AMBIG_S of a chosen pair's gap, the choice is a guess and both stay plain rows.
+`usage_totals` lists only rollouts with the same recent mtime.
 """
 
 from __future__ import annotations
@@ -41,6 +46,7 @@ import re
 import stat
 import threading
 import unicodedata
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -79,6 +85,8 @@ MAX_EPOCH_S = 4e9
 MAX_CWD = 4096
 MAX_USAGE_SESSIONS = 64
 START_SLACK_S = 5.0  # a rollout may be last written a little before the process start is read
+AMBIG_S = 2.0  # two pairs this close in gap cannot be told apart: neither is believed
+_NO_GAP = 1e12  # the gap of a rollout whose first-line time is unknown
 MAX_LABEL = 80
 PROMPT_READ_CHARS = 8192  # the prompt is cut before any masking pass sees it
 MAX_ARGS_CHARS = 8192
@@ -193,6 +201,7 @@ class _F:
     cwd: str = ""
     repo: str = ""
     bad: bool = False  # no usable session_meta: never matched
+    created: float | None = None  # the first line's time: when the session began
     model: str = ""
     effort: str = ""
     inp: int | None = None  # running totals, only ever raised
@@ -223,6 +232,7 @@ class CodexInfo:
     state: str  # busy, idle or unknown
     task: str
     mtime: float = 0.0
+    created: float | None = field(default=None, compare=False)
     parts: Tokens | None = field(default=None, compare=False)
     act: str = field(default="", compare=False)
     act_ts: float | None = field(default=None, compare=False)
@@ -429,6 +439,7 @@ class RolloutReader:
             f.bad = True
             return
         f.sid = sid.lower()
+        f.created = _line_time(doc)
         f.cwd = _clean_cwd(payload.get("cwd"))
         git = payload.get("git")
         url = git.get("repository_url") if type(git) is dict else None
@@ -482,8 +493,13 @@ class RolloutReader:
             f.window = win
         if type(total) is dict:
             i, o, c = _int(total.get("input_tokens")), _int(total.get("output_tokens")), _int(total.get("cached_input_tokens"))
-            # A total that goes down is not believed: the figures only ever rise.
-            if i is not None and o is not None and i + o >= (f.inp or 0) + (f.out or 0):
+            # A total that goes down is not believed: the figures only ever rise. Input and output
+            # are compared one by one, so a rise in one cannot hide a fall in the other.
+            if (
+                i is not None and o is not None
+                and i >= (f.inp or 0) and o >= (f.out or 0)
+                and i + o >= (f.inp or 0) + (f.out or 0)
+            ):
                 f.inp, f.out, f.cached = i, o, min(c or 0, i)
         if type(last) is dict:
             li, lo = _int(last.get("input_tokens")), _int(last.get("output_tokens"))
@@ -507,44 +523,79 @@ class RolloutReader:
             ctx_pct=pct if pct is not None and math.isfinite(pct) else None,
             task_started=f.task_started,
             state="unknown" if f.busy is None else "busy" if f.busy else "idle",
-            task=f.prompt, mtime=f.mtime, parts=parts, act=f.act, act_ts=f.act_ts,
+            task=f.prompt, mtime=f.mtime, created=f.created, parts=parts, act=f.act, act_ts=f.act_ts,
         )
 
     def match(
         self, session_id: str | None, cwd: str | None, started: float, now: float, taken: set[str]
     ) -> CodexInfo | None:
-        """The rollout of one live process, or None (a plain process row). Never raises.
+        """The rollout of one live process, or None (a plain process row). Never raises. A rollout
+        key in `taken` is skipped. Several processes of one pass go through `assign` instead, so
+        they are paired together."""
+        return self.assign([(0, session_id, cwd, started)], now, taken).get(0)
 
-        By session id when given (the hook record), else the newest rollout in the same folder
-        that was written recently and not before the process started. A rollout already in
-        `taken` is skipped, so two processes in one folder get two rollouts."""
+    def assign(
+        self,
+        reqs: Sequence[tuple[int, str | None, str | None, float]],
+        now: float,
+        taken: Iterable[str] = (),
+    ) -> dict[int, CodexInfo]:
+        """Pair the processes of one pass with rollouts. Each request is (id, hook session id or
+        None, process folder or None, process start); the result maps a request id to its
+        rollout, and leaves out a process with no sure match (it keeps its plain row). Never
+        raises."""
         try:
-            return self._match(session_id, cwd, started, now, taken)
+            return self._assign(reqs, now, set(taken))
         except Exception:  # noqa: BLE001 - a missing label must never cost the process row
-            return None
+            return {}
 
-    def _match(
-        self, session_id: str | None, cwd: str | None, started: float, now: float, taken: set[str]
-    ) -> CodexInfo | None:
+    def _assign(
+        self, reqs: Sequence[tuple[int, str | None, str | None, float]], now: float, used: set[str]
+    ) -> dict[int, CodexInfo]:
         with self._lock:
-            infos = list(self._infos.values())
-        pick: CodexInfo | None = None
-        if type(session_id) is str and _UUID.fullmatch(session_id):
-            want = session_id.lower()
-            cands = [i for i in infos if i.session_id == want and i.key not in taken]
-        else:
+            infos = sorted(self._infos.values(), key=lambda i: i.key)
+        out: dict[int, CodexInfo] = {}
+        by_folder: list[tuple[int, str, float]] = []
+        for rid, sid, cwd, started in reqs:  # a hook record names its rollout: no guessing
+            if type(sid) is str and _UUID.fullmatch(sid):
+                want = sid.lower()
+                cands = [i for i in infos if i.session_id == want and i.key not in used]
+                if cands:
+                    pick = max(cands, key=lambda i: (i.mtime, i.key))
+                    used.add(pick.key)
+                    out[rid] = self._label(pick, now)
+                continue
             folder = _clean_cwd(cwd)
-            if not folder or not math.isfinite(started) or not math.isfinite(now):
-                return None
-            cands = [
-                i for i in infos
-                if i.cwd == folder and i.key not in taken
-                and 0 <= now - i.mtime <= self._recent_s and i.mtime >= started - START_SLACK_S
-            ]
-        for i in cands:
-            if pick is None or i.mtime > pick.mtime:
-                pick = i
-        return None if pick is None else self._label(pick, now)
+            if folder and math.isfinite(started) and math.isfinite(now):
+                by_folder.append((rid, folder, started))
+        pairs: list[tuple[float, int, str, CodexInfo]] = []  # (gap, request id, rollout key, rollout)
+        for rid, folder, started in by_folder:
+            for i in infos:
+                if (
+                    i.cwd == folder and i.key not in used
+                    and 0 <= now - i.mtime <= self._recent_s and i.mtime >= started - START_SLACK_S
+                ):
+                    gap = _NO_GAP if i.created is None else abs(i.created - started)
+                    pairs.append((gap, rid, i.key, i))
+        pairs.sort(key=lambda p: (p[0], p[1], p[2]))
+        gaps_of_req: dict[int, list[tuple[float, str]]] = {}
+        gaps_of_key: dict[str, list[tuple[float, int]]] = {}
+        for gap, rid, key, _info in pairs:
+            gaps_of_req.setdefault(rid, []).append((gap, key))
+            gaps_of_key.setdefault(key, []).append((gap, rid))
+        done_r: set[int] = set()
+        done_k: set[str] = set()
+        for gap, rid, key, info in pairs:
+            if rid in done_r or key in done_k:
+                continue
+            done_r.add(rid)
+            done_k.add(key)
+            near = any(abs(g - gap) <= AMBIG_S for g, k in gaps_of_req[rid] if k != key) or any(
+                abs(g - gap) <= AMBIG_S for g, r in gaps_of_key[key] if r != rid
+            )
+            if not near:  # a near tie with another pair is a guess: the plain row stays
+                out[rid] = self._label(info, now)
+        return out
 
     def _label(self, info: CodexInfo, now: float) -> CodexInfo:
         mode = self.task_labels
@@ -555,10 +606,14 @@ class RolloutReader:
             return replace(info, task=_tr._final(info.task, MAX_LABEL))
         return replace(info, task="")
 
-    def usage_totals(self) -> list[tuple[str, Tokens]]:
-        """(session id, running token counts) for the newest sessions. Counts only."""
+    def usage_totals(self, now: float) -> list[tuple[str, Tokens]]:
+        """(session id, running token counts) for the newest sessions written recently (the same
+        `recent_s` window as the match; an old rollout is not usage of today). Counts only."""
         with self._lock:
-            infos = sorted(self._infos.values(), key=lambda i: -i.mtime)
+            infos = sorted(
+                (i for i in self._infos.values() if 0 <= now - i.mtime <= self._recent_s),
+                key=lambda i: -i.mtime,
+            )
         out: list[tuple[str, Tokens]] = []
         seen: set[str] = set()
         for i in infos:
@@ -586,5 +641,5 @@ class CodexSessionsSource:
             return SourceResult(status="absent")
         return SourceResult()
 
-    def usage_totals(self) -> list[tuple[str, Tokens]]:
-        return self.reader.usage_totals()
+    def usage_totals(self, now: float) -> list[tuple[str, Tokens]]:
+        return self.reader.usage_totals(now)

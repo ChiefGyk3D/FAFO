@@ -426,7 +426,7 @@ class Collector:
                 None,
             )
             if callable(totals):
-                self._usage.record(PROVIDER_CODEX, totals(), self._clock())
+                self._usage.record(PROVIDER_CODEX, totals(self._clock()), self._clock())
         except Exception as exc:  # noqa: BLE001 - optional usage counts must never end the collector loop
             _log.warning("usage record failed: %s", type(exc).__name__)
 

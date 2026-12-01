@@ -357,6 +357,17 @@ def _proc_cwd(entry: Entry) -> str | None:
     return cwd if type(cwd) is str and cwd else None
 
 
+def _record_ok(rec: HereRecord | None, entry: Entry, now: float) -> bool:
+    """PID reuse: the process now holding this pid (a codex process, as the caller's match
+    requires) must have started shortly before the hook wrote the record, and the record cannot be
+    written later than now."""
+    return (
+        rec is not None
+        and rec.started_at <= now + CLOCK_SLACK_S
+        and rec.started_at - MAX_HOOK_DELAY_S <= entry.started <= rec.started_at + CLOCK_SLACK_S
+    )
+
+
 def _session_row(
     pid: int, agent: str, sid: str, entry: Entry, cpu: float, rss: int, now: float,
     activity: str, info: CodexInfo | None, cwd: str | None, git: GitRunner | None,
@@ -461,7 +472,6 @@ def collect_procs(
     git: GitRunner | None = None,
 ) -> SourceResult:
     table = read_table(lister)
-    taken: set[str] = set()  # rollouts already tied to a process in this pass
     records: dict[int, HereRecord] = {}
     if here is not None:  # only the live matching processes are looked up
         live = [pid for pid in sorted(table) if match(table[pid].argv)]
@@ -469,6 +479,21 @@ def collect_procs(
     rows: list[Proc] = []
     sessions: list[Session] = []
     seen: set[tuple[int, float]] = set()
+    cwds: dict[int, str | None] = {}
+    infos: dict[int, CodexInfo] = {}
+    if reader is not None:  # all processes are paired with rollouts together, not one at a time
+        reqs: list[tuple[int, str | None, str | None, float]] = []
+        for pid in sorted(table):
+            entry = table[pid]
+            if not match(entry.argv) or entry.zombie or _base(entry.argv[0]) in _CODEX_HOSTS:
+                continue
+            if len(reqs) >= MAX_ROWS:
+                break
+            rec = records.get(pid)
+            cwds[pid] = _proc_cwd(entry)
+            reqs.append((pid, rec.session_id if _record_ok(rec, entry, now) and rec is not None else None,
+                         cwds[pid], entry.started))
+        infos = reader.assign(reqs, now)
     for pid in sorted(table):
         entry = table[pid]
         if not match(entry.argv):
@@ -496,22 +521,9 @@ def collect_procs(
             continue
         activity = observe_activity(tracker, pid, entry)
         rec = records.get(pid)
-        # PID reuse: the process now holding this pid (a codex process, as the match above
-        # requires) must have started shortly before the hook wrote the record, and the record
-        # cannot be written later than now.
-        rec_ok = (
-            rec is not None
-            and rec.started_at <= now + CLOCK_SLACK_S
-            and rec.started_at - MAX_HOOK_DELAY_S <= entry.started <= rec.started_at + CLOCK_SLACK_S
-        )
-        info: CodexInfo | None = None
-        cwd: str | None = None
-        hook_sid = rec.session_id if rec_ok and rec is not None else None
-        if reader is not None and _base(entry.argv[0]) not in _CODEX_HOSTS:
-            cwd = _proc_cwd(entry)
-            info = reader.match(hook_sid, cwd, entry.started, now, taken)
-            if info is not None:
-                taken.add(info.key)
+        hook_sid = rec.session_id if rec is not None and _record_ok(rec, entry, now) else None
+        info = infos.get(pid)
+        cwd = cwds.get(pid)
         sid = hook_sid or (info.session_id if info is not None else None)
         if sid is not None:
             sessions.append(_session_row(pid, agent, sid, entry, cpu, rss, now, activity, info, cwd, git))

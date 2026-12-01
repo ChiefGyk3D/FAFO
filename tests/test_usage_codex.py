@@ -12,7 +12,9 @@ from fafo.config import Config, SourceCfg
 from fafo.model import Session, Snapshot, Stamped
 from fafo.render.view import build_views
 from fafo.source import SourceResult
+from fafo.sources.codex_sessions import RolloutReader
 from fafo.usage import UsageMeter, UsagePolicy
+from tests.test_sources_codex_sessions import FULL, make
 
 SID = "0199aaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 SID2 = "0199aaaa-bbbb-cccc-dddd-ffffffffffff"
@@ -28,24 +30,33 @@ def rows(m, sid=SID):
     return {d: t for d, p, s, t in m.data().rows if p == "codex" and s == sid}
 
 
-def test_totals_become_a_row_for_today(tmp_path):
+def test_first_sight_is_a_baseline_not_a_day_of_usage(tmp_path):
     m = meter(tmp_path)
     m.record("codex", [(SID, (800, 300, 200, 0))], T0)
-    assert rows(m) == {DAY0: (800, 300, 200, 0)}
+    assert rows(m) == {}  # a lifetime total seen for the first time is not today's usage
+
+
+def test_only_the_rise_after_first_sight_is_counted(tmp_path):
+    m = meter(tmp_path)
+    m.record("codex", [(SID, (800, 300, 200, 0))], T0)
+    m.record("codex", [(SID, (1000, 350, 250, 0))], T0 + 5)
+    assert rows(m) == {DAY0: (200, 50, 50, 0)}
 
 
 def test_a_total_that_goes_down_never_lowers_the_row(tmp_path):
     m = meter(tmp_path)
     m.record("codex", [(SID, (800, 300, 200, 0))], T0)
-    m.record("codex", [(SID, (10, 5, 0, 0))], T0 + 5)
-    assert rows(m) == {DAY0: (800, 300, 200, 0)}
+    m.record("codex", [(SID, (1000, 400, 200, 0))], T0 + 5)
+    m.record("codex", [(SID, (10, 5, 0, 0))], T0 + 10)
+    assert rows(m) == {DAY0: (200, 100, 0, 0)}
 
 
 def test_running_total_is_not_counted_twice_across_days(tmp_path):
     m = meter(tmp_path)
     m.record("codex", [(SID, (1000, 100, 0, 0))], T0)
+    m.record("codex", [(SID, (1200, 150, 0, 0))], T0 + 5)
     m.record("codex", [(SID, (1500, 400, 0, 0))], T0 + 86400)
-    assert rows(m) == {DAY0: (1000, 100, 0, 0), DAY1: (500, 300, 0, 0)}
+    assert rows(m) == {DAY0: (200, 50, 0, 0), DAY1: (300, 250, 0, 0)}
 
 
 def test_a_dip_does_not_lower_the_base_of_the_next_day(tmp_path):
@@ -59,10 +70,22 @@ def test_a_dip_does_not_lower_the_base_of_the_next_day(tmp_path):
 def test_row_survives_a_restart_and_does_not_shrink(tmp_path):
     m = meter(tmp_path)
     m.record("codex", [(SID, (800, 300, 200, 0))], T0)
+    m.record("codex", [(SID, (900, 350, 200, 0))], T0 + 5)
     m._flush(m._rows, T0)
     again = meter(tmp_path)
-    again.record("codex", [(SID, (700, 100, 0, 0))], T0 + 20)
-    assert rows(again) == {DAY0: (800, 300, 200, 0)}
+    again.record("codex", [(SID, (700, 100, 0, 0))], T0 + 20)  # a new baseline after the restart
+    assert rows(again) == {DAY0: (100, 50, 0, 0)}
+
+
+def test_a_restart_does_not_count_the_whole_total_again(tmp_path):
+    m = meter(tmp_path)
+    m.record("codex", [(SID, (800, 300, 200, 0))], T0)
+    m.record("codex", [(SID, (900, 350, 200, 0))], T0 + 5)
+    m._flush(m._rows, T0)
+    again = meter(tmp_path)
+    again.record("codex", [(SID, (900, 350, 200, 0))], T0 + 20)
+    again.record("codex", [(SID, (950, 360, 200, 0))], T0 + 25)
+    assert rows(again) == {DAY0: (100, 50, 0, 0)}  # the earlier row stays; the new rise (50, 10) is smaller
 
 
 @pytest.mark.parametrize(
@@ -95,12 +118,14 @@ def test_session_count_is_bounded(tmp_path):
     m = meter(tmp_path)
     many = [(f"0199aaaa-bbbb-cccc-dddd-{n:012d}", (1, 1, 0, 0)) for n in range(usage.MAX_SESSIONS + 30)]
     m.record("codex", many, T0)
+    m.record("codex", [(sid, (5, 5, 0, 0)) for sid, _t in many], T0 + 1)
     assert len(m.data().rows) == usage.MAX_SESSIONS
 
 
 def test_ring_file_holds_counts_only(tmp_path):
     m = meter(tmp_path)
     m.record("codex", [(SID, (800, 300, 200, 0))], T0)
+    m.record("codex", [(SID, (900, 300, 200, 0))], T0 + 1)
     m._flush(m._rows, T0)
     text = (tmp_path / "snap" / usage.USAGE_NAME).read_text()
     assert "codex" in text and SID in text and "/" not in text.replace("\\/", "")
@@ -119,7 +144,7 @@ class Totals:
     def collect(self, ctx):
         return SourceResult()
 
-    def usage_totals(self):
+    def usage_totals(self, now):
         if self._boom:
             raise RuntimeError("no")
         return self._totals
@@ -134,9 +159,25 @@ def collector(tmp_path, src):
 
 
 def test_collector_records_codex_totals(tmp_path):
-    col = collector(tmp_path, Totals())
+    src = Totals()
+    col = collector(tmp_path, src)
     col._record_usage(Snapshot(version=2, taken=T0, host={}))
-    assert rows(col._usage) == {DAY0: (800, 300, 200, 0)}
+    src._totals = [(SID, (900, 350, 200, 0))]
+    col._record_usage(Snapshot(version=2, taken=T0, host={}))
+    assert rows(col._usage) == {DAY0: (100, 50, 0, 0)}
+
+
+def test_collector_hands_its_clock_to_the_totals_call(tmp_path):
+    seen = []
+
+    class Clocked(Totals):
+        def usage_totals(self, now):
+            seen.append(now)
+            return []
+
+    col = collector(tmp_path, Clocked())
+    col._record_usage(Snapshot(version=2, taken=T0, host={}))
+    assert seen == [T0]
 
 
 def test_collector_survives_a_broken_totals_call(tmp_path, caplog):
@@ -162,7 +203,21 @@ def test_codex_session_gets_a_usage_line_and_the_day_total(tmp_path):
     snap = Snapshot(version=2, taken=T0, host={}, sessions=[s])
     m = meter(tmp_path)
     m.record("codex", [(SID, (800, 300, 200, 0))], T0)
+    m.record("codex", [(SID, (900, 300, 200, 0))], T0 + 1)
     v = build_views(snap, T0, usage=m.data())
     labels = [u.label for u in v.usage]
     assert "codex today" in labels and any(label.startswith("session codex-0199") for label in labels)
     assert os.path  # keep the import used
+
+
+def test_a_stale_rollout_adds_no_row_for_today(tmp_path):
+    """A 60 day old rollout with a large lifetime total: no usage today (the reader leaves it out,
+    and a first sight is only a baseline anyway)."""
+    home = tmp_path / "home"
+    make(home, FULL, mtime=T0 - 60 * 86400)
+    rd = RolloutReader(home)
+    rd.refresh(T0)
+    assert rd.usage_totals(T0) == []
+    m = meter(tmp_path)
+    m.record("codex", rd.usage_totals(T0), T0)
+    assert m.data().rows == ()
