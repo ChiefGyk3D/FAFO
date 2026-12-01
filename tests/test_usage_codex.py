@@ -48,6 +48,14 @@ def test_running_total_is_not_counted_twice_across_days(tmp_path):
     assert rows(m) == {DAY0: (1000, 100, 0, 0), DAY1: (500, 300, 0, 0)}
 
 
+def test_a_dip_does_not_lower_the_base_of_the_next_day(tmp_path):
+    m = meter(tmp_path)
+    m.record("codex", [(SID, (1000, 0, 0, 0))], T0)
+    m.record("codex", [(SID, (10, 0, 0, 0))], T0 + 5)
+    m.record("codex", [(SID, (1500, 0, 0, 0))], T0 + 86400)
+    assert rows(m)[DAY1] == (500, 0, 0, 0)
+
+
 def test_row_survives_a_restart_and_does_not_shrink(tmp_path):
     m = meter(tmp_path)
     m.record("codex", [(SID, (800, 300, 200, 0))], T0)

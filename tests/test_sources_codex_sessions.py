@@ -142,8 +142,8 @@ def test_match_by_cwd_when_no_session_id(tmp_path):
 
 
 def test_cwd_match_needs_a_recent_rollout_written_after_process_start(tmp_path):
-    make(tmp_path, FULL, mtime=NOW - 100000)  # stale
-    assert match(reader(tmp_path, recent_s=3600), sid=None) is None
+    make(tmp_path, FULL, mtime=NOW - 100000)  # stale, though the process is older still
+    assert match(reader(tmp_path, recent_s=3600), sid=None, started=NOW - 200000) is None
     make(tmp_path, FULL, mtime=NOW - 2000)  # recent enough, but written before the process began
     assert match(reader(tmp_path), sid=None, started=NOW - 100) is None
 
@@ -177,7 +177,10 @@ def test_incremental_read_follows_a_growing_file(tmp_path):
 
 
 def test_unchanged_file_is_not_read_again(tmp_path, monkeypatch):
-    make(tmp_path, FULL)
+    path = make(tmp_path, FULL)
+    with open(path, "a") as f:
+        f.write('{"type":"event_msg","payl')  # a half written line stays unread, so offset < size
+    os.utime(path, (NOW - 5, NOW - 5))
     rd = reader(tmp_path)
     match(rd)
     calls = []
@@ -228,12 +231,16 @@ def test_duplicate_keys_refuse_the_line(tmp_path):
     assert match(reader(tmp_path)).tokens is None
 
 
-def test_nan_and_infinity_are_refused(tmp_path):
-    bad = '{"type":"event_msg","payload":{"type":"token_count","info":{"model_context_window":NaN,' \
-          '"total_token_usage":{"input_tokens":Infinity,"output_tokens":1,"total_tokens":1}}}}'
-    make(tmp_path, [meta(), turn(), bad])
-    info = match(reader(tmp_path))
-    assert info.tokens is None and info.ctx_pct is None
+def test_nan_and_infinity_refuse_the_whole_line(tmp_path):
+    ok = (
+        '{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":'
+        '{"input_tokens":1000,"output_tokens":300}},"extra":%s}}'
+    )
+    make(tmp_path, [meta(), turn(), ok % "1"])
+    assert match(reader(tmp_path)).tokens == 1300
+    for bad in ("NaN", "Infinity", "-Infinity"):
+        make(tmp_path, [meta(), turn(), ok % bad])
+        assert match(reader(tmp_path)).tokens is None  # valid numbers on a refused line are not used
 
 
 def test_deep_nesting_is_refused(tmp_path):
@@ -341,6 +348,17 @@ def test_symlink_swapped_in_after_the_scan_is_refused_at_open(tmp_path, monkeypa
     assert match(reader(tmp_path)) is None
 
 
+def test_directory_swapped_in_after_the_scan_is_never_read(tmp_path, monkeypatch):
+    day = tmp_path / "sessions" / "2026" / "12" / "01"
+    name = f"rollout-2026-12-01T10-00-00-{SID}.jsonl"
+    (day / name).mkdir(parents=True)
+    _walk_returns(monkeypatch, name)
+    preads = []
+    real = os.pread
+    monkeypatch.setattr(cs.os, "pread", lambda *a: preads.append(a) or real(*a))
+    assert match(reader(tmp_path)) is None and preads == []  # refused on the descriptor, not read
+
+
 def test_fifo_swapped_in_after_the_scan_does_not_hang_the_open(tmp_path, monkeypatch):
     import threading
 
@@ -349,9 +367,6 @@ def test_fifo_swapped_in_after_the_scan_does_not_hang_the_open(tmp_path, monkeyp
     name = f"rollout-2026-12-01T10-00-00-{SID}.jsonl"
     os.mkfifo(day / name)
     _walk_returns(monkeypatch, name)
-    preads = []
-    real = os.pread
-    monkeypatch.setattr(cs.os, "pread", lambda *a: preads.append(a) or real(*a))
     out = []
     t = threading.Thread(target=lambda: out.append(match(reader(tmp_path))), daemon=True)
     t.start()
@@ -361,7 +376,7 @@ def test_fifo_swapped_in_after_the_scan_does_not_hang_the_open(tmp_path, monkeyp
         os.close(fd)
         t.join(3)
         pytest.fail("the open of a FIFO blocked")
-    assert out == [None] and preads == []  # refused on the descriptor, never read
+    assert out == [None]
 
 
 def test_fifo_named_like_a_rollout_does_not_hang(tmp_path):
@@ -410,6 +425,7 @@ def test_hostile_strings_in_model_effort_and_label_are_cleaned(tmp_path):
     info = match(reader(tmp_path))
     for text in (info.model, info.effort, info.task):
         assert "\x1b" not in text and "\x07" not in text and "\n" not in text
+    assert info.task == ""  # a tool name that is not a plain word gives no label at all
 
 
 def test_nothing_is_logged(tmp_path, caplog):
@@ -447,3 +463,61 @@ def test_mode_of_files_is_not_changed_and_nothing_is_written(tmp_path):
     before = (path.read_bytes(), stat.S_IMODE(path.stat().st_mode))
     match(reader(tmp_path))
     assert (path.read_bytes(), stat.S_IMODE(path.stat().st_mode)) == before
+
+
+def test_first_line_must_be_session_meta(tmp_path):
+    make(tmp_path, [turn(), meta(), started()])
+    assert match(reader(tmp_path)) is None
+
+
+def test_session_id_must_be_a_uuid(tmp_path):
+    make(tmp_path, [meta(sid="not-a-uuid"), turn(), started()])
+    assert match(reader(tmp_path), sid=None) is None
+
+
+def test_label_text_is_kept_only_for_the_chosen_mode(tmp_path):
+    make(tmp_path, [meta(), turn(), prompt("do the thing"), started(), tool()])
+    act = reader(tmp_path, task_labels="activity")
+    act.refresh(NOW)
+    assert all(f.prompt == "" and f.act for f in act._files.values())
+    pro = reader(tmp_path, task_labels="prompt")
+    pro.refresh(NOW)
+    assert all(f.act == "" and f.prompt for f in pro._files.values())
+
+
+def test_an_endless_line_is_skipped_not_reread(tmp_path, monkeypatch):
+    monkeypatch.setattr(cs, "MAX_LINE", 500)
+    path = make(tmp_path, [meta(), turn()])
+    with open(path, "a") as f:
+        f.write("x" * 3000)  # no newline: an unfinished line already past the cap
+    os.utime(path, (NOW - 4, NOW - 4))
+    rd = reader(tmp_path, max_bytes=100000)
+    rd.refresh(NOW)
+    reads = []
+    real = os.pread
+
+    def spy(fd, n, off):
+        data = real(fd, n, off)
+        reads.append(len(data))
+        return data
+
+    monkeypatch.setattr(cs.os, "pread", spy)
+    with open(path, "a") as f:
+        f.write("y" * 100)
+    os.utime(path, (NOW - 3, NOW - 3))
+    rd.refresh(NOW)
+    assert sum(reads) <= 200  # only the new bytes, not the 3000 already skipped
+
+
+def test_file_rewritten_in_place_starts_over(tmp_path):
+    path = make(
+        tmp_path,
+        [meta(), turn(model="old-model"), tokens(total=usage(i=9000, o=1000)), started(),
+         ev("agent_message", NOW - 450, message="z" * 400)],
+    )
+    rd = reader(tmp_path)
+    assert match(rd).tokens == 10000
+    path.write_text("\n".join([meta(), turn(model="new-model")]) + "\n")  # same inode, shorter
+    os.utime(path, (NOW - 1, NOW - 1))
+    info = match(rd)
+    assert info.model == "new-model" and info.tokens is None

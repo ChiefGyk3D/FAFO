@@ -58,6 +58,8 @@ def test_unknown_values_show_nothing_not_zero():
     assert n.tokens == "500 tok"
     n = node(views(codex(tokens=None, context_pct=7.0)))
     assert n.tokens == "ctx 7%"
+    for bad in (250.0, -5.0):
+        assert node(views(codex(tokens=None, context_pct=bad))).tokens == ""
 
 
 def test_hostile_numbers_and_text_do_not_reach_the_view():
@@ -70,6 +72,7 @@ def test_hostile_numbers_and_text_do_not_reach_the_view():
 def test_table_shows_the_columns_only_when_a_session_has_them():
     plain = format_table(views(claude()), 140)
     assert "MODEL" not in plain and "gpt-test" not in plain
+    assert "Bash: make  10m00s" in plain  # no blank Codex columns pushed into the layout
     wide = format_table(views(codex(), claude()), 160)
     assert "gpt-test-1 high" in wide and "1.3M tok ctx 21%" in wide
     assert "widgets" in wide and "UNATTACHED" not in wide

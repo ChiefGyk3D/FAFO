@@ -130,11 +130,15 @@ def _int(v: object) -> int | None:
     return v
 
 
+# Control, format, surrogate, private and unassigned characters, and line and paragraph separators.
+_BAD_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"})
+
+
 def _clean_cwd(v: object) -> str:
     """An absolute folder name with no control, format or separator character, else ""."""
     if type(v) is not str or not 0 < len(v) <= MAX_CWD or not v.startswith("/"):
         return ""
-    if any(ord(c) < 32 or unicodedata.category(c)[0] == "C" or c in "  " for c in v):
+    if any(unicodedata.category(c) in _BAD_CATEGORIES for c in v):
         return ""
     return v
 
@@ -385,8 +389,9 @@ class RolloutReader:
             base = pos
         end = data.rfind(b"\n")
         consumed = end + 1
-        if end < 0 and len(data) > MAX_LINE:
-            consumed = len(data)  # an endless line: skip it, do not wait for its end
+        partial = len(data) - consumed  # an unfinished last line
+        if partial > MAX_LINE:
+            consumed = len(data)  # already past the line cap: skip it, do not wait for its end
         if end >= 0:
             for raw_line in data[:end].split(b"\n"):
                 self._apply(f, raw_line, st.st_mtime)
