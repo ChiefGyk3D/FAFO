@@ -338,10 +338,10 @@ and attaches it to its project (the git repository of its folder) instead of UNA
 its rollout file (`<codex_home>/sessions/YYYY/MM/DD/rollout-*.jsonl`) by the session id from the codex-here hook
 record when there is one. Without one, the processes of a pass are paired with rollouts together: a rollout must have
 the process folder, have been written within `recent_s` seconds (default 3600) and not before the process started,
-and pairs are taken smallest gap first, the gap being the distance between the process start and the time on the
+have a first-line time within 120 seconds of the process start (a rollout without one never matches, so a long-running
+process cannot take a rollout another session created later), and pairs are taken smallest gap first, the gap being the distance between the process start and the time on the
 rollout's first line. Two processes in one folder get two rollouts, each its own. When two pairs for one process or
-one rollout are within 2 seconds of each other in gap (or the rollout's first-line time is unreadable and there is
-more than one candidate), the pairing is a guess, so those processes keep their plain rows rather than show another
+one rollout are within 2 seconds of each other in gap, the pairing is a guess, so those processes keep their plain rows rather than show another
 session's numbers. The `codex-code-mode-host` helper never claims one. With no match the process keeps its plain row.
 Options: `codex_home` (default `$CODEX_HOME`, else `~/.codex`), `task_labels` (`activity` default, `prompt`,
 `off`; the same masking as the Claude labels), `max_files_per_tick` (1 to 64, default 8), `max_bytes_per_tick`
@@ -350,8 +350,10 @@ total (input plus output), context fill (the last request's input plus output ov
 an estimate) and, while a turn runs, the elapsed time since that turn started. Token counts also feed the USAGE
 block as provider `codex` (counts only). The first total seen for a session is a baseline and counts for nothing:
 a day's row is the rise since the baseline, or since the total first seen that day, so a restart never counts a
-running session's whole lifetime total again. After a restart the new rise is added to the row the day already
-holds (the row is the ring file; nothing else is stored). The cost is that tokens a session spent before the
+running session's whole lifetime total again. The highest total already counted for each session is kept in the ring file
+(`high`, at most 1024 sessions), and only growth above it is added, so after a restart a lower first reading (an older
+duplicate rollout) followed by a return to the old total adds nothing, while genuine new growth adds to the row the day
+already holds. The cost is that tokens a session spent before the
 collector first saw it, or while the collector was stopped, are not counted. Only rollouts written within `recent_s` are considered. A
 total that goes down is ignored; input and output are checked separately, so a rise in one cannot hide a fall in the
 other.

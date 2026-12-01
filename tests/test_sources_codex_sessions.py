@@ -99,7 +99,7 @@ def reader(home, **kw):
     return RolloutReader(Path(home), **kw)
 
 
-def match(rd, now=NOW, sid=SID, cwd=CWD, started=NOW - 900, taken=None):
+def match(rd, now=NOW, sid=SID, cwd=CWD, started=NOW - 605, taken=None):
     rd.refresh(now)
     return rd.match(sid, cwd, started, now, taken if taken is not None else set())
 
@@ -146,6 +146,25 @@ def test_cwd_match_needs_a_recent_rollout_written_after_process_start(tmp_path):
     assert match(reader(tmp_path, recent_s=3600), sid=None, started=NOW - 200000) is None
     make(tmp_path, FULL, mtime=NOW - 2000)  # recent enough, but written before the process began
     assert match(reader(tmp_path), sid=None, started=NOW - 100) is None
+
+
+def test_a_long_running_process_does_not_take_a_rollout_created_much_later(tmp_path):
+    # An old process with no hook id, and one fresh rollout in its folder that another session
+    # created hours after the process began: that rollout is not the process's own.
+    make(tmp_path, [meta(ts=NOW - 600), turn(), started()], mtime=NOW - 5)
+    assert match(reader(tmp_path), sid=None, started=NOW - 6 * 3600) is None
+
+
+def test_a_rollout_created_seconds_after_the_process_start_still_matches(tmp_path):
+    make(tmp_path, [meta(ts=NOW - 600), turn(), started()], mtime=NOW - 5)
+    assert match(reader(tmp_path), sid=None, started=NOW - 605).session_id == SID
+
+
+def test_a_rollout_without_a_created_time_never_matches_by_folder(tmp_path):
+    first = json.loads(meta())
+    del first["timestamp"]  # the first line has no time of its own
+    make(tmp_path, [json.dumps(first), turn(), started()], mtime=NOW - 5)
+    assert match(reader(tmp_path), sid=None, started=NOW - 605) is None
 
 
 def _pair_home(tmp_path, t1, t2, *, cwd=CWD):
@@ -198,17 +217,17 @@ def test_one_process_two_close_rollouts_is_ambiguous_but_a_clear_one_matches(tmp
 
 
 def test_a_hook_id_request_keeps_its_rollout_from_a_folder_request(tmp_path):
-    rd = _pair_home(tmp_path, NOW - 800, NOW - 300)
-    got = rd.assign([(1, None, CWD, NOW - 810), (2, SID, "/elsewhere", NOW - 310)], NOW)
+    rd = _pair_home(tmp_path, NOW - 800, NOW - 790)
+    got = rd.assign([(1, None, CWD, NOW - 795), (2, SID, "/elsewhere", NOW - 310)], NOW)
     assert got[2].session_id == SID  # by id
     assert got[1].session_id == SID2  # SID is taken, so the folder request takes the other
 
 
 def test_a_taken_rollout_is_skipped(tmp_path):
-    rd = _pair_home(tmp_path, NOW - 800, NOW - 300)
-    first = rd.match(None, CWD, NOW - 301, NOW, set())
+    rd = _pair_home(tmp_path, NOW - 800, NOW - 770)
+    first = rd.match(None, CWD, NOW - 770, NOW, set())
     assert first.session_id == SID2
-    other = rd.match(None, CWD, NOW - 301, NOW, {first.key})
+    other = rd.match(None, CWD, NOW - 770, NOW, {first.key})
     assert other.session_id == SID
 
 

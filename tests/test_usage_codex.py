@@ -1,5 +1,6 @@
 """Codex token totals in the usage ring (#228, feeds #195): counts only, only ever rising."""
 
+import json
 import logging
 import os
 from pathlib import Path
@@ -113,7 +114,7 @@ def test_a_restart_sum_is_bounded(tmp_path):
     again = meter(tmp_path)
     again.record("codex", [(SID, (0, 0, 0, 0))], T0 + 20)
     again.record("codex", [(SID, (big, 0, 0, 0))], T0 + 25)
-    assert rows(again)[DAY0][0] == min(usage.MAX_SUM, 2 * big)
+    assert rows(again)[DAY0][0] == big  # the total already accounted is not added twice
 
 
 @pytest.mark.parametrize(
@@ -249,3 +250,31 @@ def test_a_stale_rollout_adds_no_row_for_today(tmp_path):
     m = meter(tmp_path)
     m.record("codex", rd.usage_totals(T0), T0)
     assert m.data().rows == ()
+
+
+def test_a_lower_baseline_after_a_restart_and_a_return_to_the_old_total_adds_nothing(tmp_path):
+    m = meter(tmp_path)
+    m.record("codex", [(SID, (0, 0, 0, 0))], T0)
+    m.record("codex", [(SID, (100, 0, 0, 0))], T0 + 5)  # row 100, total accounted so far 100
+    m.record("codex", [(SID, (900, 0, 0, 0))], T0 + 6)  # and on to 900: row 900
+    m._flush(m._rows, T0)
+    again = meter(tmp_path)
+    again.record("codex", [(SID, (100, 0, 0, 0))], T0 + 20)  # an older duplicate rollout seen first
+    again.record("codex", [(SID, (900, 0, 0, 0))], T0 + 25)  # back to the total already accounted
+    assert rows(again) == {DAY0: (900, 0, 0, 0)}  # no tokens were spent in between
+    again.record("codex", [(SID, (950, 0, 0, 0))], T0 + 30)  # genuine growth above the old total
+    assert rows(again) == {DAY0: (950, 0, 0, 0)}
+
+
+def test_the_high_water_survives_the_ring_file_and_is_bounded(tmp_path):
+    m = meter(tmp_path)
+    m.record("codex", [(SID, (800, 0, 0, 0))], T0)
+    m.record("codex", [(SID, (900, 0, 0, 0))], T0 + 5)
+    m._flush(m._rows, T0)
+    ring = usage.read_usage(tmp_path / "snap" / usage.USAGE_NAME, T0)
+    assert ring.high == (("codex", SID, (900, 0, 0, 0)),)
+    path = tmp_path / "snap" / usage.USAGE_NAME
+    doc = json.loads(path.read_bytes())
+    doc["high"] = [["codex", SID, -1, 0, 0, 0], ["codex", "bad id", 1, 0, 0, 0], "x", ["codex", SID, 1.5, 0, 0, 0]]
+    path.write_bytes(json.dumps(doc).encode())
+    assert usage.read_usage(path, T0).high == ()  # a damaged entry is dropped, never believed

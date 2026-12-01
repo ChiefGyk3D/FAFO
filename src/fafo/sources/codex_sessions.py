@@ -85,8 +85,11 @@ MAX_EPOCH_S = 4e9
 MAX_CWD = 4096
 MAX_USAGE_SESSIONS = 64
 START_SLACK_S = 5.0  # a rollout may be last written a little before the process start is read
+# A Codex rollout is created right after its process starts. A same-folder rollout whose first-line
+# time is further from the process start than this (or has no time at all) belongs to another
+# session and is never a candidate, so a long-running process cannot take a later session's rollout.
+MAX_START_GAP_S = 120.0
 AMBIG_S = 2.0  # two pairs this close in gap cannot be told apart: neither is believed
-_NO_GAP = 1e12  # the gap of a rollout whose first-line time is unknown
 MAX_LABEL = 80
 PROMPT_READ_CHARS = 8192  # the prompt is cut before any masking pass sees it
 MAX_ARGS_CHARS = 8192
@@ -584,11 +587,11 @@ class RolloutReader:
         for rid, folder, started in by_folder:
             for i in infos:
                 if (
-                    i.cwd == folder and i.key not in used
+                    i.cwd == folder and i.key not in used and i.created is not None
                     and 0 <= now - i.mtime <= self._recent_s and i.mtime >= started - START_SLACK_S
+                    and abs(i.created - started) <= MAX_START_GAP_S
                 ):
-                    gap = _NO_GAP if i.created is None else abs(i.created - started)
-                    pairs.append((gap, rid, i.key, i))
+                    pairs.append((abs(i.created - started), rid, i.key, i))
         pairs.sort(key=lambda p: (p[0], p[1], p[2]))
         gaps_of_req: dict[int, list[tuple[float, str]]] = {}
         gaps_of_key: dict[str, list[tuple[float, int]]] = {}
