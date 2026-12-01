@@ -131,7 +131,7 @@ enabled = true
 ## until this table exists (a rollout file is your private conversation, so you opt in).
 ## Read-only: it reads <codex_home>/sessions/YYYY/MM/DD/rollout-*.jsonl and writes nothing. It picks
 ## the newest files by name and lstat, opens them without following links (regular files you own
-## only), reads the first line and the last 256 KB once, then only what was appended, and keeps
+## only), reads the first line, the next 256 KB and the last 512 KB once, then only what was appended, and keeps
 ## numbers, the model and effort words, a repository name and one short task label. A Codex
 ## process is tied to its rollout by the session id from the codex-here hook when there is one,
 ## else by the newest rollout whose folder equals the process folder and that was written recently.
@@ -144,7 +144,7 @@ enabled = true
 ## What the TASK column shows: "activity" (default: the last tool name and the first word of its
 ## command), "prompt" (the start of your last message, credential-masked; best effort) or "off".
 # task_labels = "activity"
-## Rollout files looked at per pass (1 to 64, default 8) and bytes read per pass (default 2 MiB).
+## Rollout files looked at per pass (1 to 64, default 8) and bytes read per pass (1 MiB to 64 MiB, default 2 MiB).
 # max_files_per_tick = 8
 # max_bytes_per_tick = 2097152
 ## A folder match needs a rollout written within this many seconds (60 to 86400, default 3600).

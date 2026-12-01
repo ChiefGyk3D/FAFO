@@ -283,8 +283,9 @@ def test_byte_budget_limits_a_pass(tmp_path, monkeypatch):
     assert len(rd._infos) == 2 and all(i.state == "busy" for i in rd._infos.values())
 
 
-def test_long_file_is_read_from_its_tail_only(tmp_path, monkeypatch):
+def test_long_file_is_read_from_its_head_and_tail_only(tmp_path, monkeypatch):
     monkeypatch.setattr(cs, "TAIL_BYTES", 3000)
+    monkeypatch.setattr(cs, "HEAD_SCAN", 1500)
     filler = [ev("agent_message", NOW - 450, message="x" * 90) for _ in range(300)]
     path = make(tmp_path, [meta(), turn(model="early-model"), started(), *filler, tokens(), done()])
     reads = []
@@ -298,8 +299,16 @@ def test_long_file_is_read_from_its_tail_only(tmp_path, monkeypatch):
     monkeypatch.setattr(cs.os, "pread", spy)
     info = match(reader(tmp_path))
     assert info.tokens == 1300 and info.state == "idle"
-    assert info.model == ""  # the early turn context lies before the tail
-    assert sum(reads) < 12000 < path.stat().st_size  # the head block plus the tail, not the file
+    assert info.model == "early-model"  # named in the first lines, far before the tail window
+    assert sum(reads) < 14000 < path.stat().st_size  # the head blocks and the tail, not the file
+
+
+def test_a_model_named_between_head_and_tail_is_not_read(tmp_path, monkeypatch):
+    monkeypatch.setattr(cs, "TAIL_BYTES", 3000)
+    monkeypatch.setattr(cs, "HEAD_SCAN", 1500)
+    filler = [ev("agent_message", NOW - 450, message="x" * 90) for _ in range(150)]
+    make(tmp_path, [meta(), *filler, turn(model="middle-model"), *filler, tokens(), done()])
+    assert match(reader(tmp_path)).model == ""  # bounded: the middle of a long file is never read
 
 
 def test_rewritten_or_replaced_file_starts_over(tmp_path):

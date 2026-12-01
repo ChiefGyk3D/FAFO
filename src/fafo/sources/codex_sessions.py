@@ -12,8 +12,9 @@ numbers, a few fixed-shape words and one short label:
 * The newest `max_files_per_tick` rollouts are picked by directory entry names and `lstat` only.
   A file whose (device, inode, size, mtime) has not changed is not read again. A file that only
   grew is read from where the last tick stopped; a shrink, a new inode or an older mtime throws
-  its state away. The first read takes the first line (`session_meta`) and the last TAIL_BYTES;
-  a tick reads at most `max_bytes_per_tick` bytes in all.
+  its state away. The first read takes the first line (`session_meta`), the HEAD_SCAN bytes after
+  it (the model is named early) and the last TAIL_BYTES; a file smaller than both is read whole.
+  A pass reads at most `max_bytes_per_tick` bytes in all.
 * A line is parsed only when it is complete (ends in a newline), is at most MAX_LINE bytes, nests
   at most quota_codex.MAX_JSON_DEPTH levels (an iterative scan before any parser sees it), and parses as strict
   JSON: a duplicate key or a NaN or Infinity constant refuses the line. Numbers must be real
@@ -68,9 +69,10 @@ DEFAULT_RECENT_S = 3600.0
 MAX_FILES_LIMIT = 64  # also the bound of the per-file state kept
 MAX_CACHED = MAX_FILES_LIMIT
 MAX_FILE_BYTES = 4 * 1024**3  # a larger file is refused unread
-TAIL_BYTES = 256 * 1024  # the first read of a long file starts this far from its end
+TAIL_BYTES = 512 * 1024  # the first read of a long file starts this far from its end
 MAX_LINE = 256 * 1024
 HEAD_BLOCK = 8192
+HEAD_SCAN = 256 * 1024  # of a long file, the bytes after the first line are read once too: the model is named early
 MAX_TOKENS = 10**12
 MAX_WINDOW = 10**9
 MAX_EPOCH_S = 4e9
@@ -371,6 +373,8 @@ class RolloutReader:
         skip = size - pos > TAIL_BYTES  # a long gap: only the tail matters
         if skip:
             pos = size - TAIL_BYTES
+            if f.offset == f.head_end:  # first read of a long file: its early lines too
+                used += self._early(fd, f, min(HEAD_SCAN, pos - f.head_end), st.st_mtime)
         want = min(size - pos, max(1, budget - used))
         if want <= 0:
             f.size, f.mtime_ns = size, st.st_mtime_ns
@@ -399,6 +403,17 @@ class RolloutReader:
         if want >= size - pos:  # read up to the end: unchanged files are skipped from now on
             f.size, f.mtime_ns = size, st.st_mtime_ns
         return used
+
+    def _early(self, fd: int, f: _F, n: int, mtime: float) -> int:
+        """Apply the complete lines of the n bytes after the first line; returns the bytes read."""
+        if n <= 0:
+            return 0
+        data = _read_at(fd, f.head_end, n)
+        end = data.rfind(b"\n")
+        if end >= 0:
+            for raw_line in data[:end].split(b"\n"):
+                self._apply(f, raw_line, mtime)
+        return len(data)
 
     # -- one line -------------------------------------------------------------------------
 

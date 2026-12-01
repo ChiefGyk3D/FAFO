@@ -348,7 +348,7 @@ block as provider `codex` (counts only; a day's row is the rise since the total 
 on a later day can count a running session's whole total once; a total that goes down is ignored).
 Rollout files are private conversations, so the source opens everything below `codex_home` without following
 links (a symlink, FIFO or directory named like a rollout is never read; the file must be a regular file you own,
-at most 4 GiB), reads the first line and the last 256 KB of the newest files once and then only what was
+at most 4 GiB), reads the first line, the next 256 KB and the last 512 KB of the newest files once (a smaller file whole) and then only what was
 appended (a file whose device, inode, size and mtime are unchanged is not read again), and refuses lines over
 256 KB, nested deeper than 12 levels, with a duplicate key or with NaN or Infinity. A half-written last line waits
 for the next pass. It keeps the session id, a folder name, a repository name, the model and effort words, token
