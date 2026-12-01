@@ -336,7 +336,10 @@ Codex sessions (`[sources.codex_sessions]`, off until configured): shows each Co
 model, effort, elapsed time, state, tokens and context fill, in `fafo table`, the terminal UI and the Claude pane,
 and attaches it to its project (the git repository of its folder) instead of UNATTACHED. A Codex process is tied to
 its rollout file (`<codex_home>/sessions/YYYY/MM/DD/rollout-*.jsonl`) by the session id from the codex-here hook
-record when there is one. Without one, the processes of a pass are paired with rollouts together: a rollout must have
+record when there is one. That id ties the process only when exactly one rollout carrying it passes the same checks as a
+folder match (a first-line time within 120 seconds of the process start, written within `recent_s` seconds and not more than
+5 seconds before the start, and not already taken by another process). With two or more such rollouts, or none, the process keeps a plain
+row and is not matched by folder. Without a hook record, the processes of a pass are paired with rollouts together: a rollout must have
 the process folder, have been written within `recent_s` seconds (default 3600) and not before the process started,
 have a first-line time within 120 seconds of the process start (a rollout without one never matches, so a long-running
 process cannot take a rollout another session created later), and pairs are taken smallest gap first, the gap being the distance between the process start and the time on the

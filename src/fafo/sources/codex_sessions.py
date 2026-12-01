@@ -28,8 +28,9 @@ numbers, a few fixed-shape words and one short label:
   words only.
 
 Matching: `RolloutReader.assign` ties the live Codex processes of one pass to rollouts, one rollout
-per process. A process with a codex-here hook record gets the rollout of that session id. The rest
-are paired by folder: a rollout must have the process folder, a recent mtime (`recent_s`) and not
+per process. A process with a codex-here hook record gets the rollout of that session id only when
+exactly one rollout carrying it passes the same checks as a folder match and is not already taken; with two or more
+such rollouts, or none, it keeps a plain row. The rest are paired by folder: a rollout must have the process folder, a recent mtime (`recent_s`) and not
 be older than the process start; among the candidates the pairs are taken smallest gap first, the
 gap being the distance between the process start and the rollout's first-line time (ties by
 process order, then rollout name). When another pair for the same process or the same rollout is
