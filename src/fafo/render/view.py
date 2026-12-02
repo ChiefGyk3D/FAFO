@@ -28,6 +28,7 @@ from ..model import (
     Session,
     Snapshot,
     SourceHealth,
+    Stamped,
 )
 from ..pace import PacePolicy, safe_str, window_pace_text
 from ..pace import _num as pace_num
@@ -1139,14 +1140,43 @@ _ID_BITS = 63  # a pid or counter wider than this is not a plain integer here
 
 
 def _int_or(v: object, default: int | None) -> int | None:
-    """An exact int (not a bool) of at most _ID_BITS bits, else default."""
-    return v if type(v) is int and abs(v) < (1 << _ID_BITS) else default
+    """An exact int (not a bool), zero or more and under _ID_BITS bits, else default. Pids and
+    counters are never negative, so a negative value is a bad value."""
+    return v if type(v) is int and 0 <= v < (1 << _ID_BITS) else default
 
 
 def _float_or(v: object, default: float) -> float:
     """A finite float via the shared total _num, else default (-1.0 reads as unknown)."""
     n = _num(v)
     return default if n is None else n
+
+
+def _project_stamp(p: Stamped[str]) -> Stamped[str]:
+    """The project stamp with a usable time (0.0 = unknown, which reads as stale)."""
+    return Stamped(p.value, _float_or(p.as_of, 0.0))
+
+
+def _llm_normalized(m: LlmServer) -> LlmServer:
+    """A server with total numbers: last poll time, queue, and each loaded model and in-flight
+    call (size and time unknown as -1.0 or 0.0, counts and pids never negative)."""
+    return replace(
+        m,
+        last_ok=_float_or(m.last_ok, 0.0),
+        queue=_int_or(m.queue, 0),
+        models=[
+            replace(
+                x, vram=_float_or(x.vram, -1.0), context=_int_or(x.context, 0),
+                expires=_float_or(x.expires, 0.0),
+            )
+            for x in m.models
+        ],
+        inflight=[
+            replace(
+                i, session_pid=_int_or(i.session_pid, None), started=_float_or(i.started, 0.0)
+            )
+            for i in m.inflight
+        ],
+    )
 
 
 def _normalized(snap: Snapshot) -> Snapshot:
@@ -1158,6 +1188,7 @@ def _normalized(snap: Snapshot) -> Snapshot:
         replace(
             s, pid=pid, cpu=_float_or(s.cpu, -1.0), rss=_float_or(s.rss, -1.0),
             started=_float_or(s.started, 0.0),
+            project=_project_stamp(s.project),
         )
         for s in snap.sessions
         if (pid := _int_or(s.pid, None)) is not None
@@ -1179,7 +1210,7 @@ def _normalized(snap: Snapshot) -> Snapshot:
         )
         for r in snap.runners
     ]
-    llms = [replace(m, last_ok=_float_or(m.last_ok, 0.0)) for m in snap.llms]
+    llms = [_llm_normalized(m) for m in snap.llms]
     health = [replace(h, last_ok=_float_or(h.last_ok, 0.0)) for h in snap.health]
     return replace(snap, sessions=sessions, procs=procs, runners=runners, llms=llms, health=health)
 

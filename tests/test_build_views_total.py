@@ -7,6 +7,9 @@ import pytest
 
 from fafo.model import (
     SNAPSHOT_VERSION,
+    Inflight,
+    LlmServer,
+    LoadedModel,
     Proc,
     Runner,
     Session,
@@ -161,3 +164,77 @@ def test_unusable_numbers_show_as_unknown_not_zero():
 def test_row_with_unusable_pid_is_left_out_not_fatal():
     views = build(sessions=[sess(True), sess("7"), sess(10**400), sess(11)])
     assert [n.pid for n in views.sessions] == [11]
+
+
+def test_negative_ids_and_counters_are_not_real_values():
+    views = build(
+        sessions=[sess(-1), sess(11)],
+        procs=[proc(-5), proc(101, session_pid=-1, ppid=-3)],
+        runners=[runner(step_n=-2, step_total=-3, jobs=-4)],
+    )
+    assert [n.pid for n in views.sessions] == [11]
+    r = views.runners[0]
+    assert r.step == "?"  # no usable step total; never a negative count shown as real
+    assert r.jobs is None
+
+
+def test_negative_runner_counters_never_render_as_values():
+    views = build(runners=[runner(step_n=-2, step_total=5, jobs=-4)])
+    assert views.runners[0].step == "0/5"
+    assert views.runners[0].jobs is None
+
+
+@pytest.mark.parametrize("value", HOSTILE)
+def test_hostile_project_timestamp_never_raises(value):
+    s = sess(10)
+    s.project = Stamped("proj", value)
+    views = build(sessions=[s])
+    assert len(views.sessions) == 1
+
+
+def _server(**kw):
+    base = {
+        "models": [LoadedModel("m", 10, 8192, NOW + 60)],
+        "queue": 0,
+        "inflight": [Inflight("m", 10, NOW - 1)],
+        "gpu": {},
+    }
+    base.update(kw)
+    return LlmServer(**base)
+
+
+def _llm_cases():
+    out = []
+    for f in ("vram", "context", "expires"):
+        for v in [*HOSTILE, "8k"]:
+            out.append(
+                pytest.param("model", f, v, id=f"model.{f}={type(v).__name__}:{str(v)[:12]}")
+            )
+    for f in ("session_pid", "started"):
+        for v in [*HOSTILE, []]:
+            out.append(
+                pytest.param("inflight", f, v, id=f"inflight.{f}={type(v).__name__}:{str(v)[:12]}")
+            )
+    for v in HOSTILE:
+        out.append(pytest.param("server", "queue", v, id=f"queue={type(v).__name__}:{str(v)[:12]}"))
+        out.append(
+            pytest.param("server", "last_ok", v, id=f"last_ok={type(v).__name__}:{str(v)[:12]}")
+        )
+    return out
+
+
+@pytest.mark.parametrize(("kind", "field", "value"), _llm_cases())
+def test_hostile_llm_server_fields_never_raise(kind, field, value):
+    if kind == "model":
+        srv = _server(models=[LoadedModel("m", 10, 8192, NOW + 60), LoadedModel("n", 1, 1, 1.0)])
+        setattr(srv.models[0], field, value)
+    elif kind == "inflight":
+        srv = _server(inflight=[Inflight("m", 10, NOW - 1), Inflight("n", None, 1.0)])
+        setattr(srv.inflight[0], field, value)
+    else:
+        srv = _server()
+        setattr(srv, field, value)
+    views = build(sessions=[sess()], llms=[srv])
+    assert views.llm is not None
+    assert type(views.llm.queue) is int
+    assert views.llm.queue >= 0
