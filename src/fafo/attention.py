@@ -16,6 +16,10 @@ What each rule can honestly say (the snapshot decides):
 - orphan: a shell older than the limit whose only child in the snapshot is a bare sleep.
 - zombie: processes whose kernel state is Z, one line per owning session (or all unowned together)
   with the count and the oldest age. Reason code z-state.
+- host zombie (#225, kind zombie, reason z-state-host): one line for zombies outside every AI session,
+  read from host.zombies (the host source option `zombies`, off by default): count, the parent names
+  (at most 3, cleaned and capped) with their counts, the oldest age. A zombie a session line already
+  lists is not counted again. No data in the snapshot, no line.
 - dead: a process running at least dead_minutes at cpu >= dead_cpu_pct whose owning session shows no
   tool call for that long. The only last-activity data in the snapshot is the task label's age suffix
   ("(75m ago)", capped at 99 minutes), so a session without that suffix is never flagged. Reason code
@@ -50,6 +54,8 @@ _FLAT_META = frozenset({"as_of", "stale"})
 _CAP_NAME = 32
 _CAP_KIND = 32
 _CAP_REASON = 24
+_MAX_PARENTS_NAMED = 3
+_MAX_HOST_ZOMBIES = 256  # rows read from the snapshot, whatever it carries
 
 
 @dataclass(frozen=True)
@@ -233,6 +239,39 @@ def _zombies(snap: Snapshot, now: float, pol: AttentionPolicy) -> Iterable[Atten
         )
 
 
+def _host_zombies(snap: Snapshot, now: float, pol: AttentionPolicy) -> Iterable[AttentionItem]:
+    """Zombies outside every AI session (host source option zombies): one line, parents named."""
+    data = snap.host.get("zombies") if isinstance(snap.host, dict) else None
+    rows = data.get("procs") if isinstance(data, dict) else None
+    if not isinstance(rows, list):
+        return
+    listed = {p.pid for p in snap.procs if p.zombie is True}
+    counts: dict[str, int] = {}
+    ages: list[float] = []
+    n = 0
+    for r in rows[:_MAX_HOST_ZOMBIES]:
+        if not isinstance(r, dict) or not isinstance(r.get("pid"), int) or r["pid"] in listed:
+            continue
+        n += 1
+        parent = _s(r.get("parent"), _CAP_NAME) or "unknown"
+        counts[parent] = counts.get(parent, 0) + 1
+        started = _num(r.get("started"))
+        ages.append(max(0.0, now - started) if started is not None and started > 0 else 0.0)
+    if n == 0:
+        return
+    top = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+    named = ", ".join(f"{name} {c}" for name, c in top[:_MAX_PARENTS_NAMED])
+    more = len(top) - _MAX_PARENTS_NAMED
+    if more > 0:
+        named += f", +{more} more"
+    yield AttentionItem(
+        SEV_WARN, "zombie",
+        f"zombie {n} proc{'' if n == 1 else 's'} outside AI sessions, parents {named}, "
+        f"oldest {_dur_hm(max(ages))} (reason z-state-host)",
+        max(ages),
+    )
+
+
 _TOOL_AGE = re.compile(r"\((>?)([0-9]{1,3})m ago\)\Z")
 
 
@@ -360,7 +399,7 @@ def compute_attention(snap: Snapshot, now: float, policy: AttentionPolicy) -> li
     if not policy.enabled or _num(now) is None:
         return []
     items: list[AttentionItem] = []
-    for rule in (_stuck, _waiting, _runaway, _orphans, _zombies, _dead, _sources, _runners, _quota, _pace, _no_issue):
+    for rule in (_stuck, _waiting, _runaway, _orphans, _zombies, _host_zombies, _dead, _sources, _runners, _quota, _pace, _no_issue):
         items.extend(rule(snap, now, policy))
     items.sort(key=lambda i: (_SEV_RANK.get(i.severity, 9), -i.age, i.text))
     return items
