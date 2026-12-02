@@ -21,6 +21,7 @@ file never holds an order the clock contradicts.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import logging
 import math
@@ -162,10 +163,23 @@ class _ParentRefused(Exception):
     """The directory is not one this user alone controls. Carries no path."""
 
 
+def _try_lease(fd: int) -> bool:
+    """Take the writer lease on an open temp file without waiting. False when a live writer holds
+    it (the kernel drops the lease when the holder dies, so a dead writer's file can be taken)."""
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    return True
+
+
 def _sweep_stale_tmp(dfd: int, name: str) -> None:
-    """Remove leftover temp files of this ring (an abrupt death between create and rename): the
-    exact temp name pattern, a regular file owned by this user, over STALE_TMP_S old, relative to
-    the directory descriptor and never through a link. Bounded in entries scanned and removed."""
+    """Remove leftover temp files of this ring (an abrupt death between create and rename). A
+    candidate has the exact temp name pattern and is opened relative to the directory descriptor,
+    never through a link and never blocking. It must be a regular file owned by this user, over
+    STALE_TMP_S old, and its writer lease must be free (a live writer holds it, so age alone never
+    makes a file sweepable). It is unlinked only when the name still points at the inode that was
+    opened and leased. Bounded in entries scanned and removed."""
     pat = re.compile(rf"\.{re.escape(name)}\.\d{{1,10}}\.[0-9a-f]{{12}}\.tmp")
     cutoff = _wall() - STALE_TMP_S
     removed = 0
@@ -176,12 +190,28 @@ def _sweep_stale_tmp(dfd: int, name: str) -> None:
             if not pat.fullmatch(entry.name):
                 continue
             try:
-                st = os.stat(entry.name, dir_fd=dfd, follow_symlinks=False)
-                if stat.S_ISREG(st.st_mode) and st.st_uid == _euid() and st.st_mtime < cutoff:
-                    os.unlink(entry.name, dir_fd=dfd)
-                    removed += 1
+                fd = os.open(
+                    entry.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                    dir_fd=dfd,
+                )
             except OSError:
                 continue
+            try:
+                st = os.fstat(fd)
+                if not (stat.S_ISREG(st.st_mode) and st.st_uid == _euid()
+                        and st.st_mtime < cutoff):
+                    continue
+                if not _try_lease(fd):
+                    continue
+                cur = os.stat(entry.name, dir_fd=dfd, follow_symlinks=False)
+                if (cur.st_dev, cur.st_ino) != (st.st_dev, st.st_ino):
+                    continue
+                os.unlink(entry.name, dir_fd=dfd)
+                removed += 1
+            except OSError:
+                continue
+            finally:
+                os.close(fd)
 
 
 def _write(path: Path, payload: bytes) -> None:
@@ -206,6 +236,8 @@ def _write(path: Path, payload: bytes) -> None:
         )
         made = True
         with os.fdopen(fd, "wb") as fh:
+            if not _try_lease(fh.fileno()):  # the writer lease, held until the file is closed
+                raise OSError("temp file lease unavailable")
             os.fchmod(fh.fileno(), stat.S_IRUSR | stat.S_IWUSR)
             fh.write(payload)
             fh.flush()
