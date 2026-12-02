@@ -22,6 +22,7 @@ from .config import _bad, _path_ok
 from .model import Snapshot
 from .pace import WINDOW_SECONDS, compute_pace, iter_windows, safe_str
 from .pace import _num as _pace_num
+from .usage import MAX_PROVIDERS, MAX_ROWS, MAX_SUM, MAX_TOKENS, UsageData, _day_of
 
 TOKEN_RE = re.compile(r"[a-z0-9_-]{1,32}")
 SEVERITIES = ("crit", "warn")  # the fixed allowlist for fafo_attention_items
@@ -32,10 +33,12 @@ MAX_BODY_BYTES = 256 * 1024
 MAX_SESSION_ROWS = 2000
 MAX_RUNNER_ROWS = 256
 MAX_HEALTH_ROWS = 256
+MAX_USAGE_ROWS = MAX_ROWS  # usage rows (day, provider, session) the usage families examine
 MAX_PROC_ROWS = 5000  # rows the attention rules see; fafo_procs still counts them all
 CONTENT_TYPE = "application/openmetrics-text; version=1.0.0; charset=utf-8"
 _MAX_COUNT = 10**12
 _MAX_WINDOWS = 256
+USAGE_KINDS = ("input", "output", "cache_read", "cache_creation")  # fixed allowlist, Tokens order
 
 # [metrics] option -> (lowest, highest, unit). Every numeric option is a plain number in range.
 METRICS_LIMITS = {
@@ -162,9 +165,51 @@ def _counts(values: Iterable[object]) -> dict[str, int]:
     return out
 
 
-def render_metrics(snap: Snapshot, now: object, views: object | None = None) -> str:
-    """OpenMetrics text for one snapshot. `views` (build_views output) adds the attention counts.
-    Total over hostile snapshot content."""
+def _usage_today(usage: object, now: object, cap: int) -> tuple[list[tuple[str, str]], list[tuple[str, str]], int]:
+    """(token samples, inexact samples, rows left unexamined) for today's usage. Counts only: the
+    session id is used to match the inexact marker and never leaves this function. Total."""
+    try:
+        today = _day_of(now)
+        rows = usage.rows if isinstance(usage, UsageData) else None
+        if today is None or not isinstance(rows, (tuple, list)):
+            return [], [], 0
+        cut = max(0, len(rows) - cap)
+        marks = usage.capped if isinstance(usage.capped, (frozenset, set)) else frozenset()
+        totals: dict[str, list[int | None]] = {}
+        inexact: set[str] = set()
+        for row in rows[:cap]:
+            if type(row) is not tuple or len(row) != 4:
+                continue
+            day, prov, sid, toks = row
+            if day != today or type(prov) is not str or type(sid) is not str:
+                continue
+            lab = _label(prov)
+            if lab is None or type(toks) is not tuple or len(toks) != len(USAGE_KINDS):
+                continue
+            if lab not in totals and len(totals) >= MAX_PROVIDERS:
+                continue
+            acc = totals.setdefault(lab, [None] * len(USAGE_KINDS))
+            for i, v in enumerate(toks):
+                if type(v) is int and 0 <= v <= MAX_TOKENS:
+                    acc[i] = min(MAX_SUM, (acc[i] or 0) + v)
+            if (prov, sid) in marks:
+                inexact.add(lab)
+        tokens = [
+            (_pairs(provider=p, kind=k), str(v))
+            for p in sorted(totals) for k, v in zip(USAGE_KINDS, totals[p]) if v is not None
+        ]
+        flags = [(_pairs(provider=p), "1" if p in inexact else "0") for p in sorted(totals)]
+        return tokens, flags, cut
+    except Exception:  # noqa: BLE001 - a hostile usage object means no usage series
+        return [], [], 0
+
+
+def render_metrics(
+    snap: Snapshot, now: object, views: object | None = None, usage: object | None = None
+) -> str:
+    """OpenMetrics text for one snapshot. `views` (build_views output) adds the attention counts;
+    `usage` (the collector's frozen UsageData) adds today's token totals per provider and whether
+    each is inexact. Total over hostile snapshot content."""
     out = _Out()
     cut = 0
 
@@ -237,6 +282,15 @@ def render_metrics(snap: Snapshot, now: object, views: object | None = None) -> 
         if age is not None:
             ages.append((_pairs(source=name), age))
     out.family("fafo_source_age_seconds", "Seconds since each source last answered.", ages)
+    tok_samples, inexact_samples, usage_cut = _usage_today(usage, now, MAX_USAGE_ROWS)
+    cut += usage_cut
+    out.family(
+        "fafo_usage_tokens", "Tokens used today (UTC) by provider and kind.", tok_samples)
+    out.family(
+        "fafo_usage_inexact",
+        "1 when a session counted in today's provider total hit the message id limit.",
+        inexact_samples,
+    )
     taken = _number(snap.taken, 0.0)
     out.family(
         "fafo_snapshot_timestamp_seconds", "Collector snapshot time, epoch seconds.",

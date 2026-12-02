@@ -546,7 +546,7 @@ class MetricsPublisher:
                 health=list(snap.health[:MAX_HEALTH_ROWS]),
             )
             views = build_views(bounded, now, helpers=policy_from_config(self._cfg), usage=usage)
-            body = render_metrics(snap, now, views).encode("ascii")
+            body = render_metrics(snap, now, views, usage=usage).encode("ascii")
             del bounded, views
             self._give(body)
         except Exception as exc:  # noqa: BLE001 - fail closed: no body rather than a bad one

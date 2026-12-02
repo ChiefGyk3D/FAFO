@@ -240,9 +240,9 @@ def test_mailbox_keeps_only_the_newest_snapshot(tmp_path):
     gate = threading.Event()
     real = ms.render_metrics
 
-    def slow(snap, now, views=None):
+    def slow(snap, now, views=None, usage=None):
         gate.wait(5)
-        return real(snap, now, views)
+        return real(snap, now, views, usage=usage)
 
     pub = MetricsPublisher(cfg, Srv())
     ms_render = ms.render_metrics
@@ -413,3 +413,15 @@ def test_keyword_and_var_keyword_hooks_receive_usage(tmp_path):
         finally:
             col.stop()
             t.join(5)
+
+
+def test_usage_totals_reach_the_published_metrics(tmp_path):
+    cfg = _usage_cfg(tmp_path)
+    body = _published(cfg, tmp_path, _usage_data(90))
+    assert b'fafo_usage_tokens{provider="claude",kind="input"} 90' in body
+    assert b'fafo_usage_inexact{provider="claude"} 0' in body
+
+
+def test_without_usage_data_no_usage_series_are_published(tmp_path):
+    body = _published(_usage_cfg(tmp_path), tmp_path, None)
+    assert b"fafo_usage_tokens{" not in body
