@@ -54,6 +54,9 @@ boring_procs = ["sleep", "tail", "bash", "sh", "zsh", "dash", "cat", "head", "wc
 enabled = true
 interval_s = 2
 timeout_s = 5
+# zombies (#225), OFF by default: true also reads one bounded process table (4096 rows, 256 zombies
+# kept) so NEEDS ATTENTION can list zombies outside AI sessions with their parent process names.
+# zombies = false
 
 [sources.claude]
 enabled = true

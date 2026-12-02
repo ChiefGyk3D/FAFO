@@ -21,6 +21,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
+from fafo import hostzombies
 from fafo.procutil import kill_and_reap, wait_exited_unreaped
 from fafo.redact import sanitize_text
 from fafo.source import Ctx, SourceResult
@@ -82,6 +83,12 @@ class Probe:
 
     def net_io_counters(self) -> Mapping[str, Any]:
         return self._ps.net_io_counters(pernic=True)
+
+    def process_table(self) -> list[dict]:
+        """At most hostzombies.MAX_SCAN rows (pid, ppid, name, status, create_time); an
+        attribute that cannot be read is None."""
+        it = self._ps.process_iter(list(hostzombies.PROC_ATTRS))
+        return [p.info for p in itertools.islice(it, hostzombies.MAX_SCAN + 1)]
 
 
 def _run_capped(argv: Sequence[str], timeout_s: float, env: Mapping[str, str]) -> bytes:
@@ -196,12 +203,14 @@ class HostSource:
         nvidia_smi: str | None = "nvidia-smi",
         gpu_timeout_s: float = GPU_TIMEOUT_S,
         runner: Runner = _run_capped,
+        zombies: bool = False,
     ) -> None:
         self._probe = probe
         self._factory = probe_factory
         self._nvidia = nvidia_smi
         self._gpu_timeout = gpu_timeout_s
         self._runner = runner
+        self._zombies = zombies  # host-wide zombie scan (#225), off unless configured
         self._prev_net: dict[str, tuple[float, int, int]] = {}
 
     def _get_probe(self) -> Any | None:
@@ -315,8 +324,16 @@ class HostSource:
         def net() -> None:
             host["net"] = self._net(probe, ctx.clock())
 
+        def zombies() -> None:
+            host["zombies"] = hostzombies.scan(probe.process_table())
+
         for fn in (load, cpu, cpus, mem, swap, disks, net):
             attempt(fn)
+        if self._zombies:  # optional: a failure here never counts against the source's status
+            try:
+                zombies()
+            except Exception:  # noqa: BLE001 - the scan is optional; drop it alone
+                host.pop("zombies", None)
         if failures == attempts:
             return SourceResult(status="absent")
         gpus = self._gpus()
