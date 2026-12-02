@@ -1135,6 +1135,55 @@ def _attach(
     return unclaimed
 
 
+_ID_BITS = 63  # a pid or counter wider than this is not a plain integer here
+
+
+def _int_or(v: object, default: int | None) -> int | None:
+    """An exact int (not a bool) of at most _ID_BITS bits, else default."""
+    return v if type(v) is int and abs(v) < (1 << _ID_BITS) else default
+
+
+def _float_or(v: object, default: float) -> float:
+    """A finite float via the shared total _num, else default (-1.0 reads as unknown)."""
+    n = _num(v)
+    return default if n is None else n
+
+
+def _normalized(snap: Snapshot) -> Snapshot:
+    """The numeric fields of every session, process, runner, server and health row made total, so
+    no comparison below can raise on a value of the wrong type or range. A row whose pid is not an
+    integer is left out (it cannot be identified); other bad numbers become unknown (-1.0 for a
+    measure, 0.0 for a time, which the builder already reads as unknown)."""
+    sessions = [
+        replace(
+            s, pid=pid, cpu=_float_or(s.cpu, -1.0), rss=_float_or(s.rss, -1.0),
+            started=_float_or(s.started, 0.0),
+        )
+        for s in snap.sessions
+        if (pid := _int_or(s.pid, None)) is not None
+    ]
+    procs = [
+        replace(
+            p, pid=pid, ppid=_int_or(p.ppid, 0), session_pid=_int_or(p.session_pid, None),
+            cpu=_float_or(p.cpu, -1.0), rss=_float_or(p.rss, -1.0),
+            started=_float_or(p.started, 0.0),
+        )
+        for p in snap.procs
+        if (pid := _int_or(p.pid, None)) is not None
+    ]
+    runners = [
+        replace(
+            r, step_n=_int_or(r.step_n, 0), step_total=_int_or(r.step_total, 0),
+            elapsed=_float_or(r.elapsed, -1.0), load=_float_or(r.load, -1.0),
+            mem=_float_or(r.mem, -1.0), disk=_float_or(r.disk, -1.0), jobs=_int_or(r.jobs, None),
+        )
+        for r in snap.runners
+    ]
+    llms = [replace(m, last_ok=_float_or(m.last_ok, 0.0)) for m in snap.llms]
+    health = [replace(h, last_ok=_float_or(h.last_ok, 0.0)) for h in snap.health]
+    return replace(snap, sessions=sessions, procs=procs, runners=runners, llms=llms, health=health)
+
+
 def build_views(
     snap: Snapshot | None,
     now: float,
@@ -1164,6 +1213,7 @@ def build_views(
             banner=_banner(None, current_session_id),
         )
 
+    snap = _normalized(snap)
     snap_age = age_text(age)
     all_stale = status != "ok"
     message = ""
