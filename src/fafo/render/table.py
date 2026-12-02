@@ -180,15 +180,26 @@ def _proc_row(p: ProcNode, indent: int, unattached: bool = False) -> _Row:
 # right after the name when the width is short.
 _N_HEAD = ["NAME", "FLAG", "STATE", "TASK", "AGE", "CPU", "MEM", "HELPERS"]
 _N_PRIO = list(_N_HEAD)
-# The LINKS column (issue, PR; #192) exists only when some session has a link, so a table
-# without links keeps its layout. It is the first column dropped when the width is short.
-_N_HEAD_LINKS = [*_N_HEAD[:4], "LINKS", *_N_HEAD[4:]]
-_N_PRIO_LINKS = [*_N_PRIO, "LINKS"]
+# The LINKS column (issue, PR; #192) exists only when some session has a link, and the MODEL and
+# TOKENS columns (Codex, #228) only when some session has them, so a table without them keeps its
+# layout. LINKS is the first column dropped when the width is short, then TOKENS and MODEL.
+def _line_cols(with_links: bool, with_codex: bool) -> tuple[list[str], list[str]]:
+    head = list(_N_HEAD)
+    prio = list(_N_PRIO)
+    if with_codex:
+        head[4:4] = ["MODEL", "TOKENS"]
+        prio[5:5] = ["MODEL", "TOKENS"]
+    if with_links:
+        head.insert(head.index("AGE"), "LINKS")
+        prio.append("LINKS")
+    return head, prio
+
+
 _MARK_HERE = "  > "
 _MARK_NONE = "    "
 
 
-def _line_row(n: SessionNode, with_links: bool = False) -> _Row:
+def _line_row(n: SessionNode, with_links: bool = False, with_codex: bool = False) -> _Row:
     cells = [
         n.label or n.name or "-",
         f"! {n.issue}" if n.issue else "",
@@ -199,8 +210,10 @@ def _line_row(n: SessionNode, with_links: bool = False) -> _Row:
         n.rss_total,
         n.helper_text,
     ]
+    if with_codex:
+        cells[4:4] = [n.model, n.tokens]
     if with_links:
-        cells.insert(4, link_text(n.link_issue, n.link_pr))
+        cells.insert(len(cells) - 4, link_text(n.link_issue, n.link_pr))
     return _Row(cells, prefix=_MARK_HERE if n.is_current else _MARK_NONE)
 
 
@@ -339,6 +352,7 @@ def format_table(
     if views.sessions:
         items: list[_Item] = []
         with_links = any(link_text(n.link_issue, n.link_pr) for n in views.sessions)
+        with_codex = any(n.model or n.tokens for n in views.sessions)
         open_keys, note = _select_projects(views, project)
         if note:
             items.append(note)
@@ -351,14 +365,14 @@ def format_table(
             if labeled:
                 items.append(f"    MAIN {g.main}".rstrip())
             for n in members:
-                items.append(_line_row(n, with_links))
+                items.append(_line_row(n, with_links, with_codex))
                 items += _child_lines(n, open_)
             if open_:
                 items += _attached_items("OTHER AI", g.other_ai, g.other_ai_hidden)
                 items += _attached_items("CI", g.ci, g.ci_hidden)
         if views.sessions_hidden:
             items.append(f"  +{views.sessions_hidden} more sessions")
-        head, prio = (_N_HEAD_LINKS, _N_PRIO_LINKS) if with_links else (_N_HEAD, _N_PRIO)
+        head, prio = _line_cols(with_links, with_codex)
         lines += _grid(head, items, prio, {"TASK"}, width)[1:]  # no header row
     else:
         lines.append("  none")

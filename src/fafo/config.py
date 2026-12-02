@@ -31,6 +31,7 @@ SOURCE_NAMES = (
     "runners",
     "codex_quota",
     "codex_jobs",
+    "codex_sessions",
     "ledger",
     "llm_leases",
 )
@@ -41,7 +42,7 @@ DEFAULT_ENABLED = ("host", "claude", "codex", "gemini", "codex_quota")
 DEFAULT_INTERVAL_S = 2.0
 # codex_quota re-walks the sessions folder and reopens the newest rollout on every collection, so
 # its default cadence is the 30 s of the example file, not the general 2 s (on by default since 2026-11-28).
-SOURCE_INTERVAL_S = {"codex_quota": 30.0}
+SOURCE_INTERVAL_S = {"codex_quota": 30.0, "codex_sessions": 10.0}
 DEFAULT_TIMEOUT_S = 5.0
 MAX_SECONDS = 86400
 OLLAMA_MIN_TIMEOUT_S = 1.0  # smallest sources.ollama.timeout_s: two requests need a real budget
@@ -69,6 +70,12 @@ ATTRIBUTION_LIMITS = {
     "attribution_min_hits": (1, 1000, "of paths"),
     "attribution_min_share": (50, 100, "of percent"),
 }
+# Codex session reader (sources.codex_sessions): option -> (lowest, highest, unit).
+SESSIONS_LIMITS = {
+    "max_files_per_tick": (1, 64, "of rollout files"),
+    "max_bytes_per_tick": (1024 * 1024, 64 * 1024 * 1024, "of bytes"),
+    "recent_s": (60, 86400, "of seconds"),
+}
 SECRET_WORDS = ("token", "password", "secret", "key")
 
 # Source-specific option keys, per source. Anything else is an unknown key.
@@ -84,6 +91,9 @@ OPTION_KEYS: dict[str, frozenset[str]] = {
     "runners": frozenset({"repos", "token_env", "token_file", "hosts", "ssh_config"}),
     "copilot": frozenset({"repos", "session_paths", "token_env", "token_file"}),
     "codex_jobs": frozenset({"jobs_dir", "window_minutes", "show_titles", "strict_file_modes"}),
+    "codex_sessions": frozenset({
+        "codex_home", "task_labels", "max_files_per_tick", "max_bytes_per_tick", "recent_s",
+    }),
     "ledger": frozenset({"ledger_path", "strict_file_modes"}),
     "llm_leases": frozenset({"state_path", "stale_after_s"}),
 }
@@ -339,6 +349,11 @@ def _parse_options(source: str, body: dict) -> dict[str, Any]:
             out[k] = _opt_path(v, n)
         elif k == "stale_after_s":
             out[k] = _positive_number(v, n)
+        elif k in SESSIONS_LIMITS:
+            lo, hi, what = SESSIONS_LIMITS[k]
+            if type(v) is not int or not lo <= v <= hi:
+                raise _bad(n, f"must be a whole number {what} from {lo} to {hi}")
+            out[k] = v
         elif k in ATTRIBUTION_LIMITS:
             lo, hi, what = ATTRIBUTION_LIMITS[k]
             if type(v) is not int or not lo <= v <= hi:

@@ -33,7 +33,7 @@ from ..pace import PacePolicy, safe_str, window_pace_text
 from ..pace import _num as pace_num
 from ..redact import sanitize_text
 from ..store import read_snapshot
-from ..usage import UsageData, UsageLine, UsagePolicy, build_usage, read_usage
+from ..usage import MAX_TOKENS, UsageData, UsageLine, UsagePolicy, build_usage, read_usage, tok_text
 
 MAX_SESSIONS = 200
 MAX_CHILDREN = 256  # rows kept per session for children and for expanded helpers; the rest are counted
@@ -292,6 +292,9 @@ class SessionNode:
     activity: str = "unknown"
     link_issue: str = ""  # links.py: `owner/repo#N` or `#N`; "" when none was found
     link_pr: str = ""
+    # Codex rollout facts (#228; additive, "" when unknown): `gpt-5 high`, `1.3M tok ctx 21%`.
+    model: str = ""
+    tokens: str = ""
     # Collapsed Sessions block (additive; the pane tolerates files without them):
     label: str = ""  # name for display; the pid is added in parentheses when two names match
     cpu_total: str = ""  # cpu of the session plus all its processes
@@ -585,12 +588,33 @@ def project_label(value: str, source: str, cap: int = _CAP_PROJECT) -> str:
     return _s(value, cap)
 
 
+def model_text(model: object, effort: object) -> str:
+    """`model effort`, either part optional; "" when neither is known."""
+    return _s(f"{_s(model, 40)} {_s(effort, 16)}".strip(), 48)
+
+
+def tokens_text(tokens: object, ctx_pct: object) -> str:
+    """`1.3M tok ctx 21%`, either part optional; "" when neither is known. A negative, huge or
+    non-numeric value reads as unknown."""
+    parts = []
+    n = tokens if type(tokens) is int and 0 <= tokens <= MAX_TOKENS else None
+    if n is not None:
+        parts.append(f"{tok_text(n)} tok")
+    pct = _num(ctx_pct)
+    if pct is not None and 0 <= pct <= 100:
+        parts.append(f"ctx {pct:.0f}%")
+    return " ".join(parts)
+
+
 def _session_node(
     s: Session, now: float, stale_after_s: float, all_stale: bool, snap_age: str
 ) -> SessionNode:
     field_age = now - s.project.as_of
     stale = all_stale or field_age > stale_after_s
     started = s.started if s.started > 0 else None
+    turn = _num(s.task_started)
+    if s.state == "busy" and turn is not None and 0 < turn <= now:
+        started = turn  # a busy Codex session counts from the start of its current turn
     return SessionNode(
         name=_s(s.name, _CAP_NAME),
         session_id=_s(s.session_id, _CAP_ID),
@@ -612,6 +636,8 @@ def _session_node(
         activity=clean_activity(s.activity),
         link_issue=_s(s.issue, _CAP_SHORT),
         link_pr=_s(s.pr, _CAP_SHORT),
+        model=model_text(s.model, s.effort),
+        tokens=tokens_text(s.tokens, s.context_pct),
     )
 
 
@@ -1274,7 +1300,7 @@ def build_views(
     attn_all = compute_attention(snap, now, policy.attention)
     usage_lines, usage_attn = build_usage(
         usage, policy.usage,
-        [(s.session_id, s.name) for s in snap.sessions if s.agent == "claude"], now,
+        [(s.session_id, s.name) for s in snap.sessions if s.agent in ("claude", "codex")], now,
     )
     if policy.attention.enabled and usage_attn:
         attn_all = sorted(

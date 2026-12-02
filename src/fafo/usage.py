@@ -80,6 +80,7 @@ MAX_KEYS = 20000  # message ids remembered per file for the one-count rule
 MAX_DAYS_PER_FILE = 64
 MAX_FILES_CACHED = 256
 MAX_SESSIONS = 64
+MAX_HIGH = 1024  # sessions whose accounted running total is remembered (and written)
 MAX_SESSION_LINES = 5
 MAX_PROVIDERS = 8
 MAX_CAPPED = 256
@@ -89,6 +90,7 @@ TICK_DEADLINE_S = 0.5  # discovery plus reads of one scan, on the monotonic cloc
 MIN_TICK_BYTES = 1024 * 1024  # a tick must be able to hold one maximal line
 MAX_TICK_BYTES = 64 * 1024 * 1024
 PROVIDER_CLAUDE = "claude"
+PROVIDER_CODEX = "codex"
 
 _NAME = re.compile(r"[A-Za-z0-9_.-]{1,32}")
 _DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")  # ASCII digits only: the days compare as text
@@ -147,6 +149,11 @@ def _max(a: Tokens, b: Tokens) -> Tokens:
 def counted(t: Tokens) -> int:
     """The figure a cap is compared with: input + output + cache creation."""
     return min(MAX_SUM, t[0] + t[1] + t[3])
+
+
+def tok_text(n: int) -> str:
+    """A token count for display: 512, 1.3k, 2.0M, 1.5B."""
+    return _tok(n)
 
 
 def _tok(n: int) -> str:
@@ -476,6 +483,9 @@ class UsageData:
     # (provider, session id) pairs whose transcript had more distinct message ids than MAX_KEYS: the
     # figure is inexact (it can read high, never low)
     capped: frozenset[tuple[str, str]] = frozenset()
+    # (provider, session id, highest running total already accounted) for providers that report a
+    # running total (Codex); a rise is only counted above this
+    high: tuple[tuple[str, str, Tokens], ...] = ()
 
 
 def _valid_mark(item: object) -> tuple[str, str] | None:
@@ -488,6 +498,17 @@ def _valid_mark(item: object) -> tuple[str, str] | None:
     if type(prov) is str and _NAME.fullmatch(prov) and type(sid) is str and _ID.fullmatch(sid):
         return prov, sid
     return None
+
+
+def _valid_high(item: object) -> tuple[str, str, Tokens] | None:
+    if type(item) is not list or len(item) != 6:
+        return None
+    prov, sid, n = item[0], item[1], item[2:]
+    if not (type(prov) is str and _NAME.fullmatch(prov) and type(sid) is str and _ID.fullmatch(sid)):
+        return None
+    if any(type(x) is not int or not 0 <= x <= MAX_TOKENS for x in n):
+        return None
+    return prov, sid, (n[0], n[1], n[2], n[3])
 
 
 def read_usage(path: Path, now: object = None) -> UsageData:
@@ -517,7 +538,15 @@ def read_usage(path: Path, now: object = None) -> UsageData:
         m for m in map(_valid_mark, raw_capped[:MAX_CAPPED] if type(raw_capped) is list else ())
         if m is not None and m in live
     )
-    return UsageData(out, capped)
+    raw_high = doc.get("high")
+    high: dict[tuple[str, str], Tokens] = {}
+    for item in raw_high[:MAX_HIGH * 2] if type(raw_high) is list else ():
+        h = _valid_high(item)
+        if h is not None:
+            k = (h[0], h[1])
+            high[k] = _max(high[k], h[2]) if k in high else h[2]
+    keep = tuple((p, s, t) for (p, s), t in high.items())[-MAX_HIGH:]
+    return UsageData(out, capped, keep)
 
 
 def usage_path(snapshot_path: Path) -> Path:
@@ -528,13 +557,17 @@ Key = tuple[str, str, str]  # day, provider, session id
 
 
 def _encode(
-    rows: dict[Key, Tokens], capped: set[tuple[str, str]] | frozenset[tuple[str, str]] = frozenset()
+    rows: dict[Key, Tokens],
+    capped: set[tuple[str, str]] | frozenset[tuple[str, str]] = frozenset(),
+    high: dict[tuple[str, str], Tokens] | None = None,
 ) -> bytes:
     out = [[d, p, s, *t] for (d, p, s), t in sorted(rows.items())]
     live = [list(m) for m in sorted({(p, s) for _d, p, s in rows} & set(capped))[:MAX_CAPPED]]
     doc: dict[str, object] = {"v": VERSION, "rows": out}
     if live:
         doc["capped"] = live
+    if high:
+        doc["high"] = [[p, s, *t] for (p, s), t in list(high.items())[-MAX_HIGH:]]
     return json.dumps(doc, separators=(",", ":"), allow_nan=False).encode()
 
 
@@ -551,6 +584,9 @@ class UsageMeter:
         self._last_write: float | None = None  # monotonic clock; None = never written
         self._seq = 0
         self._warned = False
+        # (provider, session id) -> the highest running total already accounted (Codex), oldest
+        # first; persisted in the ring file, so a restart adds only growth above it.
+        self._high: OrderedDict[tuple[str, str], Tokens] = OrderedDict()
 
     def data(self) -> UsageData:
         rows = self._rows or {}
@@ -570,11 +606,7 @@ class UsageMeter:
         today = _day_of(now)
         if not pol.enabled or today is None or _NAME.fullmatch(provider) is None:
             return
-        if self._rows is None:
-            ring = read_usage(self._path, now)
-            self._rows = {(d, p, s): t for d, p, s, t in ring.rows}
-            self._capped = set(ring.capped)
-        rows = self._rows
+        rows = self._load(now)
         sids: list[str] = []
         for s in session_ids:
             if type(s) is str and _ID.fullmatch(s) and s not in sids:
@@ -624,12 +656,76 @@ class UsageMeter:
                     if new != old:
                         rows[key] = new
                         self._dirty = True
+        self._finish(rows, now)
+
+    def _load(self, now: float) -> dict[Key, Tokens]:
+        if self._rows is None:
+            ring = read_usage(self._path, now)
+            self._rows = {(d, p, s): t for d, p, s, t in ring.rows}
+            self._capped = set(ring.capped)
+            self._high = OrderedDict(((p, s), t) for p, s, t in ring.high)
+        return self._rows
+
+    def _finish(self, rows: dict[Key, Tokens], now: float) -> None:
         self._trim(rows, now, self._capped)
         mono = _mono()  # the throttle never reads the wall clock, which can step either way
         last = self._last_write
         if self._dirty and (last is None or mono < last or mono - last >= WRITE_INTERVAL_S):
             self._last_write = mono  # a failing write is throttled like a good one
             self._flush(rows, now)
+
+    def record(self, provider: str, totals: Iterable[object], now: float) -> None:
+        """One tick for a provider that reports a running total per session (Codex): each item is
+        (session id, (input, output, cache read, cache creation)). Counts only. The first total
+        seen for a session is a baseline and counts for nothing; a day's row is the rise since the
+        total first seen that day (or since the baseline), and a row only ever grows (a total that
+        goes down is not believed). Never raises."""
+        try:
+            self._record(provider, totals, now)
+        except Exception as exc:  # noqa: BLE001 - optional feature; class name only, never a value
+            if not self._warned:
+                self._warned = True
+                _log.warning("usage: record skipped (%s)", type(exc).__name__)
+
+    def _record(self, provider: str, totals: Iterable[object], now: float) -> None:
+        pol = self._policy
+        today = _day_of(now)
+        if not pol.enabled or today is None or _NAME.fullmatch(provider) is None:
+            return
+        rows = self._load(now)
+        for n, item in enumerate(totals):
+            if n >= MAX_SESSIONS:
+                break
+            if type(item) is not tuple or len(item) != 2:
+                continue
+            sid, tok = item
+            if type(sid) is not str or _ID.fullmatch(sid) is None:
+                continue
+            if type(tok) is not tuple or len(tok) != 4 or any(
+                type(v) is not int or not 0 <= v <= MAX_TOKENS for v in tok
+            ):
+                continue
+            key = (provider, sid)
+            seen = self._high.pop(key, None)
+            # The first total seen is a baseline: a session's lifetime total is not today's usage,
+            # only growth above what was already accounted is. (Tokens spent before this process
+            # first saw it are lost, never invented.) The high-water is kept in the ring file, so a
+            # restart that first sees a lower total (an older duplicate rollout) and later the old
+            # total again adds nothing for the return.
+            top = tok if seen is None else _max(seen, tok)
+            self._high[key] = top  # re-inserted: most recently seen goes last
+            while len(self._high) > MAX_HIGH:
+                self._high.popitem(last=False)
+            if seen is None or top != seen:
+                self._dirty = True
+            if seen is None:
+                continue
+            rkey = (today, provider, sid)
+            prev = rows.get(rkey, _ZERO)
+            new = _add(prev, _sub(top, seen))
+            if new != prev:
+                rows[rkey] = new
+        self._finish(rows, now)
 
     @staticmethod
     def _trim(rows: dict[Key, Tokens], now: float, capped: set[tuple[str, str]] | None = None) -> None:
@@ -645,11 +741,11 @@ class UsageMeter:
 
     def _flush(self, rows: dict[Key, Tokens], now: float) -> None:
         try:
-            payload = _encode(rows, self._capped)
+            payload = _encode(rows, self._capped, self._high)
             while len(payload) > MAX_BYTES and rows:
                 for key in sorted(rows)[: max(1, len(rows) // 10)]:
                     del rows[key]
-                payload = _encode(rows, self._capped)
+                payload = _encode(rows, self._capped, self._high)
             _write(self._path, payload)
             self._dirty = False
         except _ParentRefused:

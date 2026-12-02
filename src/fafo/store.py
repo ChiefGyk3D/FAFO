@@ -7,6 +7,12 @@ that look at that key. The reader accepts version 1 (no `llms`; its `llm` become
 with `llms`, is refused. A reader that only knows version 1 refuses a version 2 file (it checks the
 version and rejects unknown keys), by design.
 
+The Codex rollout facts of a session (`model`, `effort`, `tokens`, `context_pct`, `task_started`,
+#228) are not written in the session row. They sit in one optional object under `host`
+(`host.codex_sessions`, keyed `pid:session_id`), so a reader that predates them, whose schema is
+strict about session keys but leaves `host` free, still reads every session. The reader moves them
+back onto their sessions and ignores a damaged entry instead of refusing the file.
+
 A session's `project_source` key is written only when it is not "live", under either version. The
 reader accepts both forms; a reader that predates the key refuses a snapshot that contains a
 last-known or folder project (it rejects unknown keys) by design.
@@ -21,7 +27,7 @@ import os
 import stat
 import tempfile
 from collections.abc import Callable
-from dataclasses import fields
+from dataclasses import fields, replace
 from pathlib import Path
 from typing import get_args
 
@@ -105,6 +111,62 @@ def _omit_default_source(plain) -> None:
                 del s["project_source"]
 
 
+_CODEX_DEFAULTS = {"model": "", "effort": "", "tokens": None, "context_pct": None, "task_started": None}
+
+
+CODEX_CARRIER = "codex_sessions"  # the key under `host` that carries the Codex rollout facts
+
+
+def _carry_codex(plain) -> None:
+    """Move the Codex rollout fields (#228) out of the session rows into one optional object under
+    `host`, keyed `pid:session_id`, with only the fields that are set. Older readers insist on the
+    exact session key set (a row with a new key refuses the whole file) but leave `host` free, so
+    they keep showing every session, just without these fields. A snapshot with no Codex data has
+    no such key at all."""
+    sessions = plain.get("sessions") if isinstance(plain, dict) else None
+    host = plain.get("host") if isinstance(plain, dict) else None
+    if not isinstance(sessions, list) or not isinstance(host, dict):
+        return
+    carried: dict[str, dict] = {}
+    for s in sessions:
+        if not isinstance(s, dict):
+            continue
+        entry = {k: s.pop(k) for k in _CODEX_DEFAULTS if k in s}
+        entry = {k: v for k, v in entry.items() if v != _CODEX_DEFAULTS[k]}
+        if entry:
+            carried[f"{s.get('pid')}:{s.get('session_id')}"] = entry
+    if carried:
+        host[CODEX_CARRIER] = carried
+
+
+def _carried_entry(entry, tally) -> dict | None:
+    """The checked fields of one carried entry, or None (the entry is ignored whole and counted)."""
+    if type(entry) is not dict or not set(entry) <= set(_CODEX_DEFAULTS):
+        tally.fixed += 1
+        return None
+    try:
+        for k, v in entry.items():
+            _SESSION_SPEC[k](v)
+    except TypeError:
+        tally.fixed += 1
+        return None
+    return entry
+
+
+def _apply_codex(sessions, carried, tally) -> list[Session]:
+    """Put the carried Codex fields back on their sessions. A damaged carrier or entry is ignored
+    (counted), never a reason to refuse the file: the facts are optional."""
+    if type(carried) is not dict:
+        tally.fixed += 1
+        return sessions
+    out = []
+    for s in sessions:
+        entry = carried.get(f"{s.pid}:{s.session_id}")
+        entry = None if entry is None else _carried_entry(entry, tally)
+        out.append(replace(s, **entry) if entry else s)
+    return out
+
+
 # Largest snapshot file the reader accepts: twice the 2 MiB export cap, since a snapshot carries
 # every source's rows before the export trims them. Anything bigger is refused unread.
 MAX_SNAPSHOT_BYTES = 4 * 1024 * 1024
@@ -125,6 +187,7 @@ def write_snapshot(
     if replaced:
         _log.warning("snapshot: sanitized %d values (nulled, dropped or truncated)", replaced)
     _omit_default_source(plain)
+    _carry_codex(plain)
     if plain.get("jobs") is None:
         plain.pop("jobs", None)  # additive key: absent unless a jobs source ran
     if plain.get("ledger") is None:
@@ -468,8 +531,10 @@ _SESSION_SPEC = {
     "state": _str, "branch": _str, "worktree": _str, "started": _float, "cpu": _float,
     "rss": _int, "name": _str, "address": _str, "project_source": _project_source,
     "activity": _activity, "issue": _str, "pr": _str,
+    "model": _str, "effort": _str, "tokens": _opt_int, "context_pct": _opt_float_checked,
+    "task_started": _opt_float_checked,
 }
-_SESSION_OPTIONAL = {"name": "", "address": "", "project_source": "live", "activity": "unknown", "issue": "", "pr": ""}  # absent in older snapshots
+_SESSION_OPTIONAL = {"name": "", "address": "", "project_source": "live", "activity": "unknown", "issue": "", "pr": "", **_CODEX_DEFAULTS}  # absent in older snapshots
 
 
 class _Drop(Exception):
@@ -662,11 +727,18 @@ def _snapshot(doc, tally) -> Snapshot:
         taken, tally.fixed = 0.0, tally.fixed + 1  # a bad clock reads as very old, not as a refusal
     _dict(doc["host"])
     _dict(doc["quota"])
+    host = doc["host"]
+    carried = host.get(CODEX_CARRIER)
+    if CODEX_CARRIER in host:
+        host = {k: v for k, v in host.items() if k != CODEX_CARRIER}
+    sessions = _session_list(doc["sessions"], tally)
+    if carried is not None:
+        sessions = _apply_codex(sessions, carried, tally)
     return Snapshot(
         version=SNAPSHOT_VERSION,
         taken=taken,
-        host=doc["host"],
-        sessions=_session_list(doc["sessions"], tally),
+        host=host,
+        sessions=sessions,
         procs=_list(Proc, doc["procs"], tally),
         llms=_llms(doc, old, tally),
         runners=_list(Runner, doc["runners"], tally),

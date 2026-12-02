@@ -343,17 +343,25 @@ def _strip_wrappers(text: str) -> str:
     return _PASTED_TAG_RE.sub(" ", _BLOCK_RE.sub(" ", text))
 
 
+def prompt_label(text: str) -> str | None:
+    """The start of one typed message, credential-masked and flattened; None when nothing is left.
+    The caller bounds the input. Shared by the Claude transcript and the Codex rollout labels."""
+    text = masked_text(_spaces(_strip_wrappers(text)), 2000)
+    if not text:
+        return None
+    # Cut first: the phrase pass only ever sees PROMPT_CHARS characters.
+    cut = mask_phrases(text[:PROMPT_CHARS])
+    return cut + ELLIPSIS if len(text) > PROMPT_CHARS else cut
+
+
 def _last_prompt(data: bytes) -> str | None:
     for doc in _entries_newest_first(data):
         text = _human_text(doc)
         if text is None:
             continue
-        text = masked_text(_spaces(_strip_wrappers(text)), 2000)
-        if not text:
-            continue
-        # Cut first: the phrase pass only ever sees PROMPT_CHARS characters.
-        cut = mask_phrases(text[:PROMPT_CHARS])
-        return cut + ELLIPSIS if len(text) > PROMPT_CHARS else cut
+        label = prompt_label(text)
+        if label is not None:
+            return label
     return None
 
 

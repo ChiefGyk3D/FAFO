@@ -28,7 +28,7 @@ from .render.export import write_views
 from .render.view import build_views, policy_from_config
 from .source import Ctx, Source, SourceResult
 from .store import write_snapshot
-from .usage import PROVIDER_CLAUDE, USAGE_NAME, UsageData, UsageMeter
+from .usage import PROVIDER_CLAUDE, PROVIDER_CODEX, USAGE_NAME, UsageData, UsageMeter
 
 BACKOFF_CAP_S = 60.0
 ERROR_MAX_LEN = 200
@@ -151,7 +151,7 @@ def _scrub(obj: Any, cfg: Config, depth: int = 0, memo: _Memo | None = None) -> 
     return obj
 
 
-_SESSION_LABELS = ("task", "branch", "worktree", "name")
+_SESSION_LABELS = ("task", "branch", "worktree", "name", "model", "effort")
 _RUNNER_LABELS = ("repo", "workflow", "job", "step")
 
 
@@ -419,6 +419,17 @@ class Collector:
                 self._usage.scan(PROVIDER_CLAUDE, projects, ids, self._clock())
         except Exception as exc:  # noqa: BLE001 - optional usage counts must never end the collector loop
             _log.warning("usage scan failed: %s", type(exc).__name__)
+        try:  # Codex: running totals from the rollout reader, counts only (#228)
+            totals = next(
+                (getattr(s.source, "usage_totals", None) for s in self._states
+                 if s.source.name == "codex_sessions"),
+                None,
+            )
+            if callable(totals):
+                now = self._clock()  # one read: the rollouts chosen and the day dated agree (R4-2)
+                self._usage.record(PROVIDER_CODEX, totals(now), now)
+        except Exception as exc:  # noqa: BLE001 - optional usage counts must never end the collector loop
+            _log.warning("usage record failed: %s", type(exc).__name__)
 
     def _write_views(self, snap: Snapshot) -> None:
         """Write views.json from the snapshot just written. Never raises; logs no values."""

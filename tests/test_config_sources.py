@@ -241,7 +241,7 @@ def uncommented_example() -> str:
         else:
             out.append(line)
     assert not inside
-    assert blocks == 11  # claude_quota, codex_quota, ollama, runners, copilot, codex_jobs, ledger, llm_leases, attention, pace, usage: something was collected
+    assert blocks == 12  # claude_quota, codex_quota, codex_sessions, ollama, runners, copilot, codex_jobs, ledger, llm_leases, attention, pace, usage: something was collected
     return "\n".join(out) + "\n"
 
 
@@ -269,6 +269,8 @@ def test_example_file_with_every_example_block_loads_and_builds(tmp_path):
     assert cfg.sources["runners"].options["hosts"][0]["keepawake"] is False  # the example line parses
     assert cfg.sources["copilot"].options["repos"] == ["owner/name"]
     assert cfg.attention.max_lines == 8 and cfg.attention.busy_minutes == 30.0  # the [attention] example
+    assert cfg.sources["codex_sessions"].options["task_labels"] == "activity"
+    assert cfg.sources["codex_sessions"].options["max_files_per_tick"] == 8
     for name in ("runners", "copilot"):
         assert cfg.sources[name].options["token_file"] == "/run/user/1000/fafo-github-token"
     factories = {n: (lambda s, c, e, n=n: Stub(n)) for n in cfg.sources}

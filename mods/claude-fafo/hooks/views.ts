@@ -109,6 +109,9 @@ export type Sess = {
   issue: string
   issueChildren: Child[]
   helperText: string
+  // Codex rollout facts (absent in older files, then ''): `gpt-5 high`, `1.3M tok ctx 21%`.
+  model: string
+  tokens: string
 }
 
 // A row of a project's OTHER AI or CI block: kind is the source (ollama, codex, gemini, copilot,
@@ -289,6 +292,8 @@ function sess(o: Record<string, unknown>): Sess {
     issue: clean(o.issue, 80),
     issueChildren: rows(o.issue_children, MAX_ISSUE_CHILDREN).map(child),
     helperText: clean(o.helper_text, 24),
+    model: clean(o.model, 48),
+    tokens: clean(o.tokens, 24),
   }
 }
 
