@@ -7,6 +7,11 @@ release may change behavior, and the notes say so.
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-02
+
+First release. FAFO is a read-only observer: it never kills, dispatches or merges anything. While the
+major version is 0, any release may change behavior; the notes for each release say so.
+
 ### Added
 
 - Host-wide zombies (#225), off by default: `[sources.host] zombies = true` makes the host source read one bounded process table (4096 rows, 256 zombies kept) and NEEDS ATTENTION shows one line for zombies outside every AI session, naming at most three parent processes (`zombie 5 procs outside AI sessions, parents gnome-shell 3, pytest 1, oldest 2h10m (reason z-state-host)`). Names are cleaned and capped. The data sits under `host.zombies` (a free-form object, so older readers are unaffected).
@@ -213,11 +218,7 @@ release may change behavior, and the notes say so.
   transcript text, and an absent Codex home is reported as `absent`, not as an error.
 - Dependencies: setuptools pin updated.
 
-## [0.1.0]
-
-First release. FAFO is a read-only observer: it never kills, dispatches or merges anything.
-
-### Added
+### Foundation
 
 - A collector (`fafo run`) that polls each source on its own interval with a hard timeout, keeps the
   last good row when a source goes stale, and writes one timestamped snapshot.

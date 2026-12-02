@@ -6,15 +6,15 @@
     "width": 259
   },
   "table": {
-    "height": 755,
-    "png_sha256": "e37b52afabca67bf996b0f2b21117f66a8cc8b45948df13c211a40737ec8673e",
-    "svg_sha256": "b3a41b74aae9169970eed4cd59f6d4121a44bf0a8a4edadc2cceac549ee709df",
+    "height": 945,
+    "png_sha256": "2da13677f697316b5a289133fb4719de4aa61cd25d39862d7b5f9d2291e20916",
+    "svg_sha256": "36bf54a054aa931f28eb4e18d0ca970d3ac322b4484f421c2a9e66f358639709",
     "width": 948
   },
   "tui": {
     "height": 929,
-    "png_sha256": "d6b7674dadc6584e1d30debfd813b47cb5b1f60121b6d057dbbab1c7600ed0df",
-    "svg_sha256": "78b0a9f4506bf72b6878c6dc5af3ecf7ef6be0fa6c5ca5f8d3b44f767ad5d59e",
+    "png_sha256": "c7554ffd4d51ae839a08532bf356d128a4ff7b8fa161d472d569ec0a92b60168",
+    "svg_sha256": "259f8341adbc6ecdeb662d2114f54c8ffc3748b86bf07bc1d0fcc7c1197bf834",
     "width": 1483
   }
 }
