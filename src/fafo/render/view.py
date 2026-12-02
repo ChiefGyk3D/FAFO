@@ -775,8 +775,11 @@ def _project_groups(
     keyed = []
     for (value, source), members in by_project.items():
         members.sort(key=_within_project_key)
-        # a group with a live member is named without the from-activity mark
-        name = next((n.project for s, n in members if s.project_source == "live"), members[0][1].project)
+        # the header names the repo; the from-activity mark stays on the session rows
+        if source == "live":
+            name = project_label(value, "live")
+        else:
+            name = members[0][1].project
         mnodes = [n for _, n in members]
         issue = any(n.issue for n in mnodes)
         busy = sum(_state_word(n.state) == "busy" for n in mnodes)
@@ -793,7 +796,8 @@ def _project_groups(
             main=next((n.agent for n in mnodes if n.is_current), mnodes[0].agent),
         )
         rank = 0 if issue else 1 if busy else 2
-        keyed.append(((not any(n.is_current for n in mnodes), rank, name.lower()), group))
+        # source and full value break ties, so equal names do not follow the input order
+        keyed.append(((not any(n.is_current for n in mnodes), rank, name.lower(), source, value), group))
     return [g for _, g in sorted(keyed, key=lambda kg: kg[0])]
 
 
@@ -1089,7 +1093,7 @@ def _attach(
         if s.project_source == "folder" or not s.project.value:
             continue
         key = project_id(_group_source(s.project_source), s.project.value)
-        if s.project.value not in name_key or s.project_source == "live":
+        if s.project.value not in name_key or _group_source(s.project_source) == "live":
             name_key[s.project.value] = key
     ai: dict[str, list[AttachedRow]] = {}
     counts: dict[str, Counter[str]] = {}

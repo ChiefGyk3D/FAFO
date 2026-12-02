@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import json
 
-from fafo.model import SNAPSHOT_VERSION, Session, Snapshot, Stamped
+import pytest
+
+from fafo.model import SNAPSHOT_VERSION, Runner, Session, Snapshot, Stamped
 from fafo.render.export import views_to_dict
 from fafo.render.table import format_table
 from fafo.render.tui import build_sessions_page
-from fafo.render.view import ACTIVITY_MARK, build_views, project_sessions
+from fafo.render.view import ACTIVITY_MARK, build_views, project_id, project_sessions
 
 NOW = 1_000_000.0
 
@@ -61,11 +63,26 @@ def test_group_name_has_no_activity_mark():
     both = views_of(pair())
     assert both.projects[0].name == "alpha"
     assert len(only.projects) == 1  # activity-only repos still group
+    assert only.projects[0].name == "alpha"  # header is the repo, the mark stays on the rows
+    rows = {n.project for n in project_sessions(only, only.projects[0])}
+    assert rows == {"alpha" + ACTIVITY_MARK}
 
 
-def test_folder_named_like_a_repo_stays_separate():
-    v = views_of([sess(101, "alpha", "live"), sess(102, "alpha", "folder")])
-    assert len(v.projects) == 2
+@pytest.mark.parametrize("order", [1, -1])
+def test_folder_named_like_a_repo_stays_separate(order):
+    v = views_of([sess(101, "alpha", "live"), sess(102, "alpha", "folder")][::order])
+    # equal names tie on the sort; a source and value tie-breaker fixes the order
+    assert [g.key for g in v.projects] == [project_id("folder", "alpha"), project_id("live", "alpha")]
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_last_known_repo_does_not_steal_runner_from_activity_repo(order):
+    ss = [sess(101, "alpha", "last"), sess(102, "alpha", "activity")][::order]
+    rn = Runner("r1", "busy", "owner/alpha", "ci", "build", "", 2, 5, 1.0, 0.5, 10.0, 10.0)
+    v = views_of(ss, runners=[rn])
+    by_key = {g.key: g for g in v.projects}
+    assert by_key[project_id("live", "alpha")].ci_summary  # the activity group (live-equivalent) wins
+    assert not by_key[project_id("last", "alpha")].ci_summary
 
 
 def test_table_has_one_header_and_both_rows():
