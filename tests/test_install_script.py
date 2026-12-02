@@ -275,7 +275,7 @@ def test_unit_uses_the_selected_pipx_bin_dir(e: Env, tmp_path: Path):
     r = e.run("--apply", PIPX_BIN_DIR=str(other))
     assert r.returncode == 0, r.stderr
     assert e.unit.read_bytes() == rendered_unit(e, other)
-    assert f"fafo doctor" in e.calls()
+    assert "fafo doctor" in e.calls()
 
 
 @pytest.mark.parametrize("bad", ["with space", "pct%sign", 'quo"te', "dollar$x"])
