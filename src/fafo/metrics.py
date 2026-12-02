@@ -22,7 +22,7 @@ from .config import _bad, _path_ok
 from .model import Snapshot
 from .pace import WINDOW_SECONDS, compute_pace, iter_windows, safe_str
 from .pace import _num as _pace_num
-from .usage import MAX_PROVIDERS, MAX_ROWS, MAX_SUM, MAX_TOKENS, UsageData, _day_of
+from .usage import MAX_PROVIDERS, MAX_ROWS, MAX_SUM, UsageData, _day_of
 
 TOKEN_RE = re.compile(r"[a-z0-9_-]{1,32}")
 SEVERITIES = ("crit", "warn")  # the fixed allowlist for fafo_attention_items
@@ -190,7 +190,7 @@ def _usage_today(usage: object, now: object, cap: int) -> tuple[list[tuple[str, 
                 continue
             acc = totals.setdefault(lab, [None] * len(USAGE_KINDS))
             for i, v in enumerate(toks):
-                if type(v) is int and 0 <= v <= MAX_TOKENS:
+                if type(v) is int and 0 <= v <= MAX_SUM:
                     acc[i] = min(MAX_SUM, (acc[i] or 0) + v)
             if (prov, sid) in marks:
                 inexact.add(lab)

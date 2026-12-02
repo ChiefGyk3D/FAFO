@@ -106,3 +106,18 @@ def test_output_carries_no_session_ids():
     usage = UsageData(((TODAY, "claude", "secret-session-id", (1, 1, 1, 1)),),
                       capped=frozenset({("claude", "secret-session-id")}))
     assert "secret-session-id" not in render_metrics(_snap(), NOW, usage=usage)
+
+
+def test_a_session_total_above_the_per_message_bound_is_exported():
+    # rows are per-session day totals; the reader accepts them up to MAX_SUM (10**15)
+    usage = UsageData(((TODAY, "claude", "s1", (5 * 10**12, 0, 0, 10**15)),))
+    text = render_metrics(_snap(), NOW, usage=usage)
+    assert 'fafo_usage_tokens{provider="claude",kind="input"} 5000000000000' in text
+    assert f'fafo_usage_tokens{{provider="claude",kind="cache_creation"}} {10**15}' in text
+
+
+def test_a_field_above_the_total_bound_is_dropped_like_the_reader_does():
+    usage = UsageData(((TODAY, "claude", "s1", (10**15 + 1, 7, 0, 0)),))
+    text = render_metrics(_snap(), NOW, usage=usage)
+    assert 'kind="input"' not in text
+    assert 'fafo_usage_tokens{provider="claude",kind="output"} 7' in text
