@@ -545,6 +545,7 @@ warning), then oldest first, and the block is capped (`max_lines`, default 8) wi
 | runaway | a process or session is at or above `cpu_pct` (85); the line gives kind, pid and CPU |
 | orphan | a shell older than `orphan_minutes` (60) whose only child is a bare `sleep` |
 | zombie | processes in kernel state Z, one line per owning session (all unowned ones together) with count and oldest age: `zombie 3 procs under src-8f, oldest 2h10m (reason z-state)` |
+| host zombie | OFF by default: set `[sources.host] zombies = true` and one more line lists zombies outside every AI session (desktop apps, test wrappers) with the parent process names (at most 3, then `+N more`): `zombie 5 procs outside AI sessions, parents gnome-shell 3, pytest 1, +1 more, oldest 2h10m (reason z-state-host)`. The host source reads at most 4096 process rows per collection and keeps at most 256 zombies; names are cleaned of control characters and capped at 32 characters; no command line is read. A zombie a session line already lists is not counted again. Without the option the snapshot carries no such data and no line shows |
 | dead | a process that has run at least `dead_minutes` (60) at `dead_cpu_pct` (50) or more while its owning session shows no tool call for that long: `... (reason cpu-no-tool-calls)`. Session activity comes from the task label's age suffix (capped at 99 minutes, so `dead_minutes` is 1 to 99); a session without it is never flagged. CPU is the one reading in the snapshot, not a history. A process that runaway or orphan lists is not listed again |
 | source | a source is down or stale, or its last good read is older than `stale_factor` (3) times its `interval_s` |
 | runner | a runner row is down (critical) or unknown |
@@ -584,9 +585,9 @@ Optional and off by default: nothing listens unless `[metrics]` sets `enabled = 
 `fafo_sessions{state}`, `fafo_procs`, `fafo_cpu_percent`, `fafo_quota_used_percent{provider,window}`,
 `fafo_quota_pace_ratio{provider,window}` (when a pace is known), `fafo_attention_items{severity}` (the
 lines shown, so capped by `[attention] max_lines`), `fafo_runners{state}`, `fafo_source_age_seconds{source}`,
-`fafo_snapshot_timestamp_seconds` and `fafo_metrics_truncated`. Counts, states and percentages only: no prompt, task, path,
+`fafo_usage_tokens{provider,kind}` (today's tokens, UTC day, kind is input, output, cache_read or cache_creation) and `fafo_usage_inexact{provider}` (1 when a session in today's total hit the message id limit, so the figure can read high; both only with `[usage]` enabled), `fafo_snapshot_timestamp_seconds` and `fafo_metrics_truncated`. Counts, states and percentages only: no prompt, task, path,
 branch, command line or session name. A label value is a fixed word or a token of `a-z0-9_-` (1 to 32
-characters); any other value drops its series. Token usage (#195) is not exported yet. The body is built
+characters); any other value drops its series. The body is built
 from the snapshot the collector just wrote and held in memory; a request never reads a transcript or runs
 a command, and a render failure makes the endpoint answer 503 rather than serve a stale or broken body.
 

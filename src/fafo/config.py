@@ -84,6 +84,7 @@ OPTION_KEYS: dict[str, frozenset[str]] = {
         "sessions_dir", "task_labels", "attribution_window", "attribution_min_hits",
         "attribution_min_share",
     }),
+    "host": frozenset({"zombies"}),
     "claude_quota": frozenset({"usage_cache"}),
     "codex": frozenset({"active_cpu_pct", "strict_file_modes"}),
     "codex_quota": frozenset({"codex_home", "stale_after_s"}),
@@ -341,7 +342,7 @@ def _parse_options(source: str, body: dict) -> dict[str, Any]:
             if type(v) is not int or not 1 <= v <= 1440:
                 raise _bad(n, "must be a whole number of minutes from 1 to 1440")
             out[k] = v
-        elif k in ("show_titles", "strict_file_modes"):
+        elif k in ("show_titles", "strict_file_modes", "zombies"):
             if type(v) is not bool:
                 raise _bad(n, "must be true or false")
             out[k] = v

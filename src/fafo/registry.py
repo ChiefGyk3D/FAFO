@@ -79,7 +79,7 @@ def _path(text: str) -> Path:
 def _host(scfg: SourceCfg, cfg: Config, env: Mapping[str, str]) -> Source:
     if not _have_module("psutil"):
         raise Skip("missing optional dependency: psutil")
-    return HostSource()
+    return HostSource(zombies=scfg.options.get("zombies") is True)
 
 
 def _claude(scfg: SourceCfg, cfg: Config, env: Mapping[str, str]) -> Source:
