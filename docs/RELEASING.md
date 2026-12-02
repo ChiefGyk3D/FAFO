@@ -13,7 +13,7 @@ reads it. Every release needs a `## [X.Y.Z]` section in `CHANGELOG.md`.
    and the CHANGELOG line up.
 3. Tag the merged commit and push the tag: `git tag -s vX.Y.Z && git push origin vX.Y.Z`.
 
-The first tag (v0.1.0) waits until the independent security review is closed.
+The first tag, v0.1.0, was cut on 2026-12-02 after the independent security review (#86) closed.
 
 ## What the workflow does
 
