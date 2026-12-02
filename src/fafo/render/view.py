@@ -28,6 +28,7 @@ from ..model import (
     Session,
     Snapshot,
     SourceHealth,
+    Stamped,
 )
 from ..pace import PacePolicy, safe_str, window_pace_text
 from ..pace import _num as pace_num
@@ -754,6 +755,13 @@ def project_id(source: str, value: str) -> str:
     return hashlib.sha256(f"{source}\0{value}".encode("utf-8", "replace")).hexdigest()[:12]
 
 
+def _group_source(source: str) -> str:
+    """The source a project group is keyed by. A repo seen live and the same repo attributed from
+    recent activity are one project; each session row keeps its own source mark. Last-known and
+    folder names stay apart (a folder name is not a repo name)."""
+    return "live" if source == "activity" else source
+
+
 def _project_groups(
     nodes: list[tuple[Session, SessionNode]], shown: set[int]
 ) -> list[ProjectGroup]:
@@ -762,11 +770,16 @@ def _project_groups(
     started. Counts cover every session."""
     by_project: dict[tuple[str, str], list[tuple[Session, SessionNode]]] = {}
     for pair in nodes:  # the full project value groups; the capped label is display only
-        by_project.setdefault((pair[0].project.value, pair[0].project_source), []).append(pair)
+        gkey = (pair[0].project.value, _group_source(pair[0].project_source))
+        by_project.setdefault(gkey, []).append(pair)
     keyed = []
     for (value, source), members in by_project.items():
-        name = members[0][1].project
         members.sort(key=_within_project_key)
+        # the header names the repo; the from-activity mark stays on the session rows
+        if source == "live":
+            name = project_label(value, "live")
+        else:
+            name = members[0][1].project
         mnodes = [n for _, n in members]
         issue = any(n.issue for n in mnodes)
         busy = sum(_state_word(n.state) == "busy" for n in mnodes)
@@ -783,7 +796,8 @@ def _project_groups(
             main=next((n.agent for n in mnodes if n.is_current), mnodes[0].agent),
         )
         rank = 0 if issue else 1 if busy else 2
-        keyed.append(((not any(n.is_current for n in mnodes), rank, name.lower()), group))
+        # source and full value break ties, so equal names do not follow the input order
+        keyed.append(((not any(n.is_current for n in mnodes), rank, name.lower(), source, value), group))
     return [g for _, g in sorted(keyed, key=lambda kg: kg[0])]
 
 
@@ -1073,13 +1087,13 @@ def _attach(
     Names match a project only when the project is a repo name (live or last known), never a
     folder name. Returns the copilot nodes no project claims (they stay unattached)."""
     by_key = {g.key: g for g in groups}
-    pid_key = {s.pid: project_id(s.project_source, s.project.value) for s, _ in nodes}
+    pid_key = {s.pid: project_id(_group_source(s.project_source), s.project.value) for s, _ in nodes}
     name_key: dict[str, str] = {}
     for s, _ in nodes:  # a live repo wins over the same name seen as a last-known repo
         if s.project_source == "folder" or not s.project.value:
             continue
-        key = project_id(s.project_source, s.project.value)
-        if s.project.value not in name_key or s.project_source == "live":
+        key = project_id(_group_source(s.project_source), s.project.value)
+        if s.project.value not in name_key or _group_source(s.project_source) == "live":
             name_key[s.project.value] = key
     ai: dict[str, list[AttachedRow]] = {}
     counts: dict[str, Counter[str]] = {}
@@ -1135,6 +1149,85 @@ def _attach(
     return unclaimed
 
 
+_ID_BITS = 63  # a pid or counter wider than this is not a plain integer here
+
+
+def _int_or(v: object, default: int | None) -> int | None:
+    """An exact int (not a bool), zero or more and under _ID_BITS bits, else default. Pids and
+    counters are never negative, so a negative value is a bad value."""
+    return v if type(v) is int and 0 <= v < (1 << _ID_BITS) else default
+
+
+def _float_or(v: object, default: float) -> float:
+    """A finite float via the shared total _num, else default (-1.0 reads as unknown)."""
+    n = _num(v)
+    return default if n is None else n
+
+
+def _project_stamp(p: Stamped[str]) -> Stamped[str]:
+    """The project stamp with a usable time (0.0 = unknown, which reads as stale)."""
+    return Stamped(p.value, _float_or(p.as_of, 0.0))
+
+
+def _llm_normalized(m: LlmServer) -> LlmServer:
+    """A server with total numbers: last poll time, queue, and each loaded model and in-flight
+    call (size and time unknown as -1.0 or 0.0, counts and pids never negative)."""
+    return replace(
+        m,
+        last_ok=_float_or(m.last_ok, 0.0),
+        queue=_int_or(m.queue, 0),
+        models=[
+            replace(
+                x, vram=_float_or(x.vram, -1.0), context=_int_or(x.context, 0),
+                expires=_float_or(x.expires, 0.0),
+            )
+            for x in m.models
+        ],
+        inflight=[
+            replace(
+                i, session_pid=_int_or(i.session_pid, None), started=_float_or(i.started, 0.0)
+            )
+            for i in m.inflight
+        ],
+    )
+
+
+def _normalized(snap: Snapshot) -> Snapshot:
+    """The numeric fields of every session, process, runner, server and health row made total, so
+    no comparison below can raise on a value of the wrong type or range. A row whose pid is not an
+    integer is left out (it cannot be identified); other bad numbers become unknown (-1.0 for a
+    measure, 0.0 for a time, which the builder already reads as unknown)."""
+    sessions = [
+        replace(
+            s, pid=pid, cpu=_float_or(s.cpu, -1.0), rss=_float_or(s.rss, -1.0),
+            started=_float_or(s.started, 0.0),
+            project=_project_stamp(s.project),
+        )
+        for s in snap.sessions
+        if (pid := _int_or(s.pid, None)) is not None
+    ]
+    procs = [
+        replace(
+            p, pid=pid, ppid=_int_or(p.ppid, 0), session_pid=_int_or(p.session_pid, None),
+            cpu=_float_or(p.cpu, -1.0), rss=_float_or(p.rss, -1.0),
+            started=_float_or(p.started, 0.0),
+        )
+        for p in snap.procs
+        if (pid := _int_or(p.pid, None)) is not None
+    ]
+    runners = [
+        replace(
+            r, step_n=_int_or(r.step_n, 0), step_total=_int_or(r.step_total, 0),
+            elapsed=_float_or(r.elapsed, -1.0), load=_float_or(r.load, -1.0),
+            mem=_float_or(r.mem, -1.0), disk=_float_or(r.disk, -1.0), jobs=_int_or(r.jobs, None),
+        )
+        for r in snap.runners
+    ]
+    llms = [_llm_normalized(m) for m in snap.llms]
+    health = [replace(h, last_ok=_float_or(h.last_ok, 0.0)) for h in snap.health]
+    return replace(snap, sessions=sessions, procs=procs, runners=runners, llms=llms, health=health)
+
+
 def build_views(
     snap: Snapshot | None,
     now: float,
@@ -1164,6 +1257,7 @@ def build_views(
             banner=_banner(None, current_session_id),
         )
 
+    snap = _normalized(snap)
     snap_age = age_text(age)
     all_stale = status != "ok"
     message = ""
