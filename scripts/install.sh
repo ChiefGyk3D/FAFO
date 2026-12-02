@@ -8,9 +8,11 @@
 #   - No config yet: config.example.toml is copied to the config path, mode 0600, never over a file.
 #   - A config exists: it is NEVER overwritten, rewritten or merged, so every table and comment
 #     you wrote stays byte for byte. The example is written beside it as fafo.toml.new and a
-#     backup copy is kept as fafo.toml.bak.TIMESTAMP, so you can diff and merge by hand.
+#     backup copy is kept as fafo.toml.bak.TIMESTAMP.RANDOM, so you can diff and merge by hand.
 #   - A config that is not valid TOML stops the script before anything else happens.
 # The same no-overwrite rule applies to the systemd user unit (candidate: fafo.service.new).
+# The unit's ExecStart is rendered as "<command dir>/fafo run --config <config path>" for the
+# paths this run uses; paths with characters outside A-Za-z0-9_./@+,:=- are refused.
 # The unit is installed and the user manager reloaded; it is not enabled or started. Do that with:
 #   systemctl --user enable --now fafo
 # Paths: config $XDG_CONFIG_HOME/fafo/fafo.toml (default ~/.config), unit
@@ -68,9 +70,25 @@ else
     cfg_action=create
 fi
 
+# The unit's ExecStart is rendered for the command directory and config path this run uses.
+# Systemd would split or expand spaces, % and $ in that line, so only plain path characters
+# are accepted; anything else stops the script before a change.
+plain='^[A-Za-z0-9_./@+,:=-]+$'
+[[ $bin_dir =~ $plain ]] || die "the unit cannot carry the command directory '$bin_dir' (allowed: A-Z a-z 0-9 _ . / @ + , : = -)"
+[[ $cfg =~ $plain ]] || die "the unit cannot carry the config path '$cfg' (allowed: A-Z a-z 0-9 _ . / @ + , : = -)"
+template_line='ExecStart=%h/.local/bin/fafo run'
+unit_exec="ExecStart=$bin_dir/fafo run --config $cfg"
+unit_text=
+found=0
+while IFS= read -r line || [ -n "$line" ]; do
+    if [ "$line" = "$template_line" ]; then line=$unit_exec; found=1; fi
+    unit_text+=$line$'\n'
+done < "$unit_src"
+[ "$found" -eq 1 ] || die "the unit template has no '$template_line' line: $unit_src"
+
 if [ -L "$unit" ] || [ -e "$unit" ]; then
     [ -f "$unit" ] || die "$unit exists but is not a regular file; not touching it"
-    if cmp -s -- "$unit" "$unit_src"; then unit_action=same; else unit_action=keep; fi
+    if printf '%s' "$unit_text" | cmp -s -- "$unit" -; then unit_action=same; else unit_action=keep; fi
 else
     unit_action=create
 fi
@@ -81,7 +99,7 @@ if [ "$apply" -eq 0 ]; then
     case $cfg_action in
         create) say "  2. create $cfg from config.example.toml (mode 0600)" ;;
         same)   say "  2. keep $cfg (identical to the example)" ;;
-        keep)   say "  2. keep $cfg untouched; write the example to $cfg.new and a backup $cfg.bak.TIMESTAMP" ;;
+        keep)   say "  2. keep $cfg untouched; write the example to $cfg.new and a backup $cfg.bak.TIMESTAMP.RANDOM" ;;
     esac
     case $unit_action in
         create) say "  3. install the user unit to $unit, then systemctl --user daemon-reload" ;;
@@ -111,8 +129,9 @@ case $cfg_action in
         ;;
     same) say "kept $cfg (identical to the example)" ;;
     keep)
-        bak=$cfg.bak.$stamp
-        ( set -C; cat -- "$cfg" > "$bak" ) || die "cannot write backup $bak"
+        # mktemp makes a unique 0600 name, so two runs in the same second never collide.
+        bak=$(mktemp -- "$cfg.bak.$stamp.XXXXXX") || die "cannot create a backup file beside $cfg"
+        cat -- "$cfg" > "$bak" || die "cannot write backup $bak"
         tmp=$(mktemp -- "$cfg_dir/.fafo.toml.new.XXXXXX") || die "mktemp failed"
         cat -- "$example" > "$tmp" && mv -f -- "$tmp" "$cfg.new" || { rm -f -- "$tmp"; die "cannot write $cfg.new"; }
         say "kept $cfg untouched; candidate $cfg.new, backup $bak"
@@ -123,12 +142,12 @@ say "== systemd user unit"
 mkdir -p -m 0700 -- "$cfg_home/systemd" "$unit_dir" 2>/dev/null || mkdir -p -- "$unit_dir" || die "cannot create $unit_dir"
 case $unit_action in
     create)
-        ( set -C; cat -- "$unit_src" > "$unit" ) || die "cannot create $unit"
+        ( set -C; printf '%s' "$unit_text" > "$unit" ) || die "cannot create $unit"
         say "installed $unit" ;;
     same) say "kept $unit (identical)" ;;
     keep)
         tmp=$(mktemp -- "$unit_dir/.fafo.service.new.XXXXXX") || die "mktemp failed"
-        cat -- "$unit_src" > "$tmp" && mv -f -- "$tmp" "$unit.new" || { rm -f -- "$tmp"; die "cannot write $unit.new"; }
+        printf '%s' "$unit_text" > "$tmp" && mv -f -- "$tmp" "$unit.new" || { rm -f -- "$tmp"; die "cannot write $unit.new"; }
         say "kept $unit untouched; candidate $unit.new" ;;
 esac
 systemctl --user daemon-reload </dev/null || die "systemctl --user daemon-reload failed"

@@ -91,6 +91,15 @@ class Env:
         )
 
 
+def rendered_unit(e: Env, bin_dir: Path | None = None) -> bytes:
+    """The shipped unit with ExecStart pointing at the selected command and config."""
+    old = "ExecStart=%h/.local/bin/fafo run\n"
+    text = UNIT.read_text()
+    assert old in text
+    new = f"ExecStart={bin_dir or e.fafo_dir}/fafo run --config {e.config}\n"
+    return text.replace(old, new).encode()
+
+
 @pytest.fixture
 def e(tmp_path: Path) -> Env:
     return Env(tmp_path)
@@ -131,7 +140,7 @@ def test_apply_on_a_clean_home_installs_everything(e: Env):
     assert e.config.read_bytes() == EXAMPLE.read_bytes()
     assert stat.S_IMODE(e.config.stat().st_mode) == 0o600
     assert stat.S_IMODE(e.config.parent.stat().st_mode) == 0o700
-    assert e.unit.read_bytes() == UNIT.read_bytes()
+    assert e.unit.read_bytes() == rendered_unit(e)
     calls = e.calls()
     assert any(c.startswith("pipx install") and str(ROOT) in c for c in calls), calls
     assert "systemctl --user daemon-reload" in calls
@@ -203,7 +212,7 @@ def test_existing_different_unit_is_not_overwritten(e: Env):
     r = e.run("--apply")
     assert r.returncode == 0, r.stderr
     assert e.unit.read_text() == "[Service]\nExecStart=/custom\n"
-    assert (e.unit.parent / "fafo.service.new").read_bytes() == UNIT.read_bytes()
+    assert (e.unit.parent / "fafo.service.new").read_bytes() == rendered_unit(e)
 
 
 def test_doctor_failure_fails_the_install(e: Env):
@@ -233,3 +242,54 @@ def test_help_exits_zero_and_touches_nothing(e: Env):
     assert "--apply" in r.stdout
     assert e.files() == [] and e.calls() == []
     assert os.access(INSTALL, os.R_OK)
+
+
+def test_two_applies_in_the_same_second_both_produce_candidate_and_backup(e: Env):
+    # a frozen clock: `date` always prints the same stamp
+    (e.bin / "date").write_text("#!/bin/sh\necho 20260101000000\n")
+    (e.bin / "date").chmod(0o755)
+    put_config(e, USER_CONFIG)
+    assert e.run("--apply").returncode == 0
+    r = e.run("--apply")
+    assert r.returncode == 0, r.stderr
+    backups = list(e.config.parent.glob("fafo.toml.bak*"))
+    assert len(backups) == 2
+    assert all(b.read_bytes() == USER_CONFIG for b in backups)
+    assert e.config.read_bytes() == USER_CONFIG
+
+
+def test_unit_uses_the_custom_config_dir_and_for_the_candidate_too(e: Env):
+    assert e.run("--apply").returncode == 0
+    line = f"ExecStart={e.fafo_dir}/fafo run --config {e.config}"
+    assert line in e.unit.read_text().splitlines()
+    # a differing existing unit keeps itself, and the candidate carries the same rendering
+    e.unit.write_text("[Service]\nExecStart=/custom\n")
+    assert e.run("--apply").returncode == 0
+    assert line in (e.unit.parent / "fafo.service.new").read_text().splitlines()
+
+
+def test_unit_uses_the_selected_pipx_bin_dir(e: Env, tmp_path: Path):
+    other = tmp_path / "other-bin"
+    other.mkdir()
+    e.stub("fafo", other)
+    r = e.run("--apply", PIPX_BIN_DIR=str(other))
+    assert r.returncode == 0, r.stderr
+    assert e.unit.read_bytes() == rendered_unit(e, other)
+    assert f"fafo doctor" in e.calls()
+
+
+@pytest.mark.parametrize("bad", ["with space", "pct%sign", 'quo"te', "dollar$x"])
+def test_paths_the_unit_cannot_carry_are_rejected_loudly(tmp_path: Path, bad: str):
+    e = Env(tmp_path)
+    xdg = tmp_path / bad
+    xdg.mkdir()
+    for args in ((), ("--apply",)):
+        r = subprocess.run(
+            ["bash", str(INSTALL), *args],
+            capture_output=True, text=True, check=False, timeout=60,
+            stdin=subprocess.DEVNULL, env=e.env(XDG_CONFIG_HOME=str(xdg)),
+        )
+        assert r.returncode != 0
+        assert "unit" in r.stderr.lower()
+        assert list(xdg.rglob("*")) == []
+        assert e.calls() == []
