@@ -755,6 +755,13 @@ def project_id(source: str, value: str) -> str:
     return hashlib.sha256(f"{source}\0{value}".encode("utf-8", "replace")).hexdigest()[:12]
 
 
+def _group_source(source: str) -> str:
+    """The source a project group is keyed by. A repo seen live and the same repo attributed from
+    recent activity are one project; each session row keeps its own source mark. Last-known and
+    folder names stay apart (a folder name is not a repo name)."""
+    return "live" if source == "activity" else source
+
+
 def _project_groups(
     nodes: list[tuple[Session, SessionNode]], shown: set[int]
 ) -> list[ProjectGroup]:
@@ -763,11 +770,13 @@ def _project_groups(
     started. Counts cover every session."""
     by_project: dict[tuple[str, str], list[tuple[Session, SessionNode]]] = {}
     for pair in nodes:  # the full project value groups; the capped label is display only
-        by_project.setdefault((pair[0].project.value, pair[0].project_source), []).append(pair)
+        gkey = (pair[0].project.value, _group_source(pair[0].project_source))
+        by_project.setdefault(gkey, []).append(pair)
     keyed = []
     for (value, source), members in by_project.items():
-        name = members[0][1].project
         members.sort(key=_within_project_key)
+        # a group with a live member is named without the from-activity mark
+        name = next((n.project for s, n in members if s.project_source == "live"), members[0][1].project)
         mnodes = [n for _, n in members]
         issue = any(n.issue for n in mnodes)
         busy = sum(_state_word(n.state) == "busy" for n in mnodes)
@@ -1074,12 +1083,12 @@ def _attach(
     Names match a project only when the project is a repo name (live or last known), never a
     folder name. Returns the copilot nodes no project claims (they stay unattached)."""
     by_key = {g.key: g for g in groups}
-    pid_key = {s.pid: project_id(s.project_source, s.project.value) for s, _ in nodes}
+    pid_key = {s.pid: project_id(_group_source(s.project_source), s.project.value) for s, _ in nodes}
     name_key: dict[str, str] = {}
     for s, _ in nodes:  # a live repo wins over the same name seen as a last-known repo
         if s.project_source == "folder" or not s.project.value:
             continue
-        key = project_id(s.project_source, s.project.value)
+        key = project_id(_group_source(s.project_source), s.project.value)
         if s.project.value not in name_key or s.project_source == "live":
             name_key[s.project.value] = key
     ai: dict[str, list[AttachedRow]] = {}
