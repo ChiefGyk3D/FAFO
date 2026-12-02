@@ -84,11 +84,13 @@ class Probe:
     def net_io_counters(self) -> Mapping[str, Any]:
         return self._ps.net_io_counters(pernic=True)
 
-    def process_table(self) -> list[dict]:
-        """At most hostzombies.MAX_SCAN rows (pid, ppid, name, status, create_time); an
-        attribute that cannot be read is None."""
+    def process_table(self) -> tuple[list[dict], int]:
+        """(rows, total): exactly at most hostzombies.MAX_SCAN rows (pid, ppid, name, status,
+        create_time; an unreadable attribute is None) and the host's process count, so a cut table
+        is reported without reading one row past the cap."""
         it = self._ps.process_iter(list(hostzombies.PROC_ATTRS))
-        return [p.info for p in itertools.islice(it, hostzombies.MAX_SCAN + 1)]
+        rows = [p.info for p in itertools.islice(it, hostzombies.MAX_SCAN)]
+        return rows, len(self._ps.pids())
 
 
 def _run_capped(argv: Sequence[str], timeout_s: float, env: Mapping[str, str]) -> bytes:
@@ -325,7 +327,7 @@ class HostSource:
             host["net"] = self._net(probe, ctx.clock())
 
         def zombies() -> None:
-            host["zombies"] = hostzombies.scan(probe.process_table())
+            host["zombies"] = hostzombies.scan(*probe.process_table())
 
         for fn in (load, cpu, cpus, mem, swap, disks, net):
             attempt(fn)

@@ -32,8 +32,22 @@ def _name(v: object) -> str:
     return (sanitize_text(v, NAME_CAP) if type(v) is str else "") or UNKNOWN_PARENT
 
 
-def scan(rows: Iterable[Any]) -> dict[str, Any]:
+def _started(v: object) -> float:
+    """A start time as a finite positive float, else 0.0 (unknown). Total: a huge int raises
+    OverflowError in float(), so it is caught here and costs only this row's time."""
+    if not isinstance(v, (int, float)) or isinstance(v, bool):
+        return 0.0
+    try:
+        f = float(v)
+    except (OverflowError, ValueError):
+        return 0.0
+    return f if math.isfinite(f) and f > 0 else 0.0
+
+
+def scan(rows: Iterable[Any], total: object = None) -> dict[str, Any]:
     """rows: dicts with PROC_ATTRS keys (any may be missing or odd; a bad row is skipped).
+    total: the number of processes on the host when known (an int); more than the rows read
+    means the table was cut at the cap, reported as truncated.
     Returns {"scanned": n, "truncated": bool, "procs": [{"pid", "parent", "started"}]}."""
     names: dict[int, str] = {}
     zombies: list[tuple[int, int | None, float]] = []
@@ -52,8 +66,9 @@ def scan(rows: Iterable[Any]) -> dict[str, Any]:
         names[pid] = _name(row.get("name"))
         if row.get("status") == "zombie" and len(zombies) < MAX_KEPT:
             created = row.get("create_time")
-            ok = type(created) in (int, float) and math.isfinite(created) and created > 0
-            zombies.append((pid, _int(row.get("ppid")), float(created) if ok else 0.0))
+            zombies.append((pid, _int(row.get("ppid")), _started(created)))
+    if type(total) is int and total > scanned:
+        truncated = True
     procs = [
         {"pid": pid, "parent": names.get(ppid, UNKNOWN_PARENT) if ppid is not None else UNKNOWN_PARENT,
          "started": started}

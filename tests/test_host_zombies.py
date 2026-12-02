@@ -30,7 +30,7 @@ class TableProbe(StubProbe):
 
     def process_table(self):
         self.calls += 1
-        return list(self.rows)
+        return list(self.rows), len(self.rows)
 
 
 def snap(host, procs=()):
@@ -66,6 +66,51 @@ def test_scan_cap_on_rows_read():
     rows.append(row(99999, 1, "late", "zombie"))  # past the cap: never looked at
     out = hostzombies.scan(rows)
     assert out["scanned"] == hostzombies.MAX_SCAN and out["truncated"] is True and out["procs"] == []
+
+
+def test_scan_one_malformed_create_time_drops_only_that_row():
+    out = hostzombies.scan([
+        row(1, 0, "init"),
+        row(60, 1, "z", "zombie", created=10**400),  # math.isfinite raises OverflowError on this
+        row(61, 1, "z", "zombie"),
+    ])
+    assert [p["pid"] for p in out["procs"]] == [60, 61]
+    assert out["procs"][0]["started"] == 0.0 and out["procs"][1]["started"] == NOW - 600
+
+
+def test_scan_total_above_rows_marks_truncated():
+    assert hostzombies.scan([row(1)], total=5)["truncated"] is True
+    assert hostzombies.scan([row(1)], total=1)["truncated"] is False
+    assert hostzombies.scan([row(1)], total="junk")["truncated"] is False
+
+
+def test_probe_reads_exactly_the_documented_cap_and_reports_truncation():
+    from fafo.sources.host import Probe
+
+    pulled = []
+
+    class Info:
+        def __init__(self, i):
+            self.info = row(i)
+
+    def gen():
+        for i in range(1, hostzombies.MAX_SCAN + 500):
+            pulled.append(i)
+            yield Info(i)
+
+    class FakePs:
+        def process_iter(self, attrs):
+            return gen()
+
+        def pids(self):
+            return list(range(1, hostzombies.MAX_SCAN + 500))
+
+    probe = Probe.__new__(Probe)
+    probe._ps = FakePs()
+    rows, total = probe.process_table()
+    assert len(rows) == hostzombies.MAX_SCAN == len(pulled)
+    assert total == hostzombies.MAX_SCAN + 499
+    assert hostzombies.scan(rows, total)["truncated"] is True
 
 
 def test_scan_cap_on_zombies_kept():
