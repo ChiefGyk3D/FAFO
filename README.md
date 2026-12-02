@@ -585,9 +585,9 @@ Optional and off by default: nothing listens unless `[metrics]` sets `enabled = 
 `fafo_sessions{state}`, `fafo_procs`, `fafo_cpu_percent`, `fafo_quota_used_percent{provider,window}`,
 `fafo_quota_pace_ratio{provider,window}` (when a pace is known), `fafo_attention_items{severity}` (the
 lines shown, so capped by `[attention] max_lines`), `fafo_runners{state}`, `fafo_source_age_seconds{source}`,
-`fafo_snapshot_timestamp_seconds` and `fafo_metrics_truncated`. Counts, states and percentages only: no prompt, task, path,
+`fafo_usage_tokens{provider,kind}` (today's tokens, UTC day, kind is input, output, cache_read or cache_creation) and `fafo_usage_inexact{provider}` (1 when a session in today's total hit the message id limit, so the figure can read high; both only with `[usage]` enabled), `fafo_snapshot_timestamp_seconds` and `fafo_metrics_truncated`. Counts, states and percentages only: no prompt, task, path,
 branch, command line or session name. A label value is a fixed word or a token of `a-z0-9_-` (1 to 32
-characters); any other value drops its series. Token usage (#195) is not exported yet. The body is built
+characters); any other value drops its series. The body is built
 from the snapshot the collector just wrote and held in memory; a request never reads a transcript or runs
 a command, and a render failure makes the endpoint answer 503 rather than serve a stale or broken body.
 

@@ -367,7 +367,7 @@ enabled = true
 
 ## Metrics export (#196), OFF by default: nothing listens unless this table says enabled = true.
 ## OpenMetrics text for Grafana or a status bar: session, process, runner and attention COUNTS,
-## quota percentages and pace, and source ages. Never a prompt, task, path, branch, command line
+## quota percentages and pace, source ages, and (with [usage] on) today's token totals per provider. Never a prompt, task, path, branch, command line
 ## or session name. The Unix socket (metrics.sock beside the snapshot, mode 0600, in a private
 ## directory) needs no token: the file mode is the access control. tcp = true adds a listener on
 ## 127.0.0.1 only (there is no address option) and then REQUIRES tcp_port and token_file: a file
