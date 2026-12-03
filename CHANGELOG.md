@@ -7,6 +7,10 @@ release may change behavior, and the notes say so.
 
 ## [Unreleased]
 
+### Fixed
+
+- Codex quota (#239): scan up to 32 newest rollouts to find a rate-limit record behind null-only files; stale readings remain visible.
+
 ## [0.1.0] - 2026-12-02
 
 First release. FAFO is a read-only observer: it never kills, dispatches or merges anything. While the

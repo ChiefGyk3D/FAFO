@@ -391,7 +391,7 @@ Codex writes into its newest session rollout file, shown as the `codex` quota ro
 percent used, `5h_resets_in_s`, `wk_resets_in_s`, `as_of`, `stale`). Options: `codex_home`
 (default `$CODEX_HOME`, else `~/.codex`) and `stale_after_s` (default 1800; an older reading keeps
 its original `as_of`, gets `stale` 1 and is not removed). Rollout files are private
-conversations, so the source picks the 8 newest files by name and `lstat` only, opens them one at a time,
+conversations, so the source picks the 32 newest files by name and `lstat` only, opens them one at a time,
 newest first, until one has a rate-limit record (no-follow, regular file owned by you), reads its last 64 KB, parses lines from the end, keeps only
 the window length, percent used (clamped 0..100) and reset time, and logs nothing from the file.
 Symlinks: the configured `codex_home` path itself may be a symlink (it is your own configuration and
