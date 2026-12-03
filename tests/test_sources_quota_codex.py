@@ -491,6 +491,15 @@ def test_newest_without_a_record_falls_back_to_the_next_one(tmp_path):
     assert q["5h"] == 33.0
 
 
+def test_finds_record_behind_twenty_null_only_rollouts(tmp_path):
+    for i in range(1, 21):
+        make(tmp_path, ['{"payload":{"rate_limits":null}}'], rel=_day(i), mtime=NOW - i)
+    make(tmp_path, [rec(iso(NOW - 7200), p=(300, 33, NOW + 5), s=None)],
+         rel=_day(21), mtime=NOW - 5000)
+    q = run(tmp_path).quota["codex"]
+    assert q["5h"] == 33.0 and q["stale"] == 1
+
+
 def test_weekly_record_in_an_older_file_is_labeled_wk(tmp_path):
     make(tmp_path, [text_line("none")], rel=_day(27), mtime=NOW - 100)
     make(tmp_path, [rec(iso(NOW), p=(10080, 21, NOW + 50), s=None)], rel=_day(26), mtime=NOW - 200)
@@ -532,12 +541,13 @@ def test_only_the_newest_N_files_are_tried(tmp_path, monkeypatch):
 
 
 def test_walk_returns_at_most_the_bound_newest_first_within_the_entry_budget(tmp_path, monkeypatch):
-    for i in range(1, 21):
+    for i in range(1, quota_codex.MAX_ROLLOUTS + 13):
         make(tmp_path, [text_line("x")], rel=_day(i), mtime=NOW - 1000 + i)
     root = os.open(tmp_path / "sessions", os.O_RDONLY | os.O_DIRECTORY)
     try:
         got = quota_codex._walk_newest(root)
-        assert [name for _rel, name in got] == [f"rollout-{i}.jsonl" for i in range(20, 12, -1)]
+        top = quota_codex.MAX_ROLLOUTS + 12
+        assert [name for _rel, name in got] == [f"rollout-{i}.jsonl" for i in range(top, 12, -1)]
         monkeypatch.setattr(quota_codex, "MAX_WALK_ENTRIES", 5)
         assert len(quota_codex._walk_newest(root)) <= quota_codex.MAX_ROLLOUTS
         seen = []
