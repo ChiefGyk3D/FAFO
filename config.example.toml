@@ -418,3 +418,16 @@ enabled = true
 "ai-server.example.invalid" = "ai-server"
 "runner-a.example.invalid" = "runner-a"
 "192.0.2.10" = "runner-b"
+
+# Disk accounting is off until configured. Paths are examples only.
+# timeout_s defaults to (number of entries * max_seconds_per_tree) + 10 seconds.
+# An explicit timeout_s must be at least number of entries * max_seconds_per_tree.
+#@ BEGIN example
+# [sources.disk]
+# interval_s = 600
+# max_entries_per_tree = 5000000
+# max_seconds_per_tree = 60
+# max_children = 10
+# free_space_warn_pct = 10
+# entries = [{ name = "work", path = "~/work", kind = "workspace-root" }]
+#@ END example

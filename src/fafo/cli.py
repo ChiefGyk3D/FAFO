@@ -202,6 +202,7 @@ class _Probe:
         self.done = threading.Event()
         self.result: SourceResult | None = None
         self.exc: BaseException | None = None
+        self.timeout_s = max(DOCTOR_TIMEOUT_S, scfg.timeout_s)
         ctx = Ctx(cfg=scfg, clock=time.time, log=logging.getLogger("fafo.doctor"))
 
         def target() -> None:
@@ -213,12 +214,13 @@ class _Probe:
                 self.done.set()
 
         self.thread = threading.Thread(target=target, daemon=True, name=f"fafo-doctor-{src.name}")
+        self.deadline = time.monotonic() + self.timeout_s
         self.thread.start()
 
 
 def _judge(cfg: Config, probe: _Probe, timed_out: bool) -> tuple[str, str]:
     if timed_out:
-        return "stale", f"timeout after {DOCTOR_TIMEOUT_S:g}s"
+        return "stale", f"timeout after {probe.timeout_s:g}s"
     if probe.exc is not None:
         return "down", _error_detail(cfg, probe.exc)
     res = probe.result
@@ -252,9 +254,8 @@ def _cmd_doctor(args: argparse.Namespace, factories: Mapping[str, Factory] | Non
     res = build(cfg, os.environ, factories)
     lines: list[tuple[str, str, str]] = []
     probes = [_Probe(s, cfg.sources[s.name]) for s in res.sources]
-    deadline = time.monotonic() + DOCTOR_TIMEOUT_S
     for p in probes:
-        p.done.wait(max(0.0, deadline - time.monotonic()))
+        p.done.wait(max(0.0, p.deadline - time.monotonic()))
         timed_out = not p.done.is_set()
         lines.append((p.src.name, *_judge(cfg, p, timed_out)))
     for name, why in res.skipped.items():
@@ -263,6 +264,21 @@ def _cmd_doctor(args: argparse.Namespace, factories: Mapping[str, Factory] | Non
     lines.sort(key=lambda t: order.get(t[0], len(order)))
     for name, status, detail in lines:
         print(f"{name} {status} {detail}".rstrip())
+        if name == "disk":
+            probe = next((p for p in probes if p.src.name == name), None)
+            quota = probe.result.quota if probe and probe.done.is_set() and isinstance(probe.result, SourceResult) else {}
+            rows = quota.get("disk") if isinstance(quota, dict) else None
+            if isinstance(rows, list):
+                for row in rows[:100]:
+                    if not isinstance(row, dict):
+                        continue
+                    size = row.get("bytes")
+                    free = row.get("free_bytes")
+                    children = row.get("children")
+                    size_text = str(size) if type(size) is int and 0 <= size <= 2**63 - 1 else "?"
+                    free_text = str(free) if type(free) is int and 0 <= free <= 2**63 - 1 else "?"
+                    count = min(len(children), 1000) if isinstance(children, list) else 0
+                    print(f"  disk bytes={size_text} free_bytes={free_text} children={count}")
     sys.stdout.flush()
     return EXIT_OK if all(status in ("ok", "absent") for _, status, _ in lines) else EXIT_ERROR
 

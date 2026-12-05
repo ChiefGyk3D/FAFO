@@ -27,7 +27,7 @@ NEEDS ATTENTION (additive; schema stays 2): `attention` lists the lines a person
 SIZE RULE: the file ALWAYS fits MAX_BYTES (2 MiB), measured on the encoded bytes. The file is
 encoded with ensure_ascii=True, so it is pure ASCII and bytes equal characters, a non-ASCII
 character costs 6 bytes (12 for a character outside the BMP) and the measurement counts that.
-When over the bound, trim in this order: children per session to 20, children to 0, display
+When over the bound, trim disk blocks first, then children per session to 20, children to 0, display
 sessions, unattached group rows, runners, and as the LAST resort entries from the END of the
 pid-sorted index. If even that cannot fit, a minimal document with empty lists is written; it keeps the NEEDS ATTENTION lines that still fit under the bound (the rest count in `attention_hidden`).
 
@@ -208,6 +208,14 @@ def _set_index(doc: dict, full: list, k: int) -> None:
 def encode_bounded(doc: dict) -> bytes:
     """Encode to at most MAX_BYTES bytes, trimming in the order the module docstring states."""
     payload = _encode(doc)
+    while len(payload) > MAX_BYTES and doc.get("disk"):
+        blocks = doc["disk"]
+        if any(len(block) > 1 for block in blocks):
+            for block in blocks:
+                del block[1 + (len(block) - 1) // 2:]
+        else:
+            del blocks[len(blocks) // 2:]
+        payload = _encode(doc)
     for keep in _TRIM_STEPS:
         if len(payload) <= MAX_BYTES:
             return payload

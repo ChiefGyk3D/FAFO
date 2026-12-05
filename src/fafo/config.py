@@ -22,6 +22,7 @@ if TYPE_CHECKING:
 
 SOURCE_NAMES = (
     "host",
+    "disk",
     "claude",
     "claude_quota",
     "codex",
@@ -42,7 +43,7 @@ DEFAULT_ENABLED = ("host", "claude", "codex", "gemini", "codex_quota")
 DEFAULT_INTERVAL_S = 2.0
 # codex_quota re-walks the sessions folder and reopens the newest rollout on every collection, so
 # its default cadence is the 30 s of the example file, not the general 2 s (on by default since 2026-11-28).
-SOURCE_INTERVAL_S = {"codex_quota": 30.0, "codex_sessions": 10.0}
+SOURCE_INTERVAL_S = {"disk": 600.0, "codex_quota": 30.0, "codex_sessions": 10.0}
 DEFAULT_TIMEOUT_S = 5.0
 MAX_SECONDS = 86400
 OLLAMA_MIN_TIMEOUT_S = 1.0  # smallest sources.ollama.timeout_s: two requests need a real budget
@@ -85,6 +86,7 @@ OPTION_KEYS: dict[str, frozenset[str]] = {
         "attribution_min_share",
     }),
     "host": frozenset({"zombies"}),
+    "disk": frozenset({"entries", "max_entries_per_tree", "max_seconds_per_tree", "max_children", "free_space_warn_pct"}),
     "claude_quota": frozenset({"usage_cache"}),
     "codex": frozenset({"active_cpu_pct", "strict_file_modes"}),
     "codex_quota": frozenset({"codex_home", "stale_after_s"}),
@@ -107,6 +109,7 @@ MAX_OLLAMA_SERVERS = 8
 SERVER_KEYS = frozenset({"name", "url", "admission_log"})
 _ENV_NAME = re.compile(r"[A-Z_][A-Z0-9_]{0,63}")
 _LABEL = re.compile(r"[A-Za-z0-9._@-]{1,100}")  # host name and ssh alias (same as sshro)
+_DISK_NAME = re.compile(r"[a-z0-9_-]{1,32}")
 _SERVER_NAME = re.compile(r"[A-Za-z0-9_.-]{1,32}")
 _PEM_MARK = "-----" + "BEGIN"
 
@@ -338,7 +341,38 @@ def _parse_options(source: str, body: dict) -> dict[str, Any]:
         if k in SOURCE_KEYS:
             continue
         n = f"{p}.{k}"
-        if k == "window_minutes":
+        if source == "disk" and k == "entries":
+            if not isinstance(v, list) or not 1 <= len(v) <= MAX_LIST:
+                raise _bad(n, "must be a non-empty list of at most 100 entries")
+            names = set()
+            entries = []
+            for item in v:
+                if not isinstance(item, dict) or set(item) - {"name", "path", "kind", "warn_bytes"}:
+                    raise _bad(n, "contains an invalid entry")
+                name, path, kind = item.get("name"), item.get("path"), item.get("kind")
+                if not isinstance(name, str) or not _DISK_NAME.fullmatch(name) or name in names:
+                    raise _bad(n, "contains an invalid or duplicate name")
+                if not _path_ok(path) or not (path.startswith(("/", "~/")) or path == "~"):
+                    raise _bad(n, "contains an invalid path")
+                if kind not in ("agent-home", "workspace-root", "other"):
+                    raise _bad(n, "contains an invalid kind")
+                if "warn_bytes" in item and (type(item["warn_bytes"]) is not int or not 0 <= item["warn_bytes"] <= 2**63 - 1):
+                    raise _bad(n, "contains an invalid warn_bytes")
+                names.add(name)
+                entries.append(dict(item))
+            out[k] = entries
+        elif source == "disk" and k in ("max_entries_per_tree", "max_children"):
+            limit = 5000000 if k == "max_entries_per_tree" else 1000
+            if type(v) is not int or not 1 <= v <= limit:
+                raise _bad(n, f"must be a whole number from 1 to {limit}")
+            out[k] = v
+        elif source == "disk" and k == "max_seconds_per_tree":
+            out[k] = _positive_number(v, n)
+        elif source == "disk" and k == "free_space_warn_pct":
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 100:
+                raise _bad(n, "must be a number from 0 to 100")
+            out[k] = v
+        elif k == "window_minutes":
             if type(v) is not int or not 1 <= v <= 1440:
                 raise _bad(n, "must be a whole number of minutes from 1 to 1440")
             out[k] = v
@@ -416,9 +450,18 @@ def _parse_sources(raw: object) -> dict[str, SourceCfg]:
         enabled = body.get("enabled", True)
         if not isinstance(enabled, bool):
             raise ConfigError(f"sources.{name}.enabled must be true or false")
+        options = _parse_options(name, body)
+        disk_budget = (len(options.get("entries", [])) * options.get("max_seconds_per_tree", 60.0)
+                       if name == "disk" else 0)
+        default_timeout = disk_budget + 10.0 if name == "disk" else DEFAULT_TIMEOUT_S
         timeout_s = _positive_number(
-            body.get("timeout_s", DEFAULT_TIMEOUT_S), f"sources.{name}.timeout_s"
+            body.get("timeout_s", default_timeout), f"sources.{name}.timeout_s"
         )
+        if name == "disk" and timeout_s < disk_budget:
+            raise ConfigError(
+                f"sources.disk.timeout_s must be at least {disk_budget:g} seconds "
+                "(number of entries times max_seconds_per_tree)"
+            )
         if name == "ollama" and timeout_s < OLLAMA_MIN_TIMEOUT_S:
             raise ConfigError(
                 f"sources.ollama.timeout_s must be at least {OLLAMA_MIN_TIMEOUT_S:g} second"
@@ -430,7 +473,7 @@ def _parse_sources(raw: object) -> dict[str, SourceCfg]:
                 f"sources.{name}.interval_s",
             ),
             timeout_s=timeout_s,
-            options=_parse_options(name, body),
+            options=options,
         )
     return out
 

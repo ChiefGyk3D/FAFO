@@ -241,7 +241,7 @@ def uncommented_example() -> str:
         else:
             out.append(line)
     assert not inside
-    assert blocks == 12  # claude_quota, codex_quota, codex_sessions, ollama, runners, copilot, codex_jobs, ledger, llm_leases, attention, pace, usage: something was collected
+    assert blocks == 13  # disk, claude_quota, codex_quota, codex_sessions, ollama, runners, copilot, codex_jobs, ledger, llm_leases, attention, pace, usage: something was collected
     return "\n".join(out) + "\n"
 
 
@@ -607,3 +607,21 @@ def test_ssh_config_bad_values_rejected(tmp_path, val):
 
 def test_ssh_config_unknown_on_other_sources(tmp_path):
     err(tmp_path, '[sources.copilot]\nrepos = ["o/n"]\nssh_config = "auto"\n')
+
+
+def test_disk_timeout_defaults_to_total_tree_budget_plus_margin(tmp_path):
+    entries = 'entries = [{name="a", path="/a", kind="other"}, {name="b", path="/b", kind="other"}]\n'
+    cfg = load_config(write(tmp_path, '[sources.disk]\n' + entries + '[sources.host]\n'))
+    assert cfg.sources['disk'].timeout_s == 130
+    assert cfg.sources['host'].timeout_s == 5
+    cfg = load_config(write(tmp_path, '[sources.disk]\nmax_seconds_per_tree = 2.5\n' + entries))
+    assert cfg.sources['disk'].timeout_s == 15
+    assert load_config(write(tmp_path, '[sources.disk]\n')).sources['disk'].timeout_s == 10
+
+
+def test_disk_explicit_timeout_requires_total_tree_budget(tmp_path):
+    entries = 'entries = [{name="a", path="/a", kind="other"}, {name="b", path="/b", kind="other"}]\n'
+    base = '[sources.disk]\nmax_seconds_per_tree = 2.5\n' + entries
+    assert 'sources.disk.timeout_s' in err(tmp_path, base + 'timeout_s = 4.9\n')
+    assert load_config(write(tmp_path, base + 'timeout_s = 5\n')).sources['disk'].timeout_s == 5
+    assert load_config(write(tmp_path, base + 'timeout_s = 9\n')).sources['disk'].timeout_s == 9
