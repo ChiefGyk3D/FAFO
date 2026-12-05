@@ -241,7 +241,7 @@ def uncommented_example() -> str:
         else:
             out.append(line)
     assert not inside
-    assert blocks == 12  # claude_quota, codex_quota, codex_sessions, ollama, runners, copilot, codex_jobs, ledger, llm_leases, attention, pace, usage: something was collected
+    assert blocks == 13  # disk, claude_quota, codex_quota, codex_sessions, ollama, runners, copilot, codex_jobs, ledger, llm_leases, attention, pace, usage: something was collected
     return "\n".join(out) + "\n"
 
 
