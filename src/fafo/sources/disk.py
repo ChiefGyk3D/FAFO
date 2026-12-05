@@ -6,69 +6,81 @@ import stat
 import time
 from pathlib import Path
 
-MAX_OPEN_DIRS = 64
+MAX_DEPTH = 48
 MAX_HISTORY_ENTRIES = 100
 MAX_HISTORY_SAMPLES = 200
 
 _FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
 
 
-def scan_tree(path: Path, max_entries: int, max_seconds: float, *, _budget=None) -> dict:
-    """Count regular file sizes once per inode, without following links or crossing devices."""
+def scan_tree(path: Path, max_entries: int, max_seconds: float, *, _budget=None, _children=False) -> dict:
+    """Count regular files once per inode, keeping only the current path open."""
     result = {"bytes": 0, "inexact": False, "unreadable": 0, "newest_mtime": None}
     budget = _budget if _budget is not None else {"visited": 0, "deadline": time.monotonic() + max_seconds}
     seen = set()
-    stack = []
+    children = []
+    stopped = False
+
+    def walk(fd, depth, target):
+        nonlocal stopped
+        try:
+            with os.scandir(fd) as entries:
+                for entry in entries:
+                    if budget["visited"] >= max_entries or time.monotonic() >= budget["deadline"]:
+                        target["inexact"] = True
+                        stopped = True
+                        break
+                    budget["visited"] += 1
+                    try:
+                        st = entry.stat(follow_symlinks=False)
+                        if st.st_dev != dev:
+                            continue
+                        if target["newest_mtime"] is None or st.st_mtime > target["newest_mtime"]:
+                            target["newest_mtime"] = st.st_mtime
+                        if stat.S_ISREG(st.st_mode):
+                            key = (st.st_dev, st.st_ino)
+                            if key not in seen:
+                                seen.add(key)
+                                target["bytes"] += st.st_size
+                        elif stat.S_ISDIR(st.st_mode):
+                            child = {"bytes": 0, "inexact": False, "unreadable": 0, "newest_mtime": st.st_mtime}
+                            if depth >= MAX_DEPTH:
+                                child["inexact"] = True
+                            else:
+                                sub = os.open(entry.name, _FLAGS, dir_fd=fd)
+                                try:
+                                    substat = os.fstat(sub)
+                                    if (substat.st_dev, substat.st_ino) == (st.st_dev, st.st_ino):
+                                        walk(sub, depth + 1, child)
+                                finally:
+                                    os.close(sub)
+                            target["bytes"] += child["bytes"]
+                            target["unreadable"] += child["unreadable"]
+                            target["inexact"] |= child["inexact"]
+                            target["newest_mtime"] = max(target["newest_mtime"], child["newest_mtime"])
+                            if _children and depth == 0:
+                                children.append({"name": entry.name, **child})
+                            if stopped:
+                                break
+                    except OSError:
+                        target["unreadable"] += 1
+                        target["inexact"] = True
+        except OSError:
+            target["unreadable"] += 1
+            target["inexact"] = True
+
     try:
         root = os.open(path, _FLAGS)
-        stack.append(root)
-        dev = os.fstat(root).st_dev
-        while stack:
-            fd = stack.pop()
-            try:
-                with os.scandir(fd) as entries:
-                    for entry in entries:
-                        if budget["visited"] >= max_entries or time.monotonic() >= budget["deadline"]:
-                            result["inexact"] = True
-                            break
-                        budget["visited"] += 1
-                        try:
-                            st = entry.stat(follow_symlinks=False)
-                            if st.st_dev != dev:
-                                continue
-                            if result["newest_mtime"] is None or st.st_mtime > result["newest_mtime"]:
-                                result["newest_mtime"] = st.st_mtime
-                            if stat.S_ISREG(st.st_mode):
-                                key = (st.st_dev, st.st_ino)
-                                if key not in seen:
-                                    seen.add(key)
-                                    result["bytes"] += st.st_size
-                            elif stat.S_ISDIR(st.st_mode):
-                                if len(stack) + 2 >= MAX_OPEN_DIRS:
-                                    result["inexact"] = True
-                                    continue
-                                sub = os.open(entry.name, _FLAGS, dir_fd=fd)
-                                substat = os.fstat(sub)
-                                if substat.st_dev == dev and (substat.st_dev, substat.st_ino) == (st.st_dev, st.st_ino):
-                                    stack.append(sub)
-                                else:
-                                    os.close(sub)
-                        except OSError:
-                            result["unreadable"] += 1
-                            result["inexact"] = True
-                if result["inexact"] and (budget["visited"] >= max_entries or time.monotonic() >= budget["deadline"]):
-                    break
-            except OSError:
-                result["unreadable"] += 1
-                result["inexact"] = True
-            finally:
-                os.close(fd)
+        try:
+            dev = os.fstat(root).st_dev
+            walk(root, 0, result)
+        finally:
+            os.close(root)
     except OSError:
         result["unreadable"] += 1
         result["inexact"] = True
-    finally:
-        for fd in stack:
-            os.close(fd)
+    if _children:
+        result["children"] = children
     return result
 
 
@@ -77,8 +89,8 @@ class DiskSource:
 
     name = "disk"
 
-    def __init__(self, entries, state_path, *, max_entries_per_tree=100000,
-                 max_seconds_per_tree=2.0, max_children=10, free_space_warn_pct=10.0):
+    def __init__(self, entries, state_path, *, max_entries_per_tree=5000000,
+                 max_seconds_per_tree=60.0, max_children=10, free_space_warn_pct=10.0):
         self.entries = entries
         self.state_path = Path(state_path)
         self.max_entries = max_entries_per_tree
@@ -118,7 +130,9 @@ class DiskSource:
                 continue
             present += 1
             budget = {"visited": 0, "deadline": time.monotonic() + self.max_seconds}
-            scan = scan_tree(path, self.max_entries, self.max_seconds, _budget=budget)
+            scan = scan_tree(path, self.max_entries, self.max_seconds, _budget=budget,
+                             _children=entry["kind"] == "workspace-root")
+            children = scan.pop("children", [])
             try:
                 fs = os.statvfs(path)
                 free = fs.f_bavail * fs.f_frsize
@@ -138,29 +152,10 @@ class DiskSource:
                    "delta_since_last": scan["bytes"] - previous[4] if previous else None,
                    "delta_24h": scan["bytes"] - day[4] if day else None}
             if kind == "workspace-root":
-                children = []
-                try:
-                    with os.scandir(path) as it:
-                        for i, child in enumerate(it):
-                            if budget["visited"] >= self.max_entries or time.monotonic() >= budget["deadline"]:
-                                row["inexact"] = True
-                                break
-                            budget["visited"] += 1
-                            try:
-                                if child.is_dir(follow_symlinks=False):
-                                    st = child.stat(follow_symlinks=False)
-                                    size = scan_tree(Path(child.path), self.max_entries, self.max_seconds, _budget=budget)
-                                    if size["inexact"]:
-                                        row["inexact"] = True
-                                    newest = max(st.st_mtime, size.pop("newest_mtime") or st.st_mtime)
-                                    children.append({"name": child.name, **size,
-                                                     "age_s": max(0.0, now - newest)})
-                            except OSError:
-                                row["inexact"] = True
-                    row["children"] = sorted(children, key=lambda c: (-c["bytes"], c["name"]))[:self.max_children]
-                except OSError:
-                    row["children"] = []
-                    row["inexact"] = True
+                for child in children:
+                    newest = child.pop("newest_mtime")
+                    child["age_s"] = max(0.0, now - newest)
+                row["children"] = sorted(children, key=lambda c: (-c["bytes"], c["name"]))[:self.max_children]
             if row["inexact"]:
                 row["delta_since_last"] = row["delta_24h"] = None
                 samples = [r for r in samples if tuple(r[1:4]) != identity]

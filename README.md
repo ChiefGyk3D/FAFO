@@ -704,8 +704,8 @@ License: Apache-2.0. Security reports: see `SECURITY.md`.
 Disk accounting is off until `[sources.disk]` is configured. Set `entries` to a list of
 `{ name, path, kind, warn_bytes }` tables (`warn_bytes` is optional); kinds are
 `agent-home`, `workspace-root`, and `other`. `interval_s` defaults to 600 seconds.
-`max_entries_per_tree` defaults to 100000 (maximum 1000000),
-`max_seconds_per_tree` to 2 seconds, `max_children` to 10 (maximum 1000), and
+`max_entries_per_tree` defaults to 5000000 (maximum 5000000),
+`max_seconds_per_tree` to 60 seconds, `max_children` to 10 (maximum 1000), and
 `free_space_warn_pct` to 10. The example configuration shows the syntax. At most
 100 entries may be configured. Workspace roots show the largest immediate directory
 children and their age in days since their newest modification.

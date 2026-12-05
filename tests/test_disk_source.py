@@ -43,11 +43,12 @@ def test_children_free_and_growth(tmp_path):
     for name, size in [('small', 2), ('large', 8)]:
         (root / name).mkdir()
         (root / name / 'data').write_bytes(b'x' * size)
+    (root / 'direct').write_bytes(b'123')
     entry = {'name': 'work', 'path': str(root), 'kind': 'workspace-root'}
     src = DiskSource([entry], tmp_path / 'state', max_children=1)
     ctx = Ctx(SourceCfg(), lambda: 100000, logging.getLogger())
     first = src.collect(ctx).quota['disk'][0]
-    assert first['bytes'] == 10
+    assert first['bytes'] == 13
     assert [c['name'] for c in first['children']] == ['large']
     assert first['free_bytes'] >= 0 and 0 <= first['free_pct'] <= 100
     assert first['delta_since_last'] is None and first['delta_24h'] is None
@@ -66,8 +67,8 @@ def test_child_scans_share_entry_budget(tmp_path):
         (child / 'file').write_text('x')
     src = DiskSource([{'name': 'work', 'path': str(root), 'kind': 'workspace-root'}], tmp_path / 'state', max_entries_per_tree=7)
     row = src.collect(Ctx(SourceCfg(), lambda: 100000, logging.getLogger())).quota['disk'][0]
-    assert row['inexact']
-    assert row['delta_since_last'] is None
+    assert not row['inexact']
+    assert row['bytes'] == 3
 
 
 def test_history_invalidated_by_path_and_inexact_scan(tmp_path):
@@ -127,4 +128,4 @@ def test_children_share_original_deadline(tmp_path, monkeypatch):
     monkeypatch.setattr(disk, 'scan_tree', record)
     src = DiskSource([{'name': 'work', 'path': str(root), 'kind': 'workspace-root'}], tmp_path / 'state')
     src.collect(Ctx(SourceCfg(), lambda: 100000, logging.getLogger()))
-    assert len(budgets) == 2 and budgets[0] is budgets[1]
+    assert len(budgets) == 1

@@ -423,8 +423,8 @@ enabled = true
 #@ BEGIN example
 # [sources.disk]
 # interval_s = 600
-# max_entries_per_tree = 100000
-# max_seconds_per_tree = 2
+# max_entries_per_tree = 5000000
+# max_seconds_per_tree = 60
 # max_children = 10
 # free_space_warn_pct = 10
 # entries = [{ name = "work", path = "~/work", kind = "workspace-root" }]

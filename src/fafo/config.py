@@ -361,7 +361,7 @@ def _parse_options(source: str, body: dict) -> dict[str, Any]:
                 entries.append(dict(item))
             out[k] = entries
         elif source == "disk" and k in ("max_entries_per_tree", "max_children"):
-            limit = 1000000 if k == "max_entries_per_tree" else 1000
+            limit = 5000000 if k == "max_entries_per_tree" else 1000
             if type(v) is not int or not 1 <= v <= limit:
                 raise _bad(n, f"must be a whole number from 1 to {limit}")
             out[k] = v

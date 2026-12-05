@@ -52,13 +52,57 @@ def test_mount_boundary(tmp_path):
         assert scan_tree(tmp_path, 100, 10)["bytes"] == 0
 
 
-def test_wide_tree_caps_descriptors_and_closes_them(tmp_path, monkeypatch):
-    import fafo.sources.disk as disk
-    monkeypatch.setattr(disk, 'MAX_OPEN_DIRS', 4, raising=False)
-    for i in range(12):
-        (tmp_path / str(i)).mkdir()
-        (tmp_path / str(i) / 'file').write_text('x')
+def test_wide_tree_counts_exactly_and_closes_descriptors(tmp_path):
+    for i in range(200):
+        child = tmp_path / str(i)
+        child.mkdir()
+        (child / 'file').write_bytes(b'abc')
     before = len(os.listdir('/proc/self/fd'))
-    result = disk.scan_tree(tmp_path, 100, 10)
-    assert result['inexact']
+    result = scan_tree(tmp_path, 1000, 10)
+    assert result['bytes'] == 600 and not result['inexact']
     assert len(os.listdir('/proc/self/fd')) == before
+
+
+def test_depth_limit(tmp_path):
+    from fafo.sources.disk import MAX_DEPTH
+    path = tmp_path
+    for _ in range(MAX_DEPTH + 1):
+        path = path / 'd'
+        path.mkdir()
+    (path / 'file').write_text('x')
+    assert scan_tree(tmp_path, 1000, 10)['inexact']
+
+
+def test_exception_closes_descriptors(tmp_path, monkeypatch):
+    import pytest
+    import fafo.sources.disk as disk
+    (tmp_path / 'sub').mkdir()
+    real = disk.os.scandir
+    def fail(fd):
+        if os.readlink(f'/proc/self/fd/{fd}') == str(tmp_path / 'sub'):
+            raise RuntimeError('unexpected')
+        return real(fd)
+    before = len(os.listdir('/proc/self/fd'))
+    monkeypatch.setattr(disk.os, 'scandir', fail)
+    with pytest.raises(RuntimeError):
+        scan_tree(tmp_path, 100, 10)
+    assert len(os.listdir('/proc/self/fd')) == before
+
+
+def test_generated_tree_matches_inode_ground_truth(tmp_path):
+    for i in range(120):
+        child = tmp_path / str(i) / 'nested'
+        child.mkdir(parents=True)
+        (child / 'file').write_bytes(b'x' * (i + 1))
+    os.link(tmp_path / '0' / 'nested' / 'file', tmp_path / 'hard')
+    seen = set()
+    expected = 0
+    for root, _, files in os.walk(tmp_path):
+        for name in files:
+            st = os.stat(os.path.join(root, name), follow_symlinks=False)
+            key = (st.st_dev, st.st_ino)
+            if key not in seen:
+                seen.add(key)
+                expected += st.st_size
+    result = scan_tree(tmp_path, 1000, 10)
+    assert result['bytes'] == expected and not result['inexact']
