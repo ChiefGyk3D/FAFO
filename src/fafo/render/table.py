@@ -9,6 +9,7 @@ from dataclasses import asdict, dataclass
 from ..jsonsafe import finite_copy
 from ..links import link_text
 from ..model import Snapshot
+from ..pace import quota_keys
 from .view import (
     UNKNOWN,
     AttachedRow,
@@ -489,7 +490,7 @@ def _snapshot_doc(snap: Snapshot) -> dict:
     )
     doc = asdict(shell)
     doc["host"] = finite_copy(snap.host)
-    doc["quota"] = finite_copy(snap.quota)
+    doc["quota"] = finite_copy({key: snap.quota[key] for key in quota_keys(snap.quota)})
     for copy, server in zip(doc["llms"], snap.llms):
         copy["gpu"] = finite_copy(server.gpu)
     doc["llm"] = doc["llms"][0] if doc["llms"] else None  # first server, for older readers
