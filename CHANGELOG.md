@@ -7,6 +7,10 @@ release may change behavior, and the notes say so.
 
 ## [Unreleased]
 
+### Added
+
+- Disk accounting (#241): show bounded disk sizes, workspace children, free space, warnings and metrics from the read-only disk source.
+
 ### Fixed
 
 - Codex quota (#239): scan up to 32 newest rollouts to find a rate-limit record behind null-only files; stale readings remain visible.

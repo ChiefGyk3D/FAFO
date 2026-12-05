@@ -291,6 +291,29 @@ def render_metrics(
         "1 when a session counted in today's provider total hit the message id limit.",
         inexact_samples,
     )
+    disk = rows(snap.quota.get("disk"), 100) if isinstance(snap.quota, dict) else []
+    disk_bytes, disk_inexact, disk_free, disk_growth = [], [], [], []
+    for row in disk:
+        if not isinstance(row, dict) or row.get("status") != "ok":
+            continue
+        name, kind = _label(row.get("name")), _label(row.get("kind"))
+        if name is None:
+            continue
+        value = _number(row.get("bytes"), 0.0)
+        if kind is not None and value is not None:
+            disk_bytes.append((_pairs(name=name, kind=kind), value))
+        if type(row.get("inexact")) is bool:
+            disk_inexact.append((_pairs(name=name), "1" if row["inexact"] else "0"))
+        value = _number(row.get("free_bytes"), 0.0)
+        if value is not None:
+            disk_free.append((_pairs(name=name), value))
+        value = _number(row.get("delta_24h"))
+        if value is not None:
+            disk_growth.append((_pairs(name=name), value))
+    out.family("fafo_disk_bytes", "Bytes in each disk entry.", disk_bytes)
+    out.family("fafo_disk_inexact", "1 when disk accounting is inexact.", disk_inexact)
+    out.family("fafo_disk_free_bytes", "Available bytes on the filesystem.", disk_free)
+    out.family("fafo_disk_growth_bytes_24h", "Change in bytes over 24 hours.", disk_growth)
     taken = _number(snap.taken, 0.0)
     out.family(
         "fafo_snapshot_timestamp_seconds", "Collector snapshot time, epoch seconds.",

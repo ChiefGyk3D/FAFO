@@ -393,13 +393,29 @@ def _no_issue(snap: Snapshot, now: float, pol: AttentionPolicy) -> Iterable[Atte
         yield AttentionItem(SEV_WARN, "no-issue", f"{who} active with no issue linked", up)
 
 
+def _disk(snap: Snapshot, now: float, pol: AttentionPolicy) -> Iterable[AttentionItem]:
+    rows = snap.quota.get("disk") if isinstance(snap.quota, dict) else None
+    if not isinstance(rows, list):
+        return
+    for row in rows[:100]:
+        if not isinstance(row, dict) or row.get("status") != "ok":
+            continue
+        name = _s(row.get("name", ""), 64)
+        size, warn = _num(row.get("bytes")), _num(row.get("warn_bytes"))
+        free, threshold = _num(row.get("free_pct")), _num(row.get("free_space_warn_pct"))
+        if size is not None and warn is not None and size >= 0 and warn >= 0 and size > warn:
+            yield AttentionItem(SEV_WARN, "disk", f"disk {name} exceeds size warning")
+        if free is not None and threshold is not None and 0 <= free < threshold <= 100:
+            yield AttentionItem(SEV_WARN, "disk", f"disk {name} free space {free:.0f}%")
+
+
 def compute_attention(snap: Snapshot, now: float, policy: AttentionPolicy) -> list[AttentionItem]:
     """Every item, ordered by severity (crit first), then age (older first), then text. The
     caller applies the line cap."""
     if not policy.enabled or _num(now) is None:
         return []
     items: list[AttentionItem] = []
-    for rule in (_stuck, _waiting, _runaway, _orphans, _zombies, _host_zombies, _dead, _sources, _runners, _quota, _pace, _no_issue):
+    for rule in (_stuck, _waiting, _runaway, _orphans, _zombies, _host_zombies, _dead, _sources, _runners, _quota, _pace, _disk, _no_issue):
         items.extend(rule(snap, now, policy))
     items.sort(key=lambda i: (_SEV_RANK.get(i.severity, 9), -i.age, i.text))
     return items

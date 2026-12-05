@@ -263,6 +263,21 @@ def _cmd_doctor(args: argparse.Namespace, factories: Mapping[str, Factory] | Non
     lines.sort(key=lambda t: order.get(t[0], len(order)))
     for name, status, detail in lines:
         print(f"{name} {status} {detail}".rstrip())
+        if name == "disk":
+            probe = next((p for p in probes if p.src.name == name), None)
+            quota = probe.result.quota if probe and probe.done.is_set() and isinstance(probe.result, SourceResult) else {}
+            rows = quota.get("disk") if isinstance(quota, dict) else None
+            if isinstance(rows, list):
+                for row in rows[:100]:
+                    if not isinstance(row, dict):
+                        continue
+                    size = row.get("bytes")
+                    free = row.get("free_bytes")
+                    children = row.get("children")
+                    size_text = str(size) if type(size) is int and 0 <= size <= 2**63 - 1 else "?"
+                    free_text = str(free) if type(free) is int and 0 <= free <= 2**63 - 1 else "?"
+                    count = min(len(children), 1000) if isinstance(children, list) else 0
+                    print(f"  disk bytes={size_text} free_bytes={free_text} children={count}")
     sys.stdout.flush()
     return EXIT_OK if all(status in ("ok", "absent") for _, status, _ in lines) else EXIT_ERROR
 

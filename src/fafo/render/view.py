@@ -492,6 +492,7 @@ class Views:
     attention_hidden: int = 0
     # USAGE lines (token counts against caps; see usage.py): empty means the block is left out.
     usage: list[UsageLine] = field(default_factory=list)
+    disk: list[list[str]] = field(default_factory=list)
 
 
 def _snapshot_status(
@@ -1228,6 +1229,33 @@ def _normalized(snap: Snapshot) -> Snapshot:
     return replace(snap, sessions=sessions, procs=procs, runners=runners, llms=llms, health=health)
 
 
+def _disk_lines(quota: object) -> list[list[str]]:
+    rows = quota.get("disk") if isinstance(quota, dict) else None
+    if not isinstance(rows, list):
+        return []
+    blocks = []
+    for row in rows[:100]:
+        if not isinstance(row, dict):
+            continue
+        name, kind = _s(row.get("name", ""), _CAP_NAME), _s(row.get("kind", ""), _CAP_SHORT)
+        if row.get("status") != "ok":
+            blocks.append([f"{name}  {kind}  absent"])
+            continue
+        delta = _num(row.get("delta_24h"))
+        growth = "?" if delta is None else ("-" if delta < 0 else "+") + size_text(abs(delta))
+        marker = " [inexact]" if row.get("inexact") is True else ""
+        lines = [f"{name}  {kind}  {size_text(row.get('bytes'))}{marker}  24h {growth}  free {size_text(row.get('free_bytes'))}"]
+        children = row.get("children")
+        if isinstance(children, list):
+            for child in children[:1000]:
+                if isinstance(child, dict):
+                    age = _num(child.get("age_s"))
+                    days = f"{max(0, int(age // 86400))}d" if age is not None else "?"
+                    lines.append(f"  {_s(child.get('name', ''), _CAP_NAME)}  {size_text(child.get('bytes'))}{' [inexact]' if child.get('inexact') is True else ''}  {days}")
+        blocks.append(lines)
+    return blocks
+
+
 def build_views(
     snap: Snapshot | None,
     now: float,
@@ -1425,6 +1453,7 @@ def build_views(
         attention=attn_all[:attn_cap],
         attention_hidden=max(0, len(attn_all) - attn_cap),
         usage=usage_lines,
+        disk=_disk_lines(snap.quota),
     )
 
 
