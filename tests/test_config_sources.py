@@ -612,7 +612,7 @@ def test_ssh_config_unknown_on_other_sources(tmp_path):
 def test_disk_timeout_defaults_to_total_tree_budget_plus_margin(tmp_path):
     entries = 'entries = [{name="a", path="/a", kind="other"}, {name="b", path="/b", kind="other"}]\n'
     cfg = load_config(write(tmp_path, '[sources.disk]\n' + entries + '[sources.host]\n'))
-    assert cfg.sources['disk'].timeout_s == 130
+    assert cfg.sources['disk'].timeout_s == 370
     assert cfg.sources['host'].timeout_s == 5
     cfg = load_config(write(tmp_path, '[sources.disk]\nmax_seconds_per_tree = 2.5\n' + entries))
     assert cfg.sources['disk'].timeout_s == 15

@@ -32,7 +32,7 @@ from typing import IO, Any, NamedTuple
 
 from ..model import Snapshot
 from ..pace import _num as pace_num
-from ..pace import safe_str
+from ..pace import quota_keys, safe_str
 from ..redact import sanitize_text
 from ..store import read_snapshot
 from .view import QUOTA_CRIT_PCT, QUOTA_WARN_PCT
@@ -84,7 +84,8 @@ def state_of(snap: Snapshot) -> State:
     sessions = {f"{s.agent}:{s.session_id or s.pid}": (s.agent, s.activity) for s in snap.sessions}
     health = {h.name: h.status for h in snap.health}
     quota: dict[str, float] = {}
-    for provider, value in snap.quota.items():
+    for provider in quota_keys(snap.quota):
+        value = snap.quota[provider]
         # The collector writes provider -> window -> value; a top-level number is kept as is.
         number = _number(value)
         if number is not None:

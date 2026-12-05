@@ -157,7 +157,10 @@ _QUOTA_META_KEYS = ("as_of", "stale")
 def _quota_jobs_ledger_parts(res: SourceResult) -> list[str]:
     """Counts only (never titles or values) for the quota, jobs and ledger rows of a result."""
     parts: list[str] = []
-    quota = res.quota if isinstance(res.quota, dict) else {}
+    from .pace import quota_keys
+
+    raw_quota = res.quota if isinstance(res.quota, dict) else {}
+    quota = {key: raw_quota[key] for key in quota_keys(raw_quota)}
     if quota:
         wins = sum(
             1

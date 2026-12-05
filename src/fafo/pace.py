@@ -133,13 +133,18 @@ def window_pace_text(name: object, used_pct: object, resets_in_s: object, stale:
     return pace_text(p) if p is not None else ""
 
 
+def quota_keys(quota: dict) -> list:
+    """Provider keys, excluding reserved non-quota snapshot data."""
+    return sorted((key for key in quota if key != "disk"), key=safe_str)
+
+
 def iter_windows(quota: object) -> Iterable[tuple[str, str, object, object, bool]]:
     """(provider, window, used percent, seconds to reset, stale) over both quota row shapes:
     the nested {used_pct, resets_in_s, as_of, stale} windows and the flat Codex dict. Values are
     handed on as they are (untrusted); the callers' number checks decide."""
     if not isinstance(quota, dict):
         return
-    for key in sorted(quota, key=safe_str)[:_MAX_PROVIDERS]:
+    for key in quota_keys(quota)[:_MAX_PROVIDERS]:
         val = quota[key]
         if not isinstance(val, dict):
             continue

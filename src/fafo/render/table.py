@@ -448,9 +448,10 @@ def format_table(
         if j.invalid or j.unread:
             lines.append(f"  {j.invalid} unreadable job files, {j.unread} not examined")
 
-    for block in views.disk:
+    if views.disk:
         lines.append("")
         lines.append("DISK")
+    for block in views.disk:
         lines.extend(clip("  " + line, width) for line in block)
 
     if views.usage:

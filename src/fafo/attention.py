@@ -41,7 +41,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 
 from .model import Snapshot
-from .pace import WINDOW_SECONDS, compute_pace, iter_windows, pace_text, safe_str
+from .pace import WINDOW_SECONDS, compute_pace, iter_windows, pace_text, quota_keys, safe_str
 from .pace import _num as pace_num
 from .redact import sanitize_text
 
@@ -356,7 +356,7 @@ def _windows(val: object) -> Iterable[tuple[str, float, bool]]:
 
 
 def _quota(snap: Snapshot, now: float, pol: AttentionPolicy) -> Iterable[AttentionItem]:
-    for key in sorted(snap.quota, key=safe_str)[:32]:
+    for key in quota_keys(snap.quota)[:32]:
         for win, pct, stale in _windows(snap.quota[key]):
             if pct >= pol.quota_pct:
                 sev = SEV_CRIT if pct >= 100 else SEV_WARN

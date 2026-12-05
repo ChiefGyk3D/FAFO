@@ -30,7 +30,7 @@ from ..model import (
     SourceHealth,
     Stamped,
 )
-from ..pace import PacePolicy, safe_str, window_pace_text
+from ..pace import PacePolicy, quota_keys, safe_str, window_pace_text
 from ..pace import _num as pace_num
 from ..redact import sanitize_text
 from ..store import read_snapshot
@@ -977,7 +977,7 @@ def _quota_lines(
         return _s(v, 40)
 
     out: list[QuotaLine] = []
-    for key in sorted(quota, key=safe_str)[:MAX_QUOTA]:
+    for key in quota_keys(quota)[:MAX_QUOTA]:
         val = quota[key]
         if _is_flat_quota(val):
             text = _flat_text(val, now, pace) or "no data"  # never the raw bookkeeping keys

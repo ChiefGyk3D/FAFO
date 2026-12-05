@@ -105,7 +105,7 @@ class DiskSource:
     name = "disk"
 
     def __init__(self, entries, state_path, *, max_entries_per_tree=5000000,
-                 max_seconds_per_tree=60.0, max_children=10, free_space_warn_pct=10.0):
+                 max_seconds_per_tree=180.0, max_children=10, free_space_warn_pct=10.0):
         self.entries = entries
         self.state_path = Path(state_path)
         self.max_entries = max_entries_per_tree
