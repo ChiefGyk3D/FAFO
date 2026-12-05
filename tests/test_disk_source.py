@@ -55,3 +55,76 @@ def test_children_free_and_growth(tmp_path):
     src = DiskSource([entry], tmp_path / 'state', max_children=1)
     second = src.collect(Ctx(SourceCfg(), lambda: 186400, logging.getLogger())).quota['disk'][0]
     assert second['delta_since_last'] == 4 and second['delta_24h'] == 4
+
+
+def test_child_scans_share_entry_budget(tmp_path):
+    root = tmp_path / 'root'
+    root.mkdir()
+    for i in range(3):
+        child = root / str(i)
+        child.mkdir()
+        (child / 'file').write_text('x')
+    src = DiskSource([{'name': 'work', 'path': str(root), 'kind': 'workspace-root'}], tmp_path / 'state', max_entries_per_tree=7)
+    row = src.collect(Ctx(SourceCfg(), lambda: 100000, logging.getLogger())).quota['disk'][0]
+    assert row['inexact']
+    assert row['delta_since_last'] is None
+
+
+def test_history_invalidated_by_path_and_inexact_scan(tmp_path):
+    root = tmp_path / 'root'
+    root.mkdir()
+    (root / 'file').write_text('abc')
+    entry = {'name': 'work', 'path': str(root), 'kind': 'other'}
+    state = tmp_path / 'state'
+    ctx = Ctx(SourceCfg(), lambda: 100000, logging.getLogger())
+    DiskSource([entry], state).collect(ctx)
+    assert DiskSource([entry], state, max_entries_per_tree=0).collect(ctx).quota['disk'][0]['delta_since_last'] is None
+    assert DiskSource([entry], state).collect(ctx).quota['disk'][0]['delta_since_last'] is None
+    other = tmp_path / 'other'
+    other.mkdir()
+    (other / 'file').write_text('abcd')
+    entry['path'] = str(other)
+    assert DiskSource([entry], state).collect(ctx).quota['disk'][0]['delta_since_last'] is None
+
+
+def test_history_is_bounded_per_entry_and_entries(tmp_path, monkeypatch):
+    import json
+    import fafo.sources.disk as disk
+    monkeypatch.setattr(disk, 'MAX_HISTORY_ENTRIES', 2, raising=False)
+    monkeypatch.setattr(disk, 'MAX_HISTORY_SAMPLES', 2, raising=False)
+    entries = [{'name': str(i), 'path': str(tmp_path), 'kind': 'other'} for i in range(3)]
+    state = tmp_path / 'history'
+    for now in range(100000, 100003):
+        DiskSource(entries, state).collect(Ctx(SourceCfg(), lambda: now, logging.getLogger()))
+    rows = json.loads(state.read_text())['samples']
+    assert len({tuple(r[1:4]) for r in rows}) <= 2
+    assert len(rows) <= 4
+
+
+def test_name_change_discards_old_baseline(tmp_path):
+    root = tmp_path / 'root'
+    root.mkdir()
+    entry = {'name': 'old', 'path': str(root), 'kind': 'other'}
+    state = tmp_path / 'state'
+    ctx = Ctx(SourceCfg(), lambda: 100000, logging.getLogger())
+    DiskSource([entry], state).collect(ctx)
+    entry['name'] = 'new'
+    DiskSource([entry], state).collect(ctx)
+    entry['name'] = 'old'
+    assert DiskSource([entry], state).collect(ctx).quota['disk'][0]['delta_since_last'] is None
+
+
+def test_children_share_original_deadline(tmp_path, monkeypatch):
+    import fafo.sources.disk as disk
+    root = tmp_path / 'root'
+    root.mkdir()
+    (root / 'child').mkdir()
+    real_scan = disk.scan_tree
+    budgets = []
+    def record(*args, **kwargs):
+        budgets.append(kwargs['_budget'])
+        return real_scan(*args, **kwargs)
+    monkeypatch.setattr(disk, 'scan_tree', record)
+    src = DiskSource([{'name': 'work', 'path': str(root), 'kind': 'workspace-root'}], tmp_path / 'state')
+    src.collect(Ctx(SourceCfg(), lambda: 100000, logging.getLogger()))
+    assert len(budgets) == 2 and budgets[0] is budgets[1]

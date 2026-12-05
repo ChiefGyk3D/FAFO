@@ -50,3 +50,15 @@ def test_mount_boundary(tmp_path):
         return st
     with patch("fafo.sources.disk.os.fstat", side_effect=fake_fstat):
         assert scan_tree(tmp_path, 100, 10)["bytes"] == 0
+
+
+def test_wide_tree_caps_descriptors_and_closes_them(tmp_path, monkeypatch):
+    import fafo.sources.disk as disk
+    monkeypatch.setattr(disk, 'MAX_OPEN_DIRS', 4, raising=False)
+    for i in range(12):
+        (tmp_path / str(i)).mkdir()
+        (tmp_path / str(i) / 'file').write_text('x')
+    before = len(os.listdir('/proc/self/fd'))
+    result = disk.scan_tree(tmp_path, 100, 10)
+    assert result['inexact']
+    assert len(os.listdir('/proc/self/fd')) == before
