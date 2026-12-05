@@ -122,3 +122,13 @@ def test_deadline_is_shared_across_workspace_children(tmp_path, monkeypatch):
     assert result['inexact']
     assert result['bytes'] < 3
     assert len(result['children']) < 3
+
+
+def test_workspace_children_are_bounded_during_scan(tmp_path):
+    for name, size in [('z', 4), ('a', 4), ('small', 1), ('big', 9)]:
+        child = tmp_path / name
+        child.mkdir()
+        (child / 'file').write_bytes(b'x' * size)
+    result = scan_tree(tmp_path, 100, 10, _children=True, _max_children=2)
+    assert [(c['name'], c['bytes']) for c in result['children']] == [('big', 9), ('a', 4)]
+    assert result['bytes'] == 18

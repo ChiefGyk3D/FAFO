@@ -109,6 +109,7 @@ MAX_OLLAMA_SERVERS = 8
 SERVER_KEYS = frozenset({"name", "url", "admission_log"})
 _ENV_NAME = re.compile(r"[A-Z_][A-Z0-9_]{0,63}")
 _LABEL = re.compile(r"[A-Za-z0-9._@-]{1,100}")  # host name and ssh alias (same as sshro)
+_DISK_NAME = re.compile(r"[a-z0-9_-]{1,32}")
 _SERVER_NAME = re.compile(r"[A-Za-z0-9_.-]{1,32}")
 _PEM_MARK = "-----" + "BEGIN"
 
@@ -349,7 +350,7 @@ def _parse_options(source: str, body: dict) -> dict[str, Any]:
                 if not isinstance(item, dict) or set(item) - {"name", "path", "kind", "warn_bytes"}:
                     raise _bad(n, "contains an invalid entry")
                 name, path, kind = item.get("name"), item.get("path"), item.get("kind")
-                if not isinstance(name, str) or not _SERVER_NAME.fullmatch(name) or name in names:
+                if not isinstance(name, str) or not _DISK_NAME.fullmatch(name) or name in names:
                     raise _bad(n, "contains an invalid or duplicate name")
                 if not _path_ok(path) or not (path.startswith(("/", "~/")) or path == "~"):
                     raise _bad(n, "contains an invalid path")

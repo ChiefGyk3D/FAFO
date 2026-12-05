@@ -404,3 +404,14 @@ def test_totals_key_is_additive_and_absent_without_collector():
     with_snap = views_to_dict(build_views(s, NOW), snapshot=s, generated=NOW)
     assert with_snap["totals"]["claude_procs"] == 3  # the session's own process plus its 2 helpers (FAFO#147)
     assert "totals" not in views_to_dict(build_views(None, NOW), generated=NOW)
+
+
+def test_large_disk_export_keeps_sessions():
+    doc = views_to_dict(build_views(snap(1), NOW), generated=NOW)
+    doc['disk'] = [[f'workspace-{i}'] + ['x' * 80 for _ in range(1000)] for i in range(100)]
+    assert len(export._encode(doc)) > export.MAX_BYTES
+    raw = export.encode_bounded(doc)
+    result = json.loads(raw)
+    assert len(raw) <= export.MAX_BYTES
+    assert result['sessions'] and result['disk']
+    assert len(result['disk']) < 100 or any(len(block) < 1001 for block in result['disk'])

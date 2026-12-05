@@ -130,3 +130,43 @@ def test_children_share_original_deadline(tmp_path, monkeypatch):
     src = DiskSource([{'name': 'work', 'path': str(root), 'kind': 'workspace-root'}], tmp_path / 'state')
     src.collect(Ctx(SourceCfg(), lambda: 100000, logging.getLogger()))
     assert len(budgets) == 1
+
+
+@pytest.mark.parametrize('name', ['Claude.Home', 'upper', 'a.b'])
+def test_disk_names_match_metric_labels(tmp_path, name):
+    if name == 'upper':
+        name = 'UPPER'
+    with pytest.raises(ConfigError):
+        config(tmp_path, f'[sources.disk]\nentries = [{{name="{name}", path="/tmp", kind="other"}}]\n')
+
+
+def test_root_stat_permission_error_is_inexact(tmp_path, monkeypatch):
+    from fafo.sources import disk
+    root = tmp_path / 'root'
+    root.mkdir()
+    monkeypatch.setattr(disk.Path, 'exists', lambda self: self != root)
+    real = disk.os.lstat
+    def deny(path, *args, **kwargs):
+        if path == root:
+            raise PermissionError('denied')
+        return real(path, *args, **kwargs)
+    monkeypatch.setattr(disk.os, 'lstat', deny)
+    real_open = disk.os.open
+    def deny_open(path, *args, **kwargs):
+        if path == root:
+            raise PermissionError('denied')
+        return real_open(path, *args, **kwargs)
+    monkeypatch.setattr(disk.os, 'open', deny_open)
+    row = DiskSource([{'name': 'work', 'path': str(root), 'kind': 'other'}], tmp_path / 'state').collect(
+        Ctx(SourceCfg(), lambda: 100000, logging.getLogger())).quota['disk'][0]
+    assert row['status'] == 'ok' and row['inexact'] and row['unreadable'] == 1
+
+
+def test_symlink_root_has_no_target_free_space(tmp_path):
+    root = tmp_path / 'root'
+    root.mkdir()
+    link = tmp_path / 'link'
+    link.symlink_to(root, target_is_directory=True)
+    row = DiskSource([{'name': 'work', 'path': str(link), 'kind': 'other'}], tmp_path / 'state').collect(
+        Ctx(SourceCfg(), lambda: 100000, logging.getLogger())).quota['disk'][0]
+    assert row['inexact'] and row['free_bytes'] is None and row['free_pct'] is None

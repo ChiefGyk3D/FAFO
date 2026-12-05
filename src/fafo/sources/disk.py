@@ -1,6 +1,8 @@
 """Bounded, read-only filesystem accounting; file contents are never opened."""
 from __future__ import annotations
 
+import bisect
+import errno
 import os
 import stat
 import time
@@ -13,7 +15,7 @@ MAX_HISTORY_SAMPLES = 200
 _FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
 
 
-def scan_tree(path: Path, max_entries: int, max_seconds: float, *, _budget=None, _children=False) -> dict:
+def scan_tree(path: Path, max_entries: int, max_seconds: float, *, _budget=None, _children=False, _max_children=10, _free_space=False) -> dict:
     """Count regular files once per inode, keeping only the current path open."""
     result = {"bytes": 0, "inexact": False, "unreadable": 0, "newest_mtime": None}
     budget = _budget if _budget is not None else {"visited": 0, "deadline": time.monotonic() + max_seconds}
@@ -59,7 +61,10 @@ def scan_tree(path: Path, max_entries: int, max_seconds: float, *, _budget=None,
                             target["inexact"] |= child["inexact"]
                             target["newest_mtime"] = max(target["newest_mtime"], child["newest_mtime"])
                             if _children and depth == 0:
-                                children.append({"name": entry.name, **child})
+                                item = {"name": entry.name, **child}
+                                bisect.insort(children, ((-child["bytes"], entry.name), item))
+                                if len(children) > _max_children:
+                                    children.pop()
                             if stopped:
                                 break
                     except OSError:
@@ -73,14 +78,24 @@ def scan_tree(path: Path, max_entries: int, max_seconds: float, *, _budget=None,
         root = os.open(path, _FLAGS)
         try:
             dev = os.fstat(root).st_dev
+            if _free_space:
+                try:
+                    fs = os.statvfs(root)
+                    result["free_bytes"] = fs.f_bavail * fs.f_frsize
+                    result["free_pct"] = 100.0 * fs.f_bavail / fs.f_blocks if fs.f_blocks else None
+                except OSError:
+                    result["inexact"] = True
             walk(root, 0, result)
         finally:
             os.close(root)
     except OSError:
         result["unreadable"] += 1
         result["inexact"] = True
+    if _free_space:
+        result.setdefault("free_bytes", None)
+        result.setdefault("free_pct", None)
     if _children:
-        result["children"] = children
+        result["children"] = [item for _, item in children]
     return result
 
 
@@ -126,29 +141,25 @@ class DiskSource:
         present = 0
         for entry in self.entries:
             path = Path(os.path.expanduser(entry["path"]))
-            if not path.exists():
-                result.append({"name": entry["name"], "kind": entry["kind"], "status": "absent"})
-                continue
+            try:
+                os.lstat(path)
+            except OSError as exc:
+                if exc.errno in (errno.ENOENT, errno.ENOTDIR):
+                    result.append({"name": entry["name"], "kind": entry["kind"], "status": "absent"})
+                    continue
             present += 1
             budget = {"visited": 0, "deadline": time.monotonic() + self.max_seconds}
             scan = scan_tree(path, self.max_entries, self.max_seconds, _budget=budget,
-                             _children=entry["kind"] == "workspace-root")
+                             _children=entry["kind"] == "workspace-root",
+                             _max_children=self.max_children, _free_space=True)
             children = scan.pop("children", [])
-            try:
-                fs = os.statvfs(path)
-                free = fs.f_bavail * fs.f_frsize
-                pct = 100.0 * fs.f_bavail / fs.f_blocks if fs.f_blocks else None
-            except OSError:
-                free, pct = None, None
-                scan["inexact"] = True
             name, kind = entry["name"], entry["kind"]
             identity = (name, kind, str(path))
             samples = [r for r in samples if r[1] != name or tuple(r[1:4]) == identity]
             old = sorted((r for r in samples if tuple(r[1:4]) == identity), key=lambda r: r[0])
             previous = old[-1] if old else None
             day = next((r for r in reversed(old) if r[0] <= now - 86400), None)
-            row = {"name": name, "kind": kind, "status": "ok", **scan, "free_bytes": free, "free_pct": pct,
-                   "free_space_warn_pct": self.free_space_warn_pct,
+            row = {"name": name, "kind": kind, "status": "ok", **scan, "free_space_warn_pct": self.free_space_warn_pct,
                    "warn_bytes": entry.get("warn_bytes"),
                    "delta_since_last": scan["bytes"] - previous[4] if previous else None,
                    "delta_24h": scan["bytes"] - day[4] if day else None}
