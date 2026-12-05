@@ -163,10 +163,38 @@ def test_doctor_hung_source_is_stale_and_does_not_block(tmp_path, capsys, monkey
         "gemini": lambda s, c, e: Stub("gemini", hang=True),
     }
     t0 = time.monotonic()
-    code, out, _ = run_main(["doctor", "--config", str(conf(tmp_path, "codex", "gemini"))], f, capsys)
+    p = conf(tmp_path, "codex", "gemini")
+    for name in ("codex", "gemini"):
+        p.write_text(p.read_text().replace(f"[sources.{name}]\nenabled = true\ninterval_s = 0.2\ntimeout_s = 5", f"[sources.{name}]\nenabled = true\ninterval_s = 0.2\ntimeout_s = 0.1"))
+    code, out, _ = run_main(["doctor", "--config", str(p)], f, capsys)
     assert time.monotonic() - t0 < 2.0  # parallel, abandoned on timeout
     assert code == 1
     assert [ln.split()[1] for ln in out.splitlines()] == ["stale", "stale"]
+    assert all("timeout after 0.3s" in ln for ln in out.splitlines())
+
+
+def test_doctor_waits_for_source_timeout_above_default(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(cli, "DOCTOR_TIMEOUT_S", 0.1)
+
+    class Slow(Stub):
+        def collect(self, ctx):
+            time.sleep(0.4)
+            return SourceResult()
+
+    p = conf(tmp_path, "codex")
+    p.write_text(p.read_text().replace("[sources.codex]\nenabled = true\ninterval_s = 0.2\ntimeout_s = 5", "[sources.codex]\nenabled = true\ninterval_s = 0.2\ntimeout_s = 6"))
+    code, out, _ = run_main(["doctor", "--config", str(p)], {"codex": lambda s, c, e: Slow("codex")}, capsys)
+    assert code == 0
+    assert "codex ok" in out
+
+
+def test_doctor_reports_source_timeout_limit(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(cli, "DOCTOR_TIMEOUT_S", 0.1)
+    p = conf(tmp_path, "codex")
+    p.write_text(p.read_text().replace("[sources.codex]\nenabled = true\ninterval_s = 0.2\ntimeout_s = 5", "[sources.codex]\nenabled = true\ninterval_s = 0.2\ntimeout_s = 0.3"))
+    code, out, _ = run_main(["doctor", "--config", str(p)], {"codex": lambda s, c, e: Stub("codex", hang=True)}, capsys)
+    assert code == 1
+    assert "codex stale timeout after 0.3s" in out
 
 
 def test_doctor_skipped_source_prints_absent_with_reason(tmp_path, capsys):
