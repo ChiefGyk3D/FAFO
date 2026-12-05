@@ -451,7 +451,7 @@ def _parse_sources(raw: object) -> dict[str, SourceCfg]:
         if not isinstance(enabled, bool):
             raise ConfigError(f"sources.{name}.enabled must be true or false")
         options = _parse_options(name, body)
-        disk_budget = (len(options.get("entries", [])) * options.get("max_seconds_per_tree", 60.0)
+        disk_budget = (len(options.get("entries", [])) * options.get("max_seconds_per_tree", 180.0)
                        if name == "disk" else 0)
         default_timeout = disk_budget + 10.0 if name == "disk" else DEFAULT_TIMEOUT_S
         timeout_s = _positive_number(

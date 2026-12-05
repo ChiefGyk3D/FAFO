@@ -321,9 +321,9 @@ def build_sessions_page(
             add(Item("line", ("attn", i), f"  {a.text}", "down" if a.severity == "crit" else "waiting"))
         if views.attention_hidden:
             add(Item("line", ("attn", "more"), f"  +{views.attention_hidden} more", "stale"))
-    if not needle:
+    if not needle and views.disk:
+        add(Item("line", ("disk", "head"), "DISK", "head"))
         for i, block in enumerate(views.disk):
-            add(Item("line", ("disk", i, "head"), "DISK", "head"))
             for j, line in enumerate(block):
                 add(Item("line", ("disk", i, j), "  " + line, "stale"))
     if views.usage and not needle:  # read-only block, token counts only

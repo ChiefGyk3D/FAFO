@@ -1,5 +1,7 @@
 # Changelog
 
+
+- Disk accounting: increase the default scan time per tree to 180 seconds; disk rows no longer appear as quota providers, and the DISK header appears once.
 All notable changes to FAFO are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html); while the major version is 0, any

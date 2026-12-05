@@ -81,7 +81,7 @@ def _disk(scfg: SourceCfg, cfg: Config, env: Mapping[str, str]) -> Source:
     o = scfg.options
     return DiskSource(_need("disk", "entries", scfg), cfg.snapshot_path.parent / "disk_history.json",
                       max_entries_per_tree=o.get("max_entries_per_tree", 5000000),
-                      max_seconds_per_tree=o.get("max_seconds_per_tree", 60.0),
+                      max_seconds_per_tree=o.get("max_seconds_per_tree", 180.0),
                       max_children=o.get("max_children", 10),
                       free_space_warn_pct=o.get("free_space_warn_pct", 10.0))
 

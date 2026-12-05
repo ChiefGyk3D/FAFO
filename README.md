@@ -705,7 +705,7 @@ Disk accounting is off until `[sources.disk]` is configured. Set `entries` to a 
 `{ name, path, kind, warn_bytes }` tables (`warn_bytes` is optional); kinds are
 `agent-home`, `workspace-root`, and `other`. `interval_s` defaults to 600 seconds.
 `max_entries_per_tree` defaults to 5000000 (maximum 5000000),
-`max_seconds_per_tree` to 60 seconds, `max_children` to 10 (maximum 1000), and
+`max_seconds_per_tree` to 180 seconds, `max_children` to 10 (maximum 1000), and
 `free_space_warn_pct` to 10. The example configuration shows the syntax. At most
 100 entries may be configured. Disk `timeout_s` defaults to the number of entries
 times `max_seconds_per_tree`, plus 10 seconds; an explicit value must be at least
@@ -715,5 +715,7 @@ children and their age in days since their newest modification.
 The source reads filesystem metadata only: it does not open file contents, follow
 symlinks, cross filesystems, or modify monitored trees. It writes bounded numeric
 history to FAFO's state directory for 24-hour growth. Limits, unreadable entries,
-or filesystem errors mark a result inexact; such sizes can be incomplete and
-24-hour growth is withheld. Scan deadlines are checked between filesystem operations.
+or filesystem errors mark a result `[inexact]`: its size is a lower bound, and
+24-hour growth is withheld. The unreadable count reports entries or directories that
+could not be examined (for example, due to permissions). Filesystem boundaries are
+skipped by design and do not by themselves mark a result inexact. Scan deadlines are checked between filesystem operations.
