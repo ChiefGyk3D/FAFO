@@ -449,9 +449,18 @@ def _parse_sources(raw: object) -> dict[str, SourceCfg]:
         enabled = body.get("enabled", True)
         if not isinstance(enabled, bool):
             raise ConfigError(f"sources.{name}.enabled must be true or false")
+        options = _parse_options(name, body)
+        disk_budget = (len(options.get("entries", [])) * options.get("max_seconds_per_tree", 60.0)
+                       if name == "disk" else 0)
+        default_timeout = disk_budget + 10.0 if name == "disk" else DEFAULT_TIMEOUT_S
         timeout_s = _positive_number(
-            body.get("timeout_s", DEFAULT_TIMEOUT_S), f"sources.{name}.timeout_s"
+            body.get("timeout_s", default_timeout), f"sources.{name}.timeout_s"
         )
+        if name == "disk" and timeout_s < disk_budget:
+            raise ConfigError(
+                f"sources.disk.timeout_s must be at least {disk_budget:g} seconds "
+                "(number of entries times max_seconds_per_tree)"
+            )
         if name == "ollama" and timeout_s < OLLAMA_MIN_TIMEOUT_S:
             raise ConfigError(
                 f"sources.ollama.timeout_s must be at least {OLLAMA_MIN_TIMEOUT_S:g} second"
@@ -463,7 +472,7 @@ def _parse_sources(raw: object) -> dict[str, SourceCfg]:
                 f"sources.{name}.interval_s",
             ),
             timeout_s=timeout_s,
-            options=_parse_options(name, body),
+            options=options,
         )
     return out
 

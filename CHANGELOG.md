@@ -9,7 +9,7 @@ release may change behavior, and the notes say so.
 
 ### Added
 
-- Disk accounting (#241): show bounded disk sizes, workspace children, free space, warnings and metrics from the read-only disk source.
+- Disk accounting (#241): show bounded disk sizes, workspace children, free space, warnings and metrics from the read-only disk source. Its default timeout covers each configured entry's scan budget plus 10 seconds; explicit timeouts below the combined scan budget are rejected.
 
 ### Fixed
 

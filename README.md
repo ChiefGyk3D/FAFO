@@ -707,7 +707,9 @@ Disk accounting is off until `[sources.disk]` is configured. Set `entries` to a 
 `max_entries_per_tree` defaults to 5000000 (maximum 5000000),
 `max_seconds_per_tree` to 60 seconds, `max_children` to 10 (maximum 1000), and
 `free_space_warn_pct` to 10. The example configuration shows the syntax. At most
-100 entries may be configured. Workspace roots show the largest immediate directory
+100 entries may be configured. Disk `timeout_s` defaults to the number of entries
+times `max_seconds_per_tree`, plus 10 seconds; an explicit value must be at least
+the number of entries times `max_seconds_per_tree`. Workspace roots show the largest immediate directory
 children and their age in days since their newest modification.
 
 The source reads filesystem metadata only: it does not open file contents, follow

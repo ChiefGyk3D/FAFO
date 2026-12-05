@@ -106,3 +106,18 @@ def test_generated_tree_matches_inode_ground_truth(tmp_path):
                 expected += st.st_size
     result = scan_tree(tmp_path, 1000, 10)
     assert result['bytes'] == expected and not result['inexact']
+
+
+def test_deadline_is_shared_across_workspace_children(tmp_path, monkeypatch):
+    import fafo.sources.disk as disk
+
+    for name in ('a', 'b', 'c'):
+        child = tmp_path / name
+        child.mkdir()
+        (child / 'file').write_bytes(b'x')
+    ticks = iter([0, 0, 1, 2, 3, 4, 5, 6, 7, 8])
+    monkeypatch.setattr(disk.time, 'monotonic', lambda: next(ticks))
+    result = scan_tree(tmp_path, 100, 3, _children=True)
+    assert result['inexact']
+    assert result['bytes'] < 3
+    assert len(result['children']) < 3
