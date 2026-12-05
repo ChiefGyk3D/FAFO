@@ -351,7 +351,7 @@ def _parse_options(source: str, body: dict) -> dict[str, Any]:
                 name, path, kind = item.get("name"), item.get("path"), item.get("kind")
                 if not isinstance(name, str) or not _SERVER_NAME.fullmatch(name) or name in names:
                     raise _bad(n, "contains an invalid or duplicate name")
-                if not _path_ok(path) or not (path.startswith("/") or path == "~" or path.startswith("~/")):
+                if not _path_ok(path) or not (path.startswith(("/", "~/")) or path == "~"):
                     raise _bad(n, "contains an invalid path")
                 if kind not in ("agent-home", "workspace-root", "other"):
                     raise _bad(n, "contains an invalid kind")

@@ -90,13 +90,14 @@ def test_history_invalidated_by_path_and_inexact_scan(tmp_path):
 
 def test_history_is_bounded_per_entry_and_entries(tmp_path, monkeypatch):
     import json
-    import fafo.sources.disk as disk
+
+    from fafo.sources import disk
     monkeypatch.setattr(disk, 'MAX_HISTORY_ENTRIES', 2, raising=False)
     monkeypatch.setattr(disk, 'MAX_HISTORY_SAMPLES', 2, raising=False)
     entries = [{'name': str(i), 'path': str(tmp_path), 'kind': 'other'} for i in range(3)]
     state = tmp_path / 'history'
     for now in range(100000, 100003):
-        DiskSource(entries, state).collect(Ctx(SourceCfg(), lambda: now, logging.getLogger()))
+        DiskSource(entries, state).collect(Ctx(SourceCfg(), lambda now=now: now, logging.getLogger()))
     rows = json.loads(state.read_text())['samples']
     assert len({tuple(r[1:4]) for r in rows}) <= 2
     assert len(rows) <= 4
@@ -116,7 +117,7 @@ def test_name_change_discards_old_baseline(tmp_path):
 
 
 def test_children_share_original_deadline(tmp_path, monkeypatch):
-    import fafo.sources.disk as disk
+    from fafo.sources import disk
     root = tmp_path / 'root'
     root.mkdir()
     (root / 'child').mkdir()

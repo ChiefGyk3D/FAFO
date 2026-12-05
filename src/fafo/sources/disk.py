@@ -101,6 +101,7 @@ class DiskSource:
     def collect(self, ctx):
         import json
         import math
+
         from ..history import _read_bytes, _write
         from ..source import SourceResult
 

@@ -75,7 +75,8 @@ def test_depth_limit(tmp_path):
 
 def test_exception_closes_descriptors(tmp_path, monkeypatch):
     import pytest
-    import fafo.sources.disk as disk
+
+    from fafo.sources import disk
     (tmp_path / 'sub').mkdir()
     real = disk.os.scandir
     def fail(fd):
@@ -109,7 +110,7 @@ def test_generated_tree_matches_inode_ground_truth(tmp_path):
 
 
 def test_deadline_is_shared_across_workspace_children(tmp_path, monkeypatch):
-    import fafo.sources.disk as disk
+    from fafo.sources import disk
 
     for name in ('a', 'b', 'c'):
         child = tmp_path / name

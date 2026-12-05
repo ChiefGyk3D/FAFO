@@ -1,9 +1,9 @@
 from fafo.attention import AttentionPolicy, compute_attention
 from fafo.metrics import render_metrics
-from fafo.model import Snapshot, SNAPSHOT_VERSION
-from fafo.render.view import build_views
+from fafo.model import SNAPSHOT_VERSION, Snapshot
 from fafo.render.table import format_table
 from fafo.render.tui import build_sessions_page
+from fafo.render.view import build_views
 
 
 def snapshot(rows=None):

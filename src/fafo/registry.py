@@ -34,9 +34,9 @@ from .sources.codex_sessions import (
     RolloutReader,
 )
 from .sources.copilot import CopilotSource
+from .sources.disk import DiskSource
 from .sources.gemini import GeminiSource
 from .sources.host import HostSource
-from .sources.disk import DiskSource
 from .sources.ledger import LedgerSource
 from .sources.llm_leases import DEFAULT_STALE_AFTER_S as LEASES_STALE_S
 from .sources.llm_leases import LlmLeasesSource
