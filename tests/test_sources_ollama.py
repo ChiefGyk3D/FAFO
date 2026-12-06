@@ -393,6 +393,8 @@ def test_proc_connections_hostile_and_bounded(monkeypatch, tmp_path):
         return real_open(tcp if str(path).endswith("/tcp") else tcp6, flags)
     monkeypatch.setattr(ollama.os, "open", fake_open)
     assert ollama._connections("http://127.0.0.1:12345") == 1
+    for host in ("LOCALHOST", "Localhost", "LOCALHOST.", "Localhost."):
+        assert ollama._connections(f"http://{host}:12345") == 1
     assert ollama._connections("http://example.invalid:12345") == 0
     tcp.write_bytes(b"header\n0: 0100007F:3039 x 01\n" + b"x" * ollama.PROC_NET_LIMIT)
     assert ollama._connections("http://localhost:12345") == 0

@@ -90,6 +90,21 @@ def test_roundtrip_equal(tmp_path: Path):
     assert read_snapshot(path) == snap
 
 
+@pytest.mark.parametrize("mru", [False, True])
+def test_model_mru_snapshot_compatibility(tmp_path: Path, mru: bool):
+    path = tmp_path / "snap.json"
+    snap = make_snapshot()
+    snap.llms[0].models[0].mru = mru
+    write_snapshot(path, snap)
+    doc = json.loads(path.read_text())
+    for server in (doc["llms"][0], doc["llm"]):
+        model = server["models"][0]
+        assert set(model) == {"name", "vram", "context", "expires"} | ({"mru"} if mru else set())
+        if mru:
+            assert model["mru"] is True
+    assert read_snapshot(path) == snap
+
+
 def test_roundtrip_without_llm(tmp_path: Path):
     path = tmp_path / "snap.json"
     snap = make_snapshot()

@@ -64,7 +64,8 @@ def _connections(url: str) -> int:
     """Count established sockets on a loopback server port, best effort and bounded."""
     parts = urlsplit(url)
     try:
-        local = parts.hostname == "localhost" or ipaddress.ip_address(parts.hostname or "").is_loopback
+        hostname = (parts.hostname or "").lower().removesuffix(".")
+        local = hostname == "localhost" or ipaddress.ip_address(hostname).is_loopback
     except ValueError:
         local = False
     if not local:

@@ -111,6 +111,14 @@ def _omit_default_source(plain) -> None:
                 del s["project_source"]
 
 
+def _omit_false_mru(plain) -> None:
+    """Keep the model key set compatible with older readers when MRU is unset."""
+    for server in plain.get("llms", []):
+        for model in server.get("models", []):
+            if model.get("mru") is False:
+                del model["mru"]
+
+
 _CODEX_DEFAULTS = {"model": "", "effort": "", "tokens": None, "context_pct": None, "task_started": None}
 
 
@@ -196,6 +204,7 @@ def write_snapshot(
         plain.pop("leases", None)  # additive key: absent unless a llm_leases source ran
     _omit_unknown_activity(plain)
     _omit_false_zombie(plain)
+    _omit_false_mru(plain)
     plain["llm"] = plain["llms"][0] if plain["llms"] else None  # first server, for older readers
     payload = _encode(plain)
     if len(payload) > MAX_SNAPSHOT_BYTES:
