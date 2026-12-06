@@ -514,7 +514,7 @@ _SPEC = {
         "pid": _int, "ppid": _int, "session_pid": _opt_int, "agent": _str, "cmd": _str,
         "cpu": _float, "rss": _int, "started": _float, "activity": _activity, "zombie": _bool,
     },
-    LoadedModel: {"name": _str, "vram": _int, "context": _int, "expires": _float},
+    LoadedModel: {"name": _str, "vram": _int, "context": _int, "expires": _float, "mru": _bool},
     Inflight: {"model": _str, "session_pid": _opt_int, "started": _float},
     Runner: {
         "name": _str, "state": _str, "repo": _str, "workflow": _str, "job": _str,
@@ -593,6 +593,8 @@ _RUNNER_OPTIONAL = {"lid": "", "wifi": "", "egress": "", "jobs": None, "image": 
 def _build(cls, data, tally):
     if cls is Proc and type(data) is dict:
         data = {"activity": "unknown", "zombie": False, **data}  # absent in older snapshots
+    if cls is LoadedModel and type(data) is dict:
+        data = {"mru": False, **data}
     if cls is Runner and type(data) is dict:
         data = {**_RUNNER_OPTIONAL, **data}  # keep-awake fields came in later
     out, identity_bad = _check(cls, data, _SPEC[cls], tally)

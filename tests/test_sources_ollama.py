@@ -373,3 +373,26 @@ def test_bad_ts_skips_record_without_raising(tmp_path, ts):
     p = log(tmp_path, [bad, ev("admit", "good", 2, 10.0)])
     llm = collect(Fake(ps([])), admission_log=p).llm
     assert [i.model for i in llm.inflight] == ["good"]
+
+
+def test_mru_one_first_among_many_equal_expiries():
+    entries = [{"name": f"m{i}", "expires_at": "2030-01-01T00:00:00Z"} for i in range(64)]
+    models = collect(Fake(ps(entries))).llm.models
+    assert [m.mru for m in models] == [True] + [False] * 63
+
+
+def test_proc_connections_hostile_and_bounded(monkeypatch, tmp_path):
+    from fafo.sources import ollama
+
+    tcp = tmp_path / "tcp"
+    tcp6 = tmp_path / "tcp6"
+    tcp.write_bytes(b"header\n0: 0100007F:3039 00000000:0000 01\ninvalid\n")
+    tcp6.write_bytes(b"header\n0: nonsense:ZZZZ x 01\n")
+    real_open = ollama.os.open
+    def fake_open(path, flags):
+        return real_open(tcp if str(path).endswith("/tcp") else tcp6, flags)
+    monkeypatch.setattr(ollama.os, "open", fake_open)
+    assert ollama._connections("http://127.0.0.1:12345") == 1
+    assert ollama._connections("http://example.invalid:12345") == 0
+    tcp.write_bytes(b"header\n0: 0100007F:3039 x 01\n" + b"x" * ollama.PROC_NET_LIMIT)
+    assert ollama._connections("http://localhost:12345") == 0

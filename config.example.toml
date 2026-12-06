@@ -164,6 +164,8 @@ enabled = true
 # url = "http://ai-server.example.invalid:11434"
 ## Optional: path of the admission log used to show queue depth and in-flight requests.
 # admission_log = "/var/log/example-admission.log"
+## Optional, off by default: count established local TCP connections for a loopback URL.
+# count_connections = false
 #@ END example
 
 #@ BEGIN example-servers
@@ -183,7 +185,8 @@ enabled = true
 # admission_log = "/var/log/example-admission.log"
 # [[sources.ollama.servers]]
 # name = "laptop"
-# url = "http://laptop.example.invalid:11434"
+# url = "http://localhost:11434"
+# count_connections = true
 #@ END example-servers
 
 #@ BEGIN example

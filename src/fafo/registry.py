@@ -174,11 +174,13 @@ def _ollama(scfg: SourceCfg, cfg: Config, env: Mapping[str, str]) -> Source:
     if listed is None:  # the single-server form: one server with the default name
         url = _need("ollama", "url", scfg)
         log = scfg.options.get("admission_log")
-        specs = [ServerSpec(DEFAULT_LLM_NAME, str(url), _path(log) if log else None)]
+        specs = [ServerSpec(DEFAULT_LLM_NAME, str(url), _path(log) if log else None,
+                            scfg.options.get("count_connections", False))]
     else:
         specs = [
             ServerSpec(
-                s["name"], s["url"], _path(s["admission_log"]) if "admission_log" in s else None
+                s["name"], s["url"], _path(s["admission_log"]) if "admission_log" in s else None,
+                s.get("count_connections", False)
             )
             for s in listed
         ]
