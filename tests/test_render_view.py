@@ -372,13 +372,14 @@ def test_local_runner_reads_as_local_with_an_inferred_state():
 
 
 def test_model_expiry_uses_snapshot_time_and_handles_bad_values():
-    values = [NOW + 240, NOW - 1, 0, NOW + 366 * 86400, "bad", None, float("nan")]
+    values = [NOW + 240, NOW - 1, 0, -1, NOW + 365 * 86400 - 1,
+              NOW + 365 * 86400, "bad", None, float("nan")]
     models = [LoadedModel(f"model-{i}", 0, 0, value, mru=i == 0)
               for i, value in enumerate(values)]
     view = build_views(snap(llm=LlmServer(models, 0, [], {})), NOW + 600)
     assert [(m.expires, m.mru) for m in view.llm.models] == [
-        ("4m", True), ("expired", False), ("forever", False), ("forever", False),
-        ("forever", False), ("forever", False), ("forever", False),
+        ("4m", True), ("expired", False), ("?", False), ("?", False),
+        ("364d", False), ("forever", False), ("?", False), ("?", False), ("?", False),
     ]
 
 
@@ -391,9 +392,9 @@ def test_expiry_appears_in_table_and_tui_model_rows():
     view = build_views(snap(llm=LlmServer(models, 0, [], {})), NOW + 600)
     table = format_table(view, 120)
     assert "first [MRU~]" in table and "exp 4m" in table
-    assert "second" in table and "exp forever" in table
+    assert "second" in table and "exp ?" in table
     page = build_llm_page(view, "")
     rows = [page.cells(item)[1] for item in page.items if item.kind == "model"]
     assert [(row["MODEL"][0], row["EXPIRES"][0]) for row in rows] == [
-        ("first [MRU~]", "4m"), ("second", "forever"),
+        ("first [MRU~]", "4m"), ("second", "?"),
     ]
