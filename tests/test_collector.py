@@ -314,7 +314,7 @@ def test_error_text_strips_unicode_separators_and_bidi(tmp_path):
     err = health(col.snapshot(), "evil").error
     for bad in (chr(0x2028), chr(0x200B), chr(0x202E)):
         assert bad not in err
-    assert "RuntimeError: abcd  e" in err
+    assert "RuntimeError: a b c d e" in err
 
 
 def test_invalid_status_marks_down_keeps_rows_and_snapshot_readable(tmp_path):
