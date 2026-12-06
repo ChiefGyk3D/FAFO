@@ -106,12 +106,12 @@ def test_sanitize_unterminated_csi_and_lone_esc():
 
 
 def test_sanitize_c0_c1_and_8bit_csi():
-    assert sanitize_text("a\x00b\x07c\nd\x7fe\x85f\x9b31mg") == "abcdefg"
+    assert sanitize_text("a\x00b\x07c\nd\x7fe\x85f\x9b31mg") == "a b c d e f g"
 
 
 def test_sanitize_bidi_and_surrogates():
     s = "a" + chr(0x202E) + "b" + b"\xff".decode("utf-8", "surrogateescape")
-    assert sanitize_text(s) == "ab"
+    assert sanitize_text(s) == "a b"
 
 
 def test_sanitize_truncates():
@@ -130,7 +130,7 @@ def test_sanitize_text_scans_only_a_bounded_multiple_of_max_len(monkeypatch):
 
     seen = []
     real = r._strip
-    monkeypatch.setattr(r, "_strip", lambda s: (seen.append(len(s)), real(s))[1])
+    monkeypatch.setattr(r, "_strip", lambda s, *a: (seen.append(len(s)), real(s, *a))[1])
     out = sanitize_text("a" * 5_000_000, 20)
     assert out == "a" * 20
     assert seen and max(seen) <= r.SANITIZE_SCAN_FACTOR * 20 + r.SANITIZE_SCAN_SLACK
@@ -174,7 +174,7 @@ def _bound_cases(max_len):
             start = bound - len(seq) + shift  # index where the sequence starts
             text = "AB" + chr(0) * (start - 2) + seq + "Z" * 50
             visible_after = max(0, bound - (start + len(seq))) if shift <= 0 else 0
-            yield seq, shift, text, "AB" + "Z" * min(visible_after, 50)
+            yield seq, shift, text, "AB" + (" " + "Z" * min(visible_after, 50) if visible_after else "")
 
 
 def test_sanitize_text_bound_cuts_an_escape_sequence_whole_at_the_real_bound():

@@ -989,7 +989,7 @@ def _quota_lines(
         windows = _quota_windows(val, now, pace)
         known = [w.level for w in windows if w.level]
         level = max(known, key=_LEVEL_RANK.__getitem__) if known else ""
-        spark = sparks.get(safe_str(key), "") if sparks else ""
+        spark = _s(sparks.get(safe_str(key), ""), 24) if sparks else ""
         out.append(QuotaLine(_s(key, 32), text, _row_stale(val), level, windows, spark))
     return out
 
