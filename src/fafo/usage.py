@@ -57,7 +57,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path
 
 from . import transcript as _tr
@@ -184,14 +184,14 @@ def _stamp_day(ts: object) -> str | None:
         return None
     y, mo, d, h, mi, s = (int(m.group(i)) for i in range(1, 7))
     try:
-        local = datetime(y, mo, d, h, mi, s)
         off = timedelta(0)
         if m.group(7):
             oh, om = int(m.group(8)), int(m.group(9))
             if oh > 23 or om > 59:
                 return None
             off = timedelta(hours=oh, minutes=om) * (1 if m.group(7) == "+" else -1)
-        return (local - off).strftime("%Y-%m-%d")
+        local = datetime(y, mo, d, h, mi, s, tzinfo=timezone(off))
+        return local.astimezone(UTC).strftime("%Y-%m-%d")
     except (ValueError, OverflowError):
         return None
 

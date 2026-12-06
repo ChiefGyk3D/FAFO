@@ -15,6 +15,7 @@ release may change behavior, and the notes say so.
 
 ### Fixed
 
+- Usage timestamps (#247): interpret offsets with explicit time zones, and run the hung Ollama poll exit test against the current checkout.
 - Codex quota (#239): scan up to 32 newest rollouts to find a rate-limit record behind null-only files; stale readings remain visible.
 
 ## [0.1.0] - 2026-12-02
