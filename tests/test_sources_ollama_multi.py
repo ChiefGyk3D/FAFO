@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -318,7 +319,8 @@ def test_process_exits_with_a_poll_still_hung():
     import sys
 
     script = (
-        "import logging, threading\n"
+        "import logging, sys, threading\n"
+        "sys.path.insert(0, sys.argv[1])\n"
         "from fafo.config import SourceCfg\n"
         "from fafo.source import Ctx\n"
         "from fafo.sources.ollama import OllamaSource, ServerSpec\n"
@@ -326,17 +328,25 @@ def test_process_exits_with_a_poll_still_hung():
         "ollama.POLL_DEADLINE_S = 0.2\n"
         "ollama.WAIT_MARGIN_S = 0.1\n"
         "never = threading.Event()\n"
+        "started = threading.Event()\n"
+        "def hung(u, t, m):\n"
+        "    started.set()\n"
+        "    return never.wait(600)\n"
         "src = OllamaSource(servers=[ServerSpec('a', 'http://a.example.invalid')],\n"
-        "                   http=lambda u, t, m: never.wait(600))\n"
+        "                   http=hung)\n"
         "ctx = Ctx(cfg=SourceCfg(), clock=lambda: 0.0, log=logging.getLogger('t'))\n"
         "try:\n"
         "    src.collect(ctx)\n"
-        "except Exception:\n"
+        "except TimeoutError:\n"
         "    pass\n"
+        "else:\n"
+        "    raise AssertionError('hung poll did not time out')\n"
+        "assert started.is_set()\n"
         "print('left-main')\n"
     )
     out = subprocess.run(
-        [sys.executable, "-I", "-c", script], capture_output=True, text=True, timeout=20,
+        [sys.executable, "-I", "-c", script, str(Path(__file__).resolve().parents[1] / "src")],
+        capture_output=True, text=True, timeout=20,
         check=False,
     )
     assert out.returncode == 0 and "left-main" in out.stdout
