@@ -489,7 +489,7 @@ def build_llm_page(views: Views, needle: str) -> Page:
             return " ", {}, False
         m = it.a
         col = "stale" if it.b else "fg"
-        return " ", {"MODEL": (m.name, col), "VRAM": (m.vram, col),
+        return " ", {"MODEL": (m.name + (" [MRU~]" if m.mru else ""), col), "VRAM": (m.vram, col),
                      "CONTEXT": (m.context, col), "EXPIRES": (m.expires, col)}, False
 
     return Page(MODEL_COLS, items, cells, "no models loaded")

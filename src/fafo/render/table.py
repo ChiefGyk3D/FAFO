@@ -395,7 +395,7 @@ def format_table(
             if llm.label:
                 lines.append(f"  server {llm.name}{mark}")
             for m in llm.models:
-                lines.append(f"  {m.name}  {m.vram}  ctx {m.context}  exp {m.expires}{mark}")
+                lines.append(f"  {m.name}{' [MRU~]' if m.mru else ''}  {m.vram}  ctx {m.context}  exp {m.expires}{mark}")
             if llm.models_hidden:
                 lines.append(f"  +{llm.models_hidden} more models")
             if not llm.models:

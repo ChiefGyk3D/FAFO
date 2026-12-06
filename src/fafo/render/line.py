@@ -62,7 +62,8 @@ def _segments(snap: Snapshot) -> list[tuple[str, str]]:
         [p.activity for p in codex], [_cpu_active(p.cpu) for p in codex],
     )
     # queued and admitted requests are separate work (the table shows both counts): they add
-    ol_busy = sum(s.queue + len(s.inflight) for s in snap.llms)
+    ol_busy = sum(max(s.queue + len(s.inflight), int(bool(s.gpu.get("ollama_connections"))))
+                  for s in snap.llms)
     ol_models = sum(len(s.models) for s in snap.llms)
     ol_down = any(not s.reachable for s in snap.llms)
     gm_busy = sum(1 for p in snap.procs if p.agent == "gemini" and _cpu_active(p.cpu))

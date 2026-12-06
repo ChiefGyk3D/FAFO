@@ -9,6 +9,7 @@ down while keeping the previous rows. An unreadable admission log is not an erro
 from __future__ import annotations
 
 import dataclasses
+import ipaddress
 import json
 import os
 import re
@@ -56,6 +57,45 @@ LOG_TAIL_LINES = 200
 MAX_QUEUE = 1000
 MAX_INT = 2**62
 MAX_TS = 4e9
+PROC_NET_LIMIT = 1024 * 1024
+
+
+def _connections(url: str) -> int:
+    """Count established sockets on a loopback server port, best effort and bounded."""
+    parts = urlsplit(url)
+    try:
+        hostname = (parts.hostname or "").lower().removesuffix(".")
+        local = hostname == "localhost" or ipaddress.ip_address(hostname).is_loopback
+    except ValueError:
+        local = False
+    if not local:
+        return 0
+    port = parts.port or (443 if parts.scheme == "https" else 80)
+    count = 0
+    for path in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0))
+            try:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    continue
+                data = os.read(fd, PROC_NET_LIMIT + 1)
+            finally:
+                os.close(fd)
+            if len(data) > PROC_NET_LIMIT:
+                continue
+            for line in data.splitlines()[1:]:
+                fields = line.split()
+                if len(fields) < 4 or fields[3] != b"01":
+                    continue
+                address = fields[1].split(b":")
+                if len(address) == 2 and len(address[1]) == 4:
+                    try:
+                        count += int(address[1], 16) == port
+                    except ValueError:
+                        pass
+        except OSError:
+            continue
+    return count
 
 
 @dataclass(frozen=True)
@@ -270,6 +310,7 @@ class ServerSpec:
     name: str
     url: str
     admission_log: Path | None = None
+    count_connections: bool = False
 
 
 @dataclass
@@ -356,9 +397,14 @@ class OllamaSource:
                 models.append(m)
             if len(models) >= MAX_MODELS:
                 break
+        if models:
+            latest = max(range(len(models)), key=lambda i: models[i].expires)
+            if models[latest].expires > 0:
+                models[latest].mru = True
         queue, inflight = _admission(srv.spec.admission_log)
+        connections = _connections(srv.url) if srv.spec.count_connections else 0
         return LlmServer(
-            models=models, queue=queue, inflight=inflight, gpu={},
+            models=models, queue=queue, inflight=inflight, gpu={"ollama_connections": connections} if connections else {},
             name=srv.spec.name, last_ok=start, reachable=True,
         )
 

@@ -90,7 +90,7 @@ OPTION_KEYS: dict[str, frozenset[str]] = {
     "claude_quota": frozenset({"usage_cache"}),
     "codex": frozenset({"active_cpu_pct", "strict_file_modes"}),
     "codex_quota": frozenset({"codex_home", "stale_after_s"}),
-    "ollama": frozenset({"url", "admission_log", "servers"}),
+    "ollama": frozenset({"url", "admission_log", "servers", "count_connections"}),
     "runners": frozenset({"repos", "token_env", "token_file", "hosts", "ssh_config"}),
     "copilot": frozenset({"repos", "session_paths", "token_env", "token_file"}),
     "codex_jobs": frozenset({"jobs_dir", "window_minutes", "show_titles", "strict_file_modes"}),
@@ -106,7 +106,7 @@ MAX_URL_LEN = 2048
 MAX_LIST = 100
 MAX_HOSTS = 32
 MAX_OLLAMA_SERVERS = 8
-SERVER_KEYS = frozenset({"name", "url", "admission_log"})
+SERVER_KEYS = frozenset({"name", "url", "admission_log", "count_connections"})
 _ENV_NAME = re.compile(r"[A-Z_][A-Z0-9_]{0,63}")
 _LABEL = re.compile(r"[A-Za-z0-9._@-]{1,100}")  # host name and ssh alias (same as sshro)
 _DISK_NAME = re.compile(r"[a-z0-9_-]{1,32}")
@@ -330,6 +330,10 @@ def _parse_ollama_servers(value: object) -> list[dict[str, Any]]:
         item: dict[str, Any] = {"name": sname, "url": _opt_text(s["url"], f"{name}.url", MAX_URL_LEN)}
         if "admission_log" in s:
             item["admission_log"] = _opt_path(s["admission_log"], f"{name}.admission_log")
+        if "count_connections" in s:
+            if type(s["count_connections"]) is not bool:
+                raise _bad(f"{name}.count_connections", "must be true or false")
+            item["count_connections"] = s["count_connections"]
         out.append(item)
     return out
 
@@ -376,7 +380,7 @@ def _parse_options(source: str, body: dict) -> dict[str, Any]:
             if type(v) is not int or not 1 <= v <= 1440:
                 raise _bad(n, "must be a whole number of minutes from 1 to 1440")
             out[k] = v
-        elif k in ("show_titles", "strict_file_modes", "zombies"):
+        elif k in ("show_titles", "strict_file_modes", "zombies", "count_connections"):
             if type(v) is not bool:
                 raise _bad(n, "must be true or false")
             out[k] = v
@@ -420,7 +424,7 @@ def _parse_options(source: str, body: dict) -> dict[str, Any]:
             if not isinstance(v, list) or len(v) > MAX_LIST:
                 raise _bad(n, f"must be a list of at most {MAX_LIST} strings")
             out[k] = [_opt_text(x, n, 200) for x in v]
-    if "servers" in out and ("url" in out or "admission_log" in out):
+    if "servers" in out and ("url" in out or "admission_log" in out or "count_connections" in out):
         raise _bad(
             f"{p}.servers",
             "cannot be combined with url or admission_log; give each server its own",

@@ -78,6 +78,7 @@ class LoadedModel:
     vram: int
     context: int
     expires: float
+    mru: bool = False
 
 
 @dataclass

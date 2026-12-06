@@ -111,6 +111,14 @@ def _omit_default_source(plain) -> None:
                 del s["project_source"]
 
 
+def _omit_false_mru(plain) -> None:
+    """Keep the model key set compatible with older readers when MRU is unset."""
+    for server in plain.get("llms", []):
+        for model in server.get("models", []):
+            if model.get("mru") is False:
+                del model["mru"]
+
+
 _CODEX_DEFAULTS = {"model": "", "effort": "", "tokens": None, "context_pct": None, "task_started": None}
 
 
@@ -196,6 +204,7 @@ def write_snapshot(
         plain.pop("leases", None)  # additive key: absent unless a llm_leases source ran
     _omit_unknown_activity(plain)
     _omit_false_zombie(plain)
+    _omit_false_mru(plain)
     plain["llm"] = plain["llms"][0] if plain["llms"] else None  # first server, for older readers
     payload = _encode(plain)
     if len(payload) > MAX_SNAPSHOT_BYTES:
@@ -514,7 +523,7 @@ _SPEC = {
         "pid": _int, "ppid": _int, "session_pid": _opt_int, "agent": _str, "cmd": _str,
         "cpu": _float, "rss": _int, "started": _float, "activity": _activity, "zombie": _bool,
     },
-    LoadedModel: {"name": _str, "vram": _int, "context": _int, "expires": _float},
+    LoadedModel: {"name": _str, "vram": _int, "context": _int, "expires": _float, "mru": _bool},
     Inflight: {"model": _str, "session_pid": _opt_int, "started": _float},
     Runner: {
         "name": _str, "state": _str, "repo": _str, "workflow": _str, "job": _str,
@@ -593,6 +602,8 @@ _RUNNER_OPTIONAL = {"lid": "", "wifi": "", "egress": "", "jobs": None, "image": 
 def _build(cls, data, tally):
     if cls is Proc and type(data) is dict:
         data = {"activity": "unknown", "zombie": False, **data}  # absent in older snapshots
+    if cls is LoadedModel and type(data) is dict:
+        data = {"mru": False, **data}
     if cls is Runner and type(data) is dict:
         data = {**_RUNNER_OPTIONAL, **data}  # keep-awake fields came in later
     out, identity_bad = _check(cls, data, _SPEC[cls], tally)

@@ -357,6 +357,7 @@ class ModelView:
     vram: str
     context: str
     expires: str
+    mru: bool = False
 
 
 @dataclass
@@ -1015,6 +1016,7 @@ def _llm_view(
         models=[
             ModelView(
                 name=_s(m.name, _CAP_NAME),
+                mru=m.mru,
                 vram=size_text(m.vram),
                 context=f"{m.context // 1000}k" if m.context >= 1000 else str(m.context),
                 expires=(
