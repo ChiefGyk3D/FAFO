@@ -369,3 +369,31 @@ def test_local_runner_reads_as_local_with_an_inferred_state():
     assert "local runner" in text and "inferred" in text
     ci = Runner("r1", "idle", "", "", "", "", 0, 0, 0.0, 0.2, 10.0, 7.0)
     assert runner_facts(build_views(snap(runners=[ci]), NOW).runners[0]) == ""
+
+
+def test_model_expiry_uses_snapshot_time_and_handles_bad_values():
+    values = [NOW + 240, NOW - 1, 0, NOW + 366 * 86400, "bad", None, float("nan")]
+    models = [LoadedModel(f"model-{i}", 0, 0, value, mru=i == 0)
+              for i, value in enumerate(values)]
+    view = build_views(snap(llm=LlmServer(models, 0, [], {})), NOW + 600)
+    assert [(m.expires, m.mru) for m in view.llm.models] == [
+        ("4m", True), ("expired", False), ("forever", False), ("forever", False),
+        ("forever", False), ("forever", False), ("forever", False),
+    ]
+
+
+def test_expiry_appears_in_table_and_tui_model_rows():
+    from fafo.render.table import format_table
+    from fafo.render.tui import build_llm_page
+
+    models = [LoadedModel("first", 0, 0, NOW + 240, mru=True),
+              LoadedModel("second", 0, 0, 0)]
+    view = build_views(snap(llm=LlmServer(models, 0, [], {})), NOW + 600)
+    table = format_table(view, 120)
+    assert "first [MRU~]" in table and "exp 4m" in table
+    assert "second" in table and "exp forever" in table
+    page = build_llm_page(view, "")
+    rows = [page.cells(item)[1] for item in page.items if item.kind == "model"]
+    assert [(row["MODEL"][0], row["EXPIRES"][0]) for row in rows] == [
+        ("first [MRU~]", "4m"), ("second", "forever"),
+    ]

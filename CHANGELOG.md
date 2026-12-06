@@ -11,6 +11,8 @@ release may change behavior, and the notes say so.
 
 ### Added
 
+- Ollama model rows show keep-alive expiry relative to the snapshot time (#250).
+
 - Ollama (#102): optional local TCP connection busy detection and an approximate most-recently-used model marker based on expiry.
 
 - Disk accounting (#241): show bounded disk sizes, workspace children, free space, warnings and metrics from the read-only disk source. Its default timeout covers each configured entry's scan budget plus 10 seconds; explicit timeouts below the combined scan budget are rejected.
