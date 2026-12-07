@@ -89,7 +89,7 @@ OPTION_KEYS: dict[str, frozenset[str]] = {
     "disk": frozenset({"entries", "max_entries_per_tree", "max_seconds_per_tree", "max_children", "free_space_warn_pct"}),
     "claude_quota": frozenset({"usage_cache"}),
     "codex": frozenset({"active_cpu_pct", "strict_file_modes"}),
-    "codex_quota": frozenset({"codex_home", "stale_after_s"}),
+    "codex_quota": frozenset({"codex_home", "stale_after_s", "live", "live_executable", "live_interval_s", "live_timeout_s"}),
     "ollama": frozenset({"url", "admission_log", "servers", "count_connections"}),
     "runners": frozenset({"repos", "token_env", "token_file", "hosts", "ssh_config"}),
     "copilot": frozenset({"repos", "session_paths", "token_env", "token_file"}),
@@ -380,14 +380,16 @@ def _parse_options(source: str, body: dict) -> dict[str, Any]:
             if type(v) is not int or not 1 <= v <= 1440:
                 raise _bad(n, "must be a whole number of minutes from 1 to 1440")
             out[k] = v
-        elif k in ("show_titles", "strict_file_modes", "zombies", "count_connections"):
+        elif k in ("show_titles", "strict_file_modes", "zombies", "count_connections", "live"):
             if type(v) is not bool:
                 raise _bad(n, "must be true or false")
             out[k] = v
         elif k in ("sessions_dir", "admission_log", "usage_cache", "jobs_dir", "ledger_path", "codex_home", "state_path"):
             out[k] = _opt_path(v, n)
-        elif k == "stale_after_s":
+        elif k in ("stale_after_s", "live_interval_s", "live_timeout_s"):
             out[k] = _positive_number(v, n)
+            if k == "live_interval_s":
+                out[k] = max(30, out[k])
         elif k in SESSIONS_LIMITS:
             lo, hi, what = SESSIONS_LIMITS[k]
             if type(v) is not int or not lo <= v <= hi:
@@ -406,6 +408,8 @@ def _parse_options(source: str, body: dict) -> dict[str, Any]:
             if not activity.valid_pct(v):
                 raise _bad(n, f"must be a number from {activity.MIN_ACTIVE_PCT} to {activity.MAX_ACTIVE_PCT}")
             out[k] = float(v)
+        elif k == "live_executable":
+            out[k] = _opt_text(v, n, 4096)
         elif k == "url":
             out[k] = _opt_text(v, n, MAX_URL_LEN)
         elif k == "repos":

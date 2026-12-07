@@ -35,3 +35,13 @@
 - No secrets in argv, logs, the repo or CI.
 - Keep `Co-Authored-By` trailers as written.
 - Docs and the README contain no em dashes; `tests/test_no_em_dash.py` enforces it.
+
+To run the opt-in live Codex quota smoke test, install and authenticate the Codex CLI,
+ensure `codex` is on `PATH` and that the account has a weekly quota, then run:
+
+```sh
+FAFO_LIVE_CODEX=1 PYTHONPATH=src pytest -q tests/test_quota_codex_live.py::test_real_codex_app_server -p no:cacheprovider --basetemp=$PWD/.pt-tmp
+```
+
+The test uses `CODEX_HOME` when set, otherwise `~/.codex`, and makes one live
+app-server request. Remove `.pt-tmp` after the run. It is skipped by default.

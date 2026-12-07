@@ -151,13 +151,13 @@ def _summary(res: SourceResult) -> str:
     return " ".join(parts) or "no rows"
 
 
-_QUOTA_META_KEYS = ("as_of", "stale")
+
 
 
 def _quota_jobs_ledger_parts(res: SourceResult) -> list[str]:
     """Counts only (never titles or values) for the quota, jobs and ledger rows of a result."""
     parts: list[str] = []
-    from .pace import quota_keys
+    from .pace import FLAT_QUOTA_METADATA, quota_keys
 
     raw_quota = res.quota if isinstance(res.quota, dict) else {}
     quota = {key: raw_quota[key] for key in quota_keys(raw_quota)}
@@ -167,7 +167,7 @@ def _quota_jobs_ledger_parts(res: SourceResult) -> list[str]:
             for w in quota.values()
             if isinstance(w, dict)
             for k in w
-            if isinstance(k, str) and k not in _QUOTA_META_KEYS and not k.endswith("_resets_in_s")
+            if isinstance(k, str) and k not in FLAT_QUOTA_METADATA and not k.endswith("_resets_in_s")
         )
         parts.append(f"quota={len(quota)} providers {wins} windows")
     jobs = res.jobs

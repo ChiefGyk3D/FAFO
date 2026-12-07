@@ -158,7 +158,10 @@ def _llm_leases(scfg: SourceCfg, cfg: Config, env: Mapping[str, str]) -> Source:
 def _codex_quota(scfg: SourceCfg, cfg: Config, env: Mapping[str, str]) -> Source:
     home = scfg.options.get("codex_home") or env.get("CODEX_HOME") or "~/.codex"
     stale = scfg.options.get("stale_after_s", DEFAULT_STALE_AFTER_S)
-    return CodexQuotaSource(_path(home), stale)
+    return CodexQuotaSource(_path(home), stale, live=scfg.options.get("live", False),
+                            executable=scfg.options.get("live_executable", "codex"),
+                            interval=scfg.options.get("live_interval_s", 300),
+                            timeout=scfg.options.get("live_timeout_s", 10), env=env)
 
 
 def _gemini(scfg: SourceCfg, cfg: Config, env: Mapping[str, str]) -> Source:

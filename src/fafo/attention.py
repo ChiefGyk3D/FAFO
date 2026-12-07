@@ -41,7 +41,15 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 
 from .model import Snapshot
-from .pace import WINDOW_SECONDS, compute_pace, iter_windows, pace_text, quota_keys, safe_str
+from .pace import (
+    FLAT_QUOTA_METADATA,
+    WINDOW_SECONDS,
+    compute_pace,
+    iter_windows,
+    pace_text,
+    quota_keys,
+    safe_str,
+)
 from .pace import _num as pace_num
 from .redact import sanitize_text
 
@@ -50,7 +58,7 @@ SEV_CRIT = "crit"
 SEV_WARN = "warn"
 _SEV_RANK = {SEV_CRIT: 0, SEV_WARN: 1}
 _SHELLS = frozenset({"sh", "bash", "zsh", "dash"})
-_FLAT_META = frozenset({"as_of", "stale"})
+
 _CAP_NAME = 32
 _CAP_KIND = 32
 _CAP_REASON = 24
@@ -349,7 +357,7 @@ def _windows(val: object) -> Iterable[tuple[str, float, bool]]:
         elif (
             _num(w) is not None
             and not isinstance(w, bool)
-            and safe_str(k) not in _FLAT_META
+            and safe_str(k) not in FLAT_QUOTA_METADATA
             and not safe_str(k).endswith("_resets_in_s")
         ):
             yield _s(k, 16), float(w), flat_stale

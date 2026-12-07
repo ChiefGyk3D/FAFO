@@ -30,7 +30,7 @@ WEEK_S = 7 * 86400.0
 WINDOW_SECONDS = {"five_hour": FIVE_HOUR_S, "5h": FIVE_HOUR_S, "weekly": WEEK_S, "wk": WEEK_S}
 MIN_ELAPSED_FRAC = 0.02
 MAX_RATIO_SHOWN = 99.9
-_FLAT_META = frozenset({"as_of", "stale"})
+FLAT_QUOTA_METADATA = frozenset({"as_of", "stale", "live"})
 _MAX_PROVIDERS = 32
 _MAX_WINDOWS = 8
 
@@ -155,7 +155,7 @@ def iter_windows(quota: object) -> Iterable[tuple[str, str, object, object, bool
                 yield safe_str(key), safe_str(k), w.get("used_pct"), w.get("resets_in_s"), w.get("stale") is True
             elif (
                 _num(w) is not None
-                and safe_str(k) not in _FLAT_META
+                and safe_str(k) not in FLAT_QUOTA_METADATA
                 and not safe_str(k).endswith("_resets_in_s")
             ):
                 yield safe_str(key), safe_str(k), w, val.get(f"{safe_str(k)}_resets_in_s"), flat_stale

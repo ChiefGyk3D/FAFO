@@ -719,3 +719,9 @@ or filesystem errors mark a result `[inexact]`: its size is a lower bound, and
 24-hour growth is withheld. The unreadable count reports entries or directories that
 could not be examined (for example, due to permissions). Filesystem boundaries are
 skipped by design and do not by themselves mark a result inexact. Scan deadlines are checked between filesystem operations.
+
+Codex quota can optionally poll `codex app-server` with `live = true` in
+`[sources.codex_quota]`. `live_executable` defaults to `codex`,
+`live_interval_s` to 300, and `live_timeout_s` to 10. Intervals below 30 seconds are clamped to 30; consecutive failures back off exponentially to 15 minutes, or the normal interval if it is longer. Failures fall back to
+rollout data marked stale until a live reading is available. FAFO remains read-only; the spawned Codex writes its own temporary
+files under its home.

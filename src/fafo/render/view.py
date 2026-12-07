@@ -30,7 +30,7 @@ from ..model import (
     SourceHealth,
     Stamped,
 )
-from ..pace import PacePolicy, quota_keys, safe_str, window_pace_text
+from ..pace import FLAT_QUOTA_METADATA, PacePolicy, quota_keys, safe_str, window_pace_text
 from ..pace import _num as pace_num
 from ..redact import sanitize_text
 from ..store import read_snapshot
@@ -880,7 +880,7 @@ def quota_level(used_pct: object) -> str | None:
     return LEVEL_OK
 
 
-_FLAT_META = frozenset({"as_of", "stale"})
+
 
 
 def _row_stale(val: object) -> bool:
@@ -916,7 +916,7 @@ def _quota_windows(val: object, now: float, pace: bool = False) -> list[QuotaWin
         elif (
             _num(w) is not None
             and not isinstance(w, bool)
-            and safe_str(k) not in _FLAT_META
+            and safe_str(k) not in FLAT_QUOTA_METADATA
             and not safe_str(k).endswith("_resets_in_s")
         ):
             text = f"{float(w):.0f}%"
@@ -937,7 +937,7 @@ _FLAT_LABELS = {"wk": "weekly"}
 def _is_flat_quota(val: object) -> bool:
     """The flat Codex shape carries bookkeeping keys; a plain {"5h": 41} dict does not."""
     return isinstance(val, dict) and any(
-        safe_str(k) in _FLAT_META or safe_str(k).endswith("_resets_in_s") for k in val
+        safe_str(k) in FLAT_QUOTA_METADATA or safe_str(k).endswith("_resets_in_s") for k in val
     )
 
 
@@ -950,7 +950,7 @@ def _flat_text(val: dict, now: float, pace: bool = False) -> str:
         if (
             _num(w) is None
             or isinstance(w, bool)
-            or safe_str(k) in _FLAT_META
+            or safe_str(k) in FLAT_QUOTA_METADATA
             or safe_str(k).endswith("_resets_in_s")
         ):
             continue
@@ -982,6 +982,8 @@ def _quota_lines(
         val = quota[key]
         if _is_flat_quota(val):
             text = _flat_text(val, now, pace) or "no data"  # never the raw bookkeeping keys
+            if val.get("live") == 1:
+                text += "  live"
         elif isinstance(val, dict):
             parts = [f"{_s(k, 16)} {fmt(val[k], safe_str(k))}" for k in sorted(val, key=safe_str)[:8]]
             text = "  ".join(parts)

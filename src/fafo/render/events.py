@@ -31,8 +31,8 @@ from collections.abc import Callable
 from typing import IO, Any, NamedTuple
 
 from ..model import Snapshot
+from ..pace import FLAT_QUOTA_METADATA, quota_keys, safe_str
 from ..pace import _num as pace_num
-from ..pace import quota_keys, safe_str
 from ..redact import sanitize_text
 from ..store import read_snapshot
 from .view import QUOTA_CRIT_PCT, QUOTA_WARN_PCT
@@ -92,6 +92,8 @@ def state_of(snap: Snapshot) -> State:
             quota[safe_str(provider)] = number
         elif isinstance(value, dict):
             for window, nested in value.items():
+                if safe_str(window) in FLAT_QUOTA_METADATA or safe_str(window).endswith("_resets_in_s"):
+                    continue
                 number = _number(nested)
                 if number is not None:
                     quota[f"{safe_str(provider)}/{safe_str(window)}"] = number

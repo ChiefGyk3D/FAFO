@@ -15,10 +15,13 @@ release may change behavior, and the notes say so.
 
 - Ollama (#102): optional local TCP connection busy detection and an approximate most-recently-used model marker based on expiry.
 
+- Optional background Codex app-server quota polling with rollout fallback.
+
 - Disk accounting (#241): show bounded disk sizes, workspace children, free space, warnings and metrics from the read-only disk source. Its default timeout covers each configured entry's scan budget plus 10 seconds; explicit timeouts below the combined scan budget are rejected.
 
 ### Fixed
 
+- Codex live quota (#255): include request duration in reset countdowns and mark rollout fallback stale.
 - Usage timestamps (#247): interpret offsets with explicit time zones, and run the hung Ollama poll exit test against the current checkout.
 - Codex quota (#239): scan up to 32 newest rollouts to find a rate-limit record behind null-only files; stale readings remain visible.
 
