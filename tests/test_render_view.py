@@ -383,6 +383,13 @@ def test_model_expiry_uses_snapshot_time_and_handles_bad_values():
     ]
 
 
+def test_model_expiry_unknown_when_snapshot_time_invalid():
+    llm = LlmServer([LoadedModel("model", 0, 0, 1795811700.0)], 0, [], {})
+    for taken in (0.0, float("nan"), -1.0, float("inf")):
+        view = build_views(snap(llm=llm, taken=taken), NOW)
+        assert view.llm.models[0].expires == "?", taken
+
+
 def test_expiry_appears_in_table_and_tui_model_rows():
     from fafo.render.table import format_table
     from fafo.render.tui import build_llm_page

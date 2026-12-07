@@ -1021,7 +1021,8 @@ def _llm_view(
                 vram=size_text(m.vram),
                 context=f"{m.context // 1000}k" if m.context >= 1000 else str(m.context),
                 expires=(
-                    UNKNOWN if m.expires <= 0 else "forever" if m.expires - taken >= 365 * 86400
+                    UNKNOWN if m.expires <= 0 or not math.isfinite(taken) or taken <= 0
+                    else "forever" if m.expires - taken >= 365 * 86400
                     else ("expired" if m.expires <= taken else age_text(m.expires - taken))
                 ),
             )
