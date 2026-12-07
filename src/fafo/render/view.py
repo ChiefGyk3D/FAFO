@@ -1003,6 +1003,7 @@ def _llm_view(
     stale_after_s: float,
     snap_age: str,
     label: bool,
+    taken: float,
 ) -> LlmView:
     gpu = srv.gpu if isinstance(srv.gpu, dict) else {}
     # One server's rows go stale on their own: its last poll failed or is older than the limit.
@@ -1020,9 +1021,9 @@ def _llm_view(
                 vram=size_text(m.vram),
                 context=f"{m.context // 1000}k" if m.context >= 1000 else str(m.context),
                 expires=(
-                    UNKNOWN
-                    if m.expires <= 0
-                    else ("expired" if m.expires <= now else age_text(m.expires - now))
+                    UNKNOWN if m.expires <= 0 or not math.isfinite(taken) or taken <= 0
+                    else "forever" if m.expires - taken >= 365 * 86400
+                    else ("expired" if m.expires <= taken else age_text(m.expires - taken))
                 ),
             )
             for m in srv.models[:MAX_MODELS]
@@ -1381,7 +1382,8 @@ def build_views(
     shown_llms = snap.llms[:MAX_LLM_SERVERS]
     label = len(shown_llms) > 1 or any(s.name != DEFAULT_LLM_NAME for s in shown_llms)
     llms = [
-        _llm_view(s, names, now, all_stale, stale_after_s, snap_age, label) for s in shown_llms
+        _llm_view(s, names, now, all_stale, stale_after_s, snap_age, label,
+                  _float_or(snap.taken, 0.0)) for s in shown_llms
     ]
 
     runners = [
