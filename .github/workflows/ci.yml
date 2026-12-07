@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   ci:
-    uses: ChiefGyk3D/git-your-ship-together/.github/workflows/python-ci.yml@5c1a813d8ad21adf845d221c59d17ce9406d5e53 # v1.41.0
+    uses: ChiefGyk3D/git-your-ship-together/.github/workflows/python-ci.yml@fec44540523f39f3432f216d4f409c447d663d36 # v1.42.0
     permissions:
       contents: read
       pull-requests: read   # python-ci v1.41.0 has an opt-in classify job that asks for it; GitHub checks it even with skip-docs-only off
@@ -39,7 +39,7 @@ jobs:
       egress-policy: block
 
   security:
-    uses: ChiefGyk3D/git-your-ship-together/.github/workflows/security.yml@5c1a813d8ad21adf845d221c59d17ce9406d5e53 # v1.41.0
+    uses: ChiefGyk3D/git-your-ship-together/.github/workflows/security.yml@fec44540523f39f3432f216d4f409c447d663d36 # v1.42.0
     permissions:
       contents: read
       security-events: write
@@ -54,7 +54,7 @@ jobs:
   pane-typecheck:
     # Pane mod type-check: GYST's node-typecheck runs `npm ci --ignore-scripts` and `tsc -p .` from the mod directory
     # under a fixed egress allow-list (github.com, api.github.com, registry.npmjs.org, the results receiver).
-    uses: ChiefGyk3D/git-your-ship-together/.github/workflows/node-typecheck.yml@5c1a813d8ad21adf845d221c59d17ce9406d5e53 # v1.41.0
+    uses: ChiefGyk3D/git-your-ship-together/.github/workflows/node-typecheck.yml@fec44540523f39f3432f216d4f409c447d663d36 # v1.42.0
     permissions:
       contents: read
     with:
@@ -69,7 +69,7 @@ jobs:
     permissions: {}
     steps:
       # GYST's composite gate: every needed job must be `success`; no inline shell here.
-      - uses: ChiefGyk3D/git-your-ship-together/.github/actions/ci-gate@5c1a813d8ad21adf845d221c59d17ce9406d5e53 # v1.41.0
+      - uses: ChiefGyk3D/git-your-ship-together/.github/actions/ci-gate@fec44540523f39f3432f216d4f409c447d663d36 # v1.42.0
         with:
           needs: ${{ toJSON(needs) }}
           required-jobs: ci security pane-typecheck
