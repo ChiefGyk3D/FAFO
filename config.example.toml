@@ -126,6 +126,12 @@ enabled = true
 ## A reading older than this many seconds is marked stale ("stale" 1): it keeps its original
 ## "as_of" time and stays visible. Default 1800 (30 minutes).
 # stale_after_s = 1800
+## Optional live app-server polling, off by default. FAFO remains read-only; Codex itself
+## writes temporary files under its own home. Failures fall back to rollout data.
+# live = false
+# live_executable = "codex"
+# live_interval_s = 300
+# live_timeout_s = 10
 #@ END example
 
 #@ BEGIN example

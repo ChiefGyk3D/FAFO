@@ -183,35 +183,40 @@ def _sweep_stale_tmp(dfd: int, name: str) -> None:
     pat = re.compile(rf"\.{re.escape(name)}\.\d{{1,10}}\.[0-9a-f]{{12}}\.tmp")
     cutoff = _wall() - STALE_TMP_S
     removed = 0
-    with os.scandir(dfd) as it:
-        for n, entry in enumerate(it):
-            if n >= MAX_TMP_SCAN or removed >= MAX_TMP_REMOVE:
-                break
-            if not pat.fullmatch(entry.name):
-                continue
-            try:
-                fd = os.open(
-                    entry.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
-                    dir_fd=dfd,
-                )
-            except OSError:
-                continue
-            try:
-                st = os.fstat(fd)
-                if not (stat.S_ISREG(st.st_mode) and st.st_uid == _euid()
-                        and st.st_mtime < cutoff):
+    # A fresh open also refreshes directory snapshots on overlay filesystems.
+    scan_fd = os.open(".", _DIR_FLAGS, dir_fd=dfd)
+    try:
+        with os.scandir(scan_fd) as it:
+            for n, entry in enumerate(it):
+                if n >= MAX_TMP_SCAN or removed >= MAX_TMP_REMOVE:
+                    break
+                if not pat.fullmatch(entry.name):
                     continue
-                if not _try_lease(fd):
+                try:
+                    fd = os.open(
+                        entry.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                        dir_fd=dfd,
+                    )
+                except OSError:
                     continue
-                cur = os.stat(entry.name, dir_fd=dfd, follow_symlinks=False)
-                if (cur.st_dev, cur.st_ino) != (st.st_dev, st.st_ino):
+                try:
+                    st = os.fstat(fd)
+                    if not (stat.S_ISREG(st.st_mode) and st.st_uid == _euid()
+                            and st.st_mtime < cutoff):
+                        continue
+                    if not _try_lease(fd):
+                        continue
+                    cur = os.stat(entry.name, dir_fd=dfd, follow_symlinks=False)
+                    if (cur.st_dev, cur.st_ino) != (st.st_dev, st.st_ino):
+                        continue
+                    os.unlink(entry.name, dir_fd=dfd)
+                    removed += 1
+                except OSError:
                     continue
-                os.unlink(entry.name, dir_fd=dfd)
-                removed += 1
-            except OSError:
-                continue
-            finally:
-                os.close(fd)
+                finally:
+                    os.close(fd)
+    finally:
+        os.close(scan_fd)
 
 
 def _write(path: Path, payload: bytes) -> None:

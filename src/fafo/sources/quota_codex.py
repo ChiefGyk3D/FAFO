@@ -28,14 +28,23 @@ dropped. When the file is missing or unreadable the result is status "absent" an
 
 from __future__ import annotations
 
+import atexit
 import json
+import logging
 import math
 import os
 import re
+import selectors
+import shutil
+import signal
 import stat
+import subprocess
+import threading
+import time
 from datetime import datetime
 from pathlib import Path
 
+from .. import __version__
 from ..source import Ctx, SourceResult
 
 NAME = "codex_quota"
@@ -283,18 +292,416 @@ def _read_tail(dir_fd: int, name: str) -> tuple[bytes, bool, float] | None:
         _close(fd)
 
 
+def _unique(pairs):
+    result = {}
+    seen = set()
+    for key, value in pairs:
+        if key in seen:
+            raise ValueError("duplicate key")
+        seen.add(key)
+        if key != "accountId":
+            result[key] = value
+    return result
+
+
+def _resolve_executable(name, env):
+    """Resolve once; replacement by the same file owner between check and exec is accepted."""
+    if not isinstance(name, str) or not name or ("/" in name and not os.path.isabs(name)):
+        return None
+    candidate = name if os.path.isabs(name) else shutil.which(name, path=env.get("PATH", os.defpath))
+    if not candidate:
+        return None
+    try:
+        path = Path(candidate).resolve(strict=True)
+        info = path.stat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid not in (0, _euid())
+                or info.st_mode & 0o022 or not os.access(path, os.X_OK)):
+            return None
+        for parent in path.parents:
+            info = parent.stat()
+            if info.st_mode & 0o022 and not (info.st_uid == 0 and info.st_mode & stat.S_ISVTX):
+                return None
+        return str(path)
+    except OSError:
+        return None
+
+
+_reaper_lock = threading.Lock()
+_reaper_children = set()
+_reaper_failures = {}
+_REAPER_DIAGNOSTIC_FAILURES = 3
+_reaper_wake = threading.Event()
+_reaper_thread = None
+_REAPER_LIMIT = 16
+_child_slots = threading.BoundedSemaphore(_REAPER_LIMIT)
+_reserved_children = set()
+
+
+def _release_child(child):
+    if child in _reserved_children:
+        _reserved_children.remove(child)
+        _child_slots.release()
+
+
+def _start_reaper_locked():
+    global _reaper_thread
+    try:
+        _reaper_thread = threading.Thread(target=_reap_children, daemon=True)
+        _reaper_thread.start()
+        return True
+    except Exception:  # noqa: BLE001 - retain children and reservations for retry
+        _reaper_thread = None
+        logging.getLogger(__name__).warning("codex_quota: reaper-unavailable")
+        return False
+
+
+def _reap_children():
+    global _reaper_thread
+    try:
+        while True:
+            _reaper_wake.wait(0.05)
+            _reaper_wake.clear()
+            with _reaper_lock:
+                for child in tuple(_reaper_children):
+                    try:
+                        finished = child.poll() is not None
+                    except Exception:  # noqa: BLE001 - retry without assuming the child was reaped
+                        failures = _reaper_failures.get(child, 0) + 1
+                        _reaper_failures[child] = failures
+                        if failures == _REAPER_DIAGNOSTIC_FAILURES:
+                            logging.getLogger(__name__).warning("codex_quota: reaper-poll-failed")
+                        finished = False
+                    if finished:
+                        _reaper_children.discard(child)
+                        _reaper_failures.pop(child, None)
+                        _release_child(child)
+                if not _reaper_children:
+                    _reaper_thread = None
+                    return
+    finally:
+        with _reaper_lock:
+            if _reaper_thread is threading.current_thread():
+                _reaper_thread = None
+                if _reaper_children:
+                    _start_reaper_locked()
+
+
+def _handoff_child(child):
+    with _reaper_lock:
+        if child not in _reaper_children and len(_reaper_children) >= _REAPER_LIMIT:
+            logging.getLogger(__name__).warning("codex_quota: reaper-saturated")
+            return False
+        _reaper_children.add(child)
+        if _reaper_thread is None and not _start_reaper_locked():
+            return False
+    _reaper_wake.set()
+    return True
+
+
+def _cleanup_child(child):
+    """Bound process group teardown and hand an unreaped child to a daemon."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(child.pid, sig)
+        except Exception:  # noqa: BLE001, S110 - teardown must still hand off the child
+            pass
+        try:
+            child.wait(timeout=0.5 if sig == signal.SIGTERM else 0.1)
+        except Exception:  # noqa: BLE001, S112 - retry or hand off on any wait failure
+            continue
+        # Signal the group again even if the leader exited; descendants may remain.
+    try:
+        child.wait(timeout=0.1)
+    except Exception:  # noqa: BLE001 - an exception does not prove the child was reaped
+        _handoff_child(child)
+    else:
+        with _reaper_lock:
+            _reaper_children.discard(child)
+            _release_child(child)
+    for pipe in (child.stdin, child.stdout):
+        if pipe:
+            try:
+                pipe.close()
+            except Exception:  # noqa: BLE001, S110 - continue closing other pipes
+                pass
+
+
+_spawn_gate = threading.Lock()
+_spawn_generation = 0
+_spawn_current = None
+_spawn_abandoned = 0
+_spawn_cooldown_until = 0.0
+_SPAWN_COOLDOWN = 600.0
+_SPAWN_LIMIT = 3
+
+
+def _spawn_status(backoff=0):
+    """Expire a stuck generation and report whether the abandoned-thread cap is full."""
+    global _spawn_current, _spawn_abandoned, _spawn_cooldown_until
+    with _spawn_gate:
+        now = time.monotonic()
+        if _spawn_current is not None and now >= _spawn_current["expires"]:
+            _spawn_current["expired"] = True
+            _spawn_abandoned += 1
+            _spawn_current = None
+            _spawn_cooldown_until = now + max(_SPAWN_COOLDOWN, backoff)
+        return _spawn_abandoned >= _SPAWN_LIMIT
+
+_active = set()
+_active_lock = threading.Lock()
+
+
+def _shutdown_children():
+    with _active_lock:
+        children = list(_active)
+    for child in children:
+        try:
+            _cleanup_child(child)
+        except Exception:  # noqa: BLE001 - isolate cleanup failures
+            logging.getLogger(__name__).warning("codex_quota: child-cleanup-failed")
+        finally:
+            with _active_lock:
+                _active.discard(child)
+
+
+atexit.register(_shutdown_children)
+
+
+def _live_read(executable, timeout, env, now):
+    """One bounded exchange; discard all response fields except window numbers."""
+    deadline = time.monotonic() + timeout
+    proc = None
+    spawned = threading.Event()
+    spawn_lock = threading.Lock()
+    spawn_state = {"abandoned": False, "expired": False}
+    global _spawn_generation, _spawn_current
+
+    def spawn():
+        reserved = False
+        try:
+            if not _child_slots.acquire(blocking=False):
+                logging.getLogger(__name__).warning("codex_quota: reaper-saturated")
+                raise RuntimeError("reaper saturated")
+            reserved = True
+            child = subprocess.Popen([executable, "app-server"], stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env,
+                                     bufsize=0, start_new_session=True)
+            with _reaper_lock:
+                _reserved_children.add(child)
+            reserved = False
+            with _active_lock:
+                _active.add(child)
+            with spawn_lock:
+                if spawn_state["abandoned"]:
+                    try:
+                        _cleanup_child(child)
+                    finally:
+                        with _active_lock:
+                            _active.discard(child)
+                else:
+                    spawn_state["child"] = child
+        except Exception as exc:  # noqa: BLE001 - propagated to the refresher without logging details
+            with spawn_lock:
+                spawn_state["error"] = exc
+        finally:
+            if reserved:
+                _child_slots.release()
+            with _spawn_gate:
+                global _spawn_current, _spawn_abandoned
+                if spawn_state["expired"]:
+                    _spawn_abandoned -= 1
+                elif _spawn_current is spawn_state:
+                    _spawn_current = None
+            spawned.set()
+
+    try:
+        _spawn_status()
+        with _reaper_lock:
+            if _reaper_children and _reaper_thread is None:
+                _start_reaper_locked()
+        with _spawn_gate:
+            if (_spawn_current is not None or _spawn_abandoned >= _SPAWN_LIMIT
+                    or time.monotonic() < _spawn_cooldown_until):
+                raise TimeoutError
+            _spawn_generation += 1
+            spawn_state.update(generation=_spawn_generation, expires=time.monotonic() + 3 * timeout)
+            _spawn_current = spawn_state
+        try:
+            threading.Thread(target=spawn, daemon=True).start()
+        except Exception:
+            with _spawn_gate:
+                if _spawn_current is spawn_state:
+                    _spawn_current = None
+            raise
+        if not spawned.wait(max(0, deadline - time.monotonic())):
+            with spawn_lock:
+                spawn_state["abandoned"] = True
+                proc = spawn_state.get("child")
+            raise TimeoutError
+        if "error" in spawn_state:
+            raise spawn_state["error"]
+        proc = spawn_state["child"]
+        selector = selectors.DefaultSelector()
+        selector.register(proc.stdout, selectors.EVENT_READ)
+        os.set_blocking(proc.stdin.fileno(), False)
+        total = 0
+        lines = 0
+        buf = b""
+
+        def send(obj):
+            data = (json.dumps(obj) + "\n").encode()
+            with selectors.DefaultSelector() as writable:
+                writable.register(proc.stdin, selectors.EVENT_WRITE)
+                while data:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or not writable.select(remaining):
+                        raise TimeoutError
+                    try:
+                        data = data[os.write(proc.stdin.fileno(), data):]
+                    except BlockingIOError:
+                        continue
+
+        def reply(wanted):
+            nonlocal total, lines, buf
+            while True:
+                while b"\n" in buf:
+                    raw, buf = buf.split(b"\n", 1)
+                    lines += 1
+                    if lines > 64 or _too_deep(raw):
+                        raise ValueError("output limit")
+                    doc = json.loads(raw, object_pairs_hook=_unique, parse_constant=_no_constant)
+                    if type(doc) is not dict:
+                        raise ValueError("response")
+                    if type(doc.get("id")) is int and doc["id"] == wanted:
+                        if "error" in doc or type(doc.get("result")) is not dict:
+                            raise ValueError("response")
+                        return doc["result"]
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not selector.select(remaining):
+                    raise TimeoutError
+                chunk = os.read(proc.stdout.fileno(), 8192)
+                if not chunk:
+                    raise ValueError("eof")
+                total += len(chunk)
+                if total > 65536:
+                    raise ValueError("output limit")
+                buf += chunk
+
+        send({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "fafo", "version": __version__}}})
+        reply(1)
+        send({"method": "initialized"})
+        send({"id": 2, "method": "account/rateLimits/read", "params": {"excludeResetCreditDetails": True}})
+        result = reply(2)
+        limits = result.get("rateLimits")
+        if type(limits) is not dict:
+            raise ValueError("limits")
+        wins = {}
+        for key in ("primary", "secondary"):
+            win = limits.get(key)
+            if win is None:
+                continue
+            if type(win) is not dict:
+                raise ValueError("window")
+            mins, used, reset = win.get("windowDurationMins"), _num(win.get("usedPercent")), _num(win.get("resetsAt"))
+            if (type(mins) is not int or not 0 < mins <= MAX_WINDOW_MINUTES or used is None
+                    or not 0 <= used <= 100 or reset is None or not now - MAX_RESETS_AHEAD_S <= reset <= now + MAX_RESETS_AHEAD_S):
+                raise ValueError("window")
+            label = _LABELS.get(mins, f"{mins}m")
+            wins[label] = (used, max(0, int(reset - now)))
+        if not wins:
+            raise ValueError("empty")
+        return wins
+    finally:
+        if proc is not None:
+            try:
+                _cleanup_child(proc)
+            finally:
+                with _active_lock:
+                    _active.discard(proc)
+
+
 class CodexQuotaSource:
     name = NAME
 
-    def __init__(self, codex_home: Path, stale_after_s: float = DEFAULT_STALE_AFTER_S) -> None:
-        self.codex_home = Path(codex_home)
+    def __init__(self, codex_home: Path, stale_after_s: float = DEFAULT_STALE_AFTER_S, *,
+                 live=False, executable="codex", interval=300, timeout=10, env=None) -> None:
+        self.codex_home = Path(codex_home).expanduser().resolve()
         self.stale_after_s = float(stale_after_s)
+        self.live, self.executable, self.interval, self.timeout = live, executable, max(30, interval), timeout
+        self._retry_delay = self.interval
+        self._failures = 0
+        source_env = os.environ if env is None else env
+        self.env = {key: source_env[key] for key in ("PATH", "HOME") if key in source_env}
+        self.env["CODEX_HOME"] = str(self.codex_home)
+        self.executable = _resolve_executable(executable, source_env) if live else executable
+        self._lock = threading.Lock()
+        self._last_attempt = None
+        self._reading = None
+        self._running = False
+        self._failed = False
+
+    def _refresh(self, clock):
+        try:
+            now = clock()
+            started = time.monotonic()
+            if self.executable is None:
+                raise FileNotFoundError
+            wins = _live_read(self.executable, self.timeout, self.env, now)
+            with self._lock:
+                self._reading = (now, started, wins)
+                self._failed = False
+                self._failures = 0
+                self._retry_delay = self.interval
+        except Exception:  # noqa: BLE001
+            with self._lock:
+                self._failed = True
+                self._failures += 1
+                self._retry_delay = max(self.interval, min(900, self.interval * 2 ** min(self._failures - 1, 5)))
+        finally:
+            with self._lock:
+                self._running = False
 
     def collect(self, ctx: Ctx) -> SourceResult:
+        stuck = _spawn_status(self._retry_delay) if self.live else False
+        if stuck:
+            ctx.log.warning("codex_quota: live-spawn-stuck")
+        if self.live:
+            now = ctx.clock()
+            monotonic_now = time.monotonic()
+            with self._lock:
+                if not self._running and (self._last_attempt is None or monotonic_now - self._last_attempt >= self._retry_delay):
+                    self._last_attempt = monotonic_now
+                    self._running = True
+                    try:
+                        threading.Thread(target=self._refresh, args=(ctx.clock,), daemon=True).start()
+                    except Exception:  # noqa: BLE001 - fall back on thread creation failure
+                        self._running = False
+                        self._failed = True
+                        self._failures += 1
+                        self._retry_delay = max(self.interval, min(900, self.interval * 2 ** min(self._failures - 1, 5)))
+                reading = self._reading
+                failed = self._failed
+            if (reading is not None and 0 <= now - reading[0] and
+                    0 <= monotonic_now - reading[1] <= 2 * self.interval and not failed and not stuck):
+                stamp, received, wins = reading
+                age = monotonic_now - received
+                quota = {"as_of": float(int(stamp)), "stale": int(age > self.stale_after_s), "live": 1}
+                for label, (pct, left) in wins.items():
+                    quota[label] = pct
+                    quota[f"{label}_resets_in_s"] = max(0, left - int(age))
+                return SourceResult(quota={QUOTA_KEY: quota})
+            if failed:
+                ctx.log.debug("codex_quota: live-unavailable")
         reason = self._read(ctx)
         if isinstance(reason, str):
             ctx.log.debug("codex_quota: %s", reason)  # a fixed reason word, never file content
             return SourceResult(status="absent")
+        if self.live and QUOTA_KEY in reason.quota:
+            quota = dict(reason.quota)
+            quota[QUOTA_KEY] = {**quota[QUOTA_KEY], "stale": 1}
+            quota[QUOTA_KEY].pop("live", None)
+            from dataclasses import replace
+            return replace(reason, quota=quota)
         return reason
 
     @staticmethod
