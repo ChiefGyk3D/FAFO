@@ -13,7 +13,9 @@ import argparse
 import dataclasses
 import logging
 import os
+import selectors
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -252,6 +254,79 @@ def _attr_note(src: object) -> str:
     return "attribution=" + ",".join(parts) if parts else ""
 
 
+def _autostart_command(argv: list[str]) -> tuple[int, str] | None:
+    """Read at most 256 bytes, with a two-second deadline and no inherited secrets."""
+    env = {key: os.environ[key] for key in ("PATH", "HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")
+           if key in os.environ}
+    env["LC_ALL"] = "C"
+    try:
+        with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, env=env) as proc:
+            assert proc.stdout is not None
+            deadline = time.monotonic() + 2.0
+            data = b""
+            try:
+                with selectors.DefaultSelector() as selector:
+                    selector.register(proc.stdout, selectors.EVENT_READ)
+                    while True:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0 or not selector.select(remaining):
+                            return None
+                        chunk = os.read(proc.stdout.fileno(), 257 - len(data))
+                        if not chunk:
+                            break
+                        data += chunk
+                        if len(data) > 256:
+                            return None
+                code = proc.wait(timeout=max(0.001, deadline - time.monotonic()))
+                return code, data.decode("ascii").strip()
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+    except (OSError, subprocess.SubprocessError, UnicodeError, ValueError):
+        return None
+
+
+def _print_autostart(path: Path) -> None:
+    from .store import read_snapshot
+
+    try:
+        snap = read_snapshot(path)
+        age = time.time() - snap.taken if snap is not None else -1
+        freshness = "fresh" if 0 <= age <= 30 else "missing or stale"
+    except Exception:  # noqa: BLE001 - diagnostic must not prevent doctor from running
+        freshness = "unknown"
+    prefix = f"collector autostart snapshot={freshness}; "
+    user = os.environ.get("USER", "")
+    if not user or user.startswith("-") or not user.isascii() or not all(
+        c.isalnum() or c in "_.-" for c in user
+    ):
+        print(prefix + "autostart: unknown (no systemd user session)")
+        return
+    enabled = _autostart_command(["systemctl", "--user", "is-enabled", "fafo.service"])
+    active = _autostart_command(["systemctl", "--user", "is-active", "fafo.service"])
+    linger = _autostart_command(["loginctl", "show-user", user, "-p", "Linger"])
+    if (enabled not in ((0, "enabled"), (1, "disabled"), (1, "not-found"))
+            or active not in ((0, "active"), (3, "inactive"), (4, "inactive"),
+                              (3, "failed"), (4, "failed"), (0, "inactive"))
+            or linger not in ((0, "Linger=yes"), (0, "Linger=no"))):
+        print(prefix + "autostart: unknown (no systemd user session)")
+        return
+    unit = "not installed" if enabled[1] == "not-found" else "installed"
+    print(prefix + f"unit={unit} enabled={'yes' if enabled[1] == 'enabled' else 'no'} "
+          f"active={'yes' if active[1] == 'active' else 'no'} linger={linger[1][7:]}")
+    if enabled[1] != "enabled" or active[1] != "active":
+        print("From examples/systemd/ (adjust ExecStart for your install):\n"
+              "  mkdir -p ~/.config/systemd/user\n"
+              "  cp fafo.service ~/.config/systemd/user/\n"
+              "  systemctl --user daemon-reload\n"
+              "  systemctl --user enable --now fafo")
+    if linger[1] == "Linger=no":
+        print("Linger is disabled; to keep the user service running after logout:\n"
+              '  loginctl enable-linger "$USER"')
+
+
 def _cmd_doctor(args: argparse.Namespace, factories: Mapping[str, Factory] | None) -> int:
     cfg = load_config(args.config)
     res = build(cfg, os.environ, factories)
@@ -282,6 +357,7 @@ def _cmd_doctor(args: argparse.Namespace, factories: Mapping[str, Factory] | Non
                     free_text = str(free) if type(free) is int and 0 <= free <= 2**63 - 1 else "?"
                     count = min(len(children), 1000) if isinstance(children, list) else 0
                     print(f"  disk bytes={size_text} free_bytes={free_text} children={count}")
+    _print_autostart(cfg.snapshot_path)
     sys.stdout.flush()
     return EXIT_OK if all(status in ("ok", "absent") for _, status, _ in lines) else EXIT_ERROR
 

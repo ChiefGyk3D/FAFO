@@ -122,8 +122,12 @@ not to this machine. Without a snapshot there is no `TOTAL` line. Text only, no 
 running they show "collector not running" and exit 0; `fafo json` prints
 `{"status": "no-collector"}`.
 
-To keep the collector running, see `examples/systemd/` for a systemd user unit (its `ExecStart=`
-must point at your install: `~/.local/bin/fafo` for pipx, the venv `bin` otherwise).
+### Autostart
+
+The systemd user unit in `examples/systemd/` can start the collector automatically. Its
+`ExecStart=` must point at your install: `~/.local/bin/fafo` for pipx, the venv `bin` otherwise.
+Enable linger if the user service should keep running after logout. Run `fafo doctor` to check
+snapshot freshness, the unit and linger; the check only reads their state.
 
 ### Alternative: virtual environment
 

@@ -11,6 +11,8 @@ release may change behavior, and the notes say so.
 
 ### Added
 
+- `fafo doctor` reports collector snapshot freshness and read-only systemd autostart and linger diagnostics (#248).
+
 - Ollama model rows show keep-alive expiry relative to the snapshot time; unknown expiry displays `?`, and expiry at least 365 days away displays `forever` (#250).
 
 - Ollama (#102): optional local TCP connection busy detection and an approximate most-recently-used model marker based on expiry.
