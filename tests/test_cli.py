@@ -69,7 +69,8 @@ class Stub:
 def run_main(argv, factories, capsys):
     code = cli.main(argv, factories=factories)
     out = capsys.readouterr()
-    return code, out.out, out.err
+    source_output = out.out.split("collector autostart", 1)[0]
+    return code, source_output, out.err
 
 
 # --- basics ---------------------------------------------------------------------------------
@@ -482,7 +483,7 @@ def test_module_doctor_with_no_config_real_sources_exit_matches_health(tmp_path,
         timeout=60,
         env=env,
     )
-    lines = r.stdout.decode().splitlines()
+    lines = r.stdout.decode().split("collector autostart", 1)[0].splitlines()
     assert [ln.split()[0] for ln in lines] == DEFAULT_NAMES
     health = {ln.split()[1] for ln in lines}
     assert health <= {"ok", "absent", "down", "stale"}
