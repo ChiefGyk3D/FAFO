@@ -377,12 +377,12 @@ damaged entry instead of refusing the file. `views.json` rows gain `model` and `
 
 Claude quota (`[sources.claude_quota]`, off until configured): shows the 5-hour and weekly usage
 windows (used percent, time to reset) in the QUOTA block. It reads `usage_cache`, a JSON file that
-another tool writes; FAFO never writes it and never contacts Claude. The file must be a regular file
+an external producer must write; this repository contains no producer, and FAFO never writes it or contacts Claude. There is no default path: set `usage_cache` to the producer’s chosen path (the example path is illustrative only). Update each window at least every 30 minutes. If the file is missing, the quota row says `usage cache missing` and the source is `absent`. The file must be a regular file
 you own with mode 0600 or tighter (no group or other permission bits) in a directory you own that is not group or other writable, at most 64 KB,
 shaped `{"windows": [{"label": "5h", "used_percent": 41.4, "resets_at": 1800007800, "captured_at":
 1799999940}, {"label": "weekly", ...}]}` (exactly those four keys per window; `resets_at` may be
 null; times are epoch seconds). A percent is clamped to 0..100. A window captured more than 30
-minutes ago is marked `stale` and keeps its original age; it never disappears. A missing file is
+minutes ago sets the row’s `stale=1`, is marked `stale` on screen, and keeps its original age; it never disappears. A missing file is
 `absent`; an unreadable, oversized, corrupt or wrongly shaped file is reported as a reason class
 only (`unreadable`, `refused`, `too_large`, `corrupt`, `schema`), never with its content or path.
 

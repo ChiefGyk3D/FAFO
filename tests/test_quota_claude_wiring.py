@@ -140,3 +140,32 @@ def test_quota_page_dims_stale_row_only():
         _, cells, _ = page.cells(it)
         styles[it.a.name] = cells["USAGE"][1]
     assert styles == {"claude": "stale", "codex": "fg"}
+
+
+def test_missing_cache_has_visible_diagnostic(tmp_path):
+    from test_sources_quota_claude import run
+
+    from fafo.render.table import format_table
+
+    result = run(tmp_path / 'missing.json')
+    assert result.status == 'absent'
+    assert result.quota == {'claude': 'usage cache missing'}
+    assert 'claude  usage cache missing' in format_table(build_views(snap(quota=result.quota), NOW), 144)
+
+
+def test_claude_row_stale_flag_and_shared_rendering():
+    from fafo.render.export import views_to_dict
+    from fafo.render.table import format_table
+    from fafo.render.tui import build_quota_page
+
+    q = {'claude': {'five_hour': _win(60, 7800), 'weekly': _win(85, 3 * 86400, True), 'stale': 1}}
+    views = build_views(snap(quota=q), NOW)
+    row = views.quota[0]
+    assert row.stale and row.level == 'crit'
+    assert [(w.level, w.name) for w in row.windows] == [('warn', 'five_hour'), ('crit', 'weekly')]
+    assert 'resets 2h10m' in row.text and 'resets 3d' in row.text
+    assert '  stale 1' not in row.text
+    assert row.text in format_table(views, 200)
+    page = build_quota_page(views, '')
+    assert page.cells(page.items[0])[1]['USAGE'][1] == 'stale'
+    assert views_to_dict(views, generated=NOW)['quota'][0]['text'] == row.text

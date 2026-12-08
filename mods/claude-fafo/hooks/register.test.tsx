@@ -375,6 +375,19 @@ test('quota rows are colored by level from the file and stale rows stay dimmed',
   await ui.unmount()
 })
 
+test('Claude quota shows reset times and shared warning level', async ($, on) => {
+  const text = 'five_hour 60% resets 2h10m  weekly 85% resets 3d'
+  await load($, on, views({ quota: [{ name: 'claude', text, stale: false, level: 'crit', windows: [
+    { name: 'five_hour', text: '60% resets 2h10m', level: 'warn' },
+    { name: 'weekly', text: '85% resets 3d', level: 'crit' },
+  ] }] }))
+  const ui = await draw($, 120)
+  const row = await ui.find({ type: 'Text', text: /^QUOTA claude / })
+  expect(row?.props).toMatchObject({ color: 'error', dimColor: false })
+  expect(row?.props.children).toContain(text)
+  await ui.unmount()
+})
+
 test('a codex row exported from the flat source colors from its windows alone', async ($, on) => {
   const codex = {
     name: 'codex',

@@ -21,6 +21,8 @@ release may change behavior, and the notes say so.
 
 ### Fixed
 
+- Show missing Claude quota caches and flag stale quota rows while retaining shared quota levels and reset times.
+
 - Codex live quota (#255): include request duration in reset countdowns and mark rollout fallback stale.
 - Usage timestamps (#247): interpret offsets with explicit time zones, and run the hung Ollama poll exit test against the current checkout.
 - Codex quota (#239): scan up to 32 newest rollouts to find a rate-limit record behind null-only files; stale readings remain visible.

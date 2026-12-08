@@ -936,7 +936,7 @@ _FLAT_LABELS = {"wk": "weekly"}
 
 def _is_flat_quota(val: object) -> bool:
     """The flat Codex shape carries bookkeeping keys; a plain {"5h": 41} dict does not."""
-    return isinstance(val, dict) and any(
+    return isinstance(val, dict) and not any(isinstance(v, dict) and "used_pct" in v for v in val.values()) and any(
         safe_str(k) in FLAT_QUOTA_METADATA or safe_str(k).endswith("_resets_in_s") for k in val
     )
 
@@ -985,7 +985,8 @@ def _quota_lines(
             if val.get("live") == 1:
                 text += "  live"
         elif isinstance(val, dict):
-            parts = [f"{_s(k, 16)} {fmt(val[k], safe_str(k))}" for k in sorted(val, key=safe_str)[:8]]
+            parts = [f"{_s(k, 16)} {fmt(val[k], safe_str(k))}" for k in sorted(val, key=safe_str)[:8]
+                     if safe_str(k) not in FLAT_QUOTA_METADATA]
             text = "  ".join(parts)
         else:
             text = fmt(val)

@@ -88,12 +88,15 @@ timeout_s = 5
 # attribution_min_share = 70
 
 ## Claude quota: the 5-hour and weekly usage windows, read from a JSON cache file that another
-## tool writes (FAFO never writes it). Off until this table exists; usage_cache is required.
+## external producer must write. No producer is included in this repo; FAFO never writes it.
+## There is no default path: usage_cache is required; the path below is only an example.
+## Update each window at least every 30 minutes. A missing cache shows "usage cache missing".
+## Off until this table exists.
 ## The file must be a regular file you own with mode 0600 or tighter (no group or other bits) in a
 ## directory you own that is not group or other writable, at most 64 KB, shaped like
 ##   {"windows": [{"label": "5h", "used_percent": 41.4, "resets_at": 1800007800, "captured_at": 1799999940}, ...]}
 ## label is "5h" or "weekly"; resets_at and captured_at are epoch seconds (resets_at may be null).
-## A window whose captured_at is over 30 minutes old is shown as stale with its original age.
+## A window over 30 minutes old sets row stale=1 and is shown stale with its original age.
 ## A missing file shows as absent in doctor; a bad one shows only a reason class, never content.
 #@ BEGIN example
 # [sources.claude_quota]

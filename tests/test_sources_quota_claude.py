@@ -78,6 +78,7 @@ def test_stale_keeps_original_as_of(cache):
     put(cache, good(captured=old))
     q = run(cache).quota["claude"]
     assert q["five_hour"]["as_of"] == old
+    assert q["stale"] == 1
     assert q["five_hour"]["stale"] is True
     assert q["weekly"]["stale"] is True
     assert q["weekly"]["used_pct"] == 63.0
@@ -105,11 +106,11 @@ def test_null_reset_ok(cache):
 
 def test_missing_is_absent(tmp_path):
     res = run(tmp_path / "nope" / "usage.json")
-    assert res.status == "absent" and res.quota == {}
+    assert res.status == "absent" and res.quota == {"claude": "usage cache missing"}
     d = tmp_path / "there"
     d.mkdir(mode=0o700)
     res = run(d / "usage.json")
-    assert res.status == "absent" and res.quota == {}
+    assert res.status == "absent" and res.quota == {"claude": "usage cache missing"}
 
 
 def test_corrupt_reason_class_only(cache):
