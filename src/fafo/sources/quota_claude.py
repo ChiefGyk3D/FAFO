@@ -245,11 +245,13 @@ class ClaudeQuotaSource:
         try:
             data = _read(self._path)
             if data is None:
-                return SourceResult(status="absent")
+                return SourceResult(status="absent", quota={QUOTA_KEY: "usage cache missing"})
             windows = _validate(_parse(data), float(ctx.clock()))
         except QuotaCacheError as exc:
             ctx.log.debug("claude_quota: cache refused (%s)", str(exc))
             raise QuotaCacheError(str(exc)) from None
         if not windows:
             return SourceResult(status="absent")
+        if any(window["stale"] for window in windows.values()):
+            windows["stale"] = 1
         return SourceResult(quota={QUOTA_KEY: windows})
