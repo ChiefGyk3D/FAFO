@@ -307,9 +307,14 @@ def _print_autostart(path: Path) -> None:
     enabled = _autostart_command(["systemctl", "--user", "is-enabled", "fafo.service"])
     active = _autostart_command(["systemctl", "--user", "is-active", "fafo.service"])
     linger = _autostart_command(["loginctl", "show-user", user, "-p", "Linger"])
-    if (enabled not in ((0, "enabled"), (1, "disabled"), (1, "not-found"))
-            or active not in ((0, "active"), (3, "inactive"), (4, "inactive"),
-                              (3, "failed"), (4, "failed"), (0, "inactive"))
+    enabled_states = {
+        "enabled", "enabled-runtime", "linked", "linked-runtime", "alias",
+        "masked", "masked-runtime", "static", "disabled", "indirect",
+        "generated", "transient", "bad", "not-found",
+    }
+    active_states = {"active", "reloading", "inactive", "failed", "activating", "deactivating", "maintenance"}
+    if (enabled is None or enabled[1] not in enabled_states
+            or active is None or active[1] not in active_states
             or linger not in ((0, "Linger=yes"), (0, "Linger=no"))):
         print(prefix + "autostart: unknown (no systemd user session)")
         return
