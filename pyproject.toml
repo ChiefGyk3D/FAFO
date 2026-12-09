@@ -13,7 +13,7 @@ license-files = ["LICENSE"]
 dependencies = [
     "psutil==7.2.2",   # released 2026-01-28
     "textual==8.2.8",  # released 2026-06-30
-    "httpx==0.28.1",   # released 2024-12-06; 0.29.0 (2026-11-26) is under the 7 day hold
+    "httpx==0.29.0",   # released 2024-12-06; 0.29.0 (2026-11-26) is under the 7 day hold
 ]
 
 [project.optional-dependencies]
