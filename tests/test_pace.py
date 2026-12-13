@@ -193,7 +193,7 @@ def test_range_early_in_a_week_shows_low_and_high():
     assert p is not None and ROUND_HALF_PCT == 0.5
     assert p.low == pytest.approx(3.5 / (100 * 4.05 / 168)) and p.high == pytest.approx(4.5 / (100 * 4.05 / 168))
     assert p.low < p.ratio < p.high
-    assert pace_text(p) == "pace 1.7x (1.5-1.9x), out in 4d"
+    assert pace_text(p) == "pace 1.7x, 1.5-1.9x, out in 4d"
 
 
 def test_range_collapses_late_in_the_window():
@@ -207,7 +207,7 @@ def test_range_width_threshold_is_two_tenths_at_one_decimal():
     assert pace_text(p) == "pace 0.2x"
     from fafo.pace import Pace
 
-    assert pace_text(Pace(1.0, None, 0.9, 1.1)) == "pace 1.0x (0.9-1.1x)"
+    assert pace_text(Pace(1.0, None, 0.9, 1.1)) == "pace 1.0x, 0.9-1.1x"
     assert pace_text(Pace(1.0, None, 0.95, 1.04)) == "pace 1.0x"  # rounds to 1.0-1.0
 
 
@@ -218,13 +218,13 @@ def test_range_edges_zero_and_hundred_are_clamped():
     assert top is not None and top.high == pytest.approx(top.ratio) and top.low < top.ratio
     assert top.out_in_s == 0.0
     early0 = compute_pace(0.0, WEEK_S - 4.05 * H, WEEK_S)
-    assert pace_text(early0) == "pace 0.0x (0.0-0.2x)"
+    assert pace_text(early0) == "pace 0.0x, 0.0-0.2x"
 
 
 def test_range_text_respects_the_ratio_cap():
     from fafo.pace import Pace
 
-    assert pace_text(Pace(500.0, None, 400.0, 600.0)) == "pace 99.9x (99.9-99.9x)".replace(" (99.9-99.9x)", "")
+    assert pace_text(Pace(500.0, None, 400.0, 600.0)) == "pace 99.9x"
 
 
 def test_default_pace_constructor_still_works():
@@ -237,8 +237,8 @@ def test_default_pace_constructor_still_works():
 def test_range_in_views_json_and_table():
     q = {"codex": {"weekly": 4.0, "weekly_resets_in_s": WEEK_S - 4.05 * H}}
     v = build_views(snap(quota=q), NOW)
-    assert "(1.5-1.9x)" in format_table(v, 144)
-    assert "(1.5-1.9x)" in views_to_dict(v)["quota"][0]["text"]
+    assert "pace 1.7x, 1.5-1.9x, out in 4d)" in format_table(v, 144)
+    assert "pace 1.7x, 1.5-1.9x, out in 4d)" in views_to_dict(v)["quota"][0]["text"]
 
 
 # -- attention rule -----------------------------------------------------------------------------
