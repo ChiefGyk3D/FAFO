@@ -29,6 +29,10 @@ WEEK_S = 7 * 86400.0
 # Window name (both row shapes: Claude's nested names, Codex's flat labels) -> length in seconds.
 WINDOW_SECONDS = {"five_hour": FIVE_HOUR_S, "5h": FIVE_HOUR_S, "weekly": WEEK_S, "wk": WEEK_S}
 MIN_ELAPSED_FRAC = 0.02
+# The sources report whole percent: a reading of N means somewhere in N +- this many points.
+ROUND_HALF_PCT = 0.5
+# The range is shown only when it is at least this wide at one decimal place.
+MIN_RANGE_SHOWN = 0.2
 MAX_RATIO_SHOWN = 99.9
 FLAT_QUOTA_METADATA = frozenset({"as_of", "stale", "live"})
 _MAX_PROVIDERS = 32
@@ -49,6 +53,16 @@ class PacePolicy:
 class Pace:
     ratio: float
     out_in_s: float | None  # seconds until 100 percent; None = not before the reset; 0 = now
+    # Ratio if the reported percent was rounded down or up by ROUND_HALF_PCT. The default (NaN,
+    # replaced at construction) means the point ratio, so a Pace built from two values still works.
+    low: float = math.nan
+    high: float = math.nan
+
+    def __post_init__(self) -> None:
+        if math.isnan(self.low):
+            object.__setattr__(self, "low", self.ratio)
+        if math.isnan(self.high):
+            object.__setattr__(self, "high", self.ratio)
 
 
 def _num(value: object) -> float | None:
@@ -94,17 +108,21 @@ def compute_pace(used_pct: object, resets_in_s: object, length_s: object) -> Pac
             return None
         used = min(100.0, max(0.0, used))
         ratio = used / denom
+        low = max(0.0, used - ROUND_HALF_PCT) / denom
+        high = min(100.0, used + ROUND_HALF_PCT) / denom
+        if not (math.isfinite(low) and math.isfinite(high)):
+            low = high = ratio
     except (ArithmeticError, ValueError):
         return None
     if used >= 100.0:
-        return Pace(ratio, 0.0)
+        return Pace(ratio, 0.0, low, high)
     if used <= 0.0:
-        return Pace(ratio, None)
+        return Pace(ratio, None, low, high)
     try:
         remaining = (100.0 - used) * elapsed / used  # no division by an underflowed rate
     except (ArithmeticError, ValueError):
-        return Pace(ratio, None)
-    return Pace(ratio, remaining if math.isfinite(remaining) and remaining < left else None)
+        return Pace(ratio, None, low, high)
+    return Pace(ratio, remaining if math.isfinite(remaining) and remaining < left else None, low, high)
 
 
 def _span(seconds: float) -> str:
@@ -117,8 +135,14 @@ def _span(seconds: float) -> str:
 
 
 def pace_text(p: Pace) -> str:
-    """`pace 1.3x, out in 2d`; `pace 0.8x` when the window will not run out before it resets."""
+    """`pace 1.3x, out in 2d`; `pace 0.8x` when the window will not run out before it resets.
+    Early in a window the rounding of the used percent matters, so a range follows the ratio
+    (`pace 1.7x (1.5-1.9x)`) when it is at least MIN_RANGE_SHOWN wide at one decimal."""
     text = f"pace {min(p.ratio, MAX_RATIO_SHOWN):.1f}x"
+    low = round(min(p.low, MAX_RATIO_SHOWN), 1)
+    high = round(min(p.high, MAX_RATIO_SHOWN), 1)
+    if round(high - low, 1) >= MIN_RANGE_SHOWN:
+        text += f" ({low:.1f}-{high:.1f}x)"
     if p.out_in_s is None:
         return text
     return text + (", out now" if p.out_in_s <= 0 else f", out in {_span(p.out_in_s)}")

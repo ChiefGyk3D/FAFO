@@ -25,6 +25,7 @@ from fafo.history import (
 )
 from fafo.pace import (
     FIVE_HOUR_S,
+    ROUND_HALF_PCT,
     WEEK_S,
     PacePolicy,
     compute_pace,
@@ -184,6 +185,62 @@ def test_table_and_views_json_show_the_pace_text():
     json.dumps(doc, allow_nan=False)
 
 
+# -- rounding range (#263) ------------------------------------------------------------------------
+
+
+def test_range_early_in_a_week_shows_low_and_high():
+    p = compute_pace(4.0, WEEK_S - 4.05 * H, WEEK_S)  # 4 percent, 2.4 percent elapsed
+    assert p is not None and ROUND_HALF_PCT == 0.5
+    assert p.low == pytest.approx(3.5 / (100 * 4.05 / 168)) and p.high == pytest.approx(4.5 / (100 * 4.05 / 168))
+    assert p.low < p.ratio < p.high
+    assert pace_text(p) == "pace 1.7x (1.5-1.9x), out in 4d"
+
+
+def test_range_collapses_late_in_the_window():
+    p = compute_pace(60.0, WEEK_S * 0.5, WEEK_S)
+    assert p is not None and p.low < p.ratio < p.high
+    assert pace_text(p) == "pace 1.2x, out in 2d"
+
+
+def test_range_width_threshold_is_two_tenths_at_one_decimal():
+    p = compute_pace(10.0, WEEK_S * 0.5, WEEK_S)  # 0.19..0.21: width 0.0
+    assert pace_text(p) == "pace 0.2x"
+    from fafo.pace import Pace
+
+    assert pace_text(Pace(1.0, None, 0.9, 1.1)) == "pace 1.0x (0.9-1.1x)"
+    assert pace_text(Pace(1.0, None, 0.95, 1.04)) == "pace 1.0x"  # rounds to 1.0-1.0
+
+
+def test_range_edges_zero_and_hundred_are_clamped():
+    z = compute_pace(0.0, WEEK_S * 0.5, WEEK_S)
+    assert z is not None and z.low == 0.0 and z.ratio == 0.0 and z.high > 0.0
+    top = compute_pace(100.0, WEEK_S * 0.5, WEEK_S)
+    assert top is not None and top.high == pytest.approx(top.ratio) and top.low < top.ratio
+    assert top.out_in_s == 0.0
+    early0 = compute_pace(0.0, WEEK_S - 4.05 * H, WEEK_S)
+    assert pace_text(early0) == "pace 0.0x (0.0-0.2x)"
+
+
+def test_range_text_respects_the_ratio_cap():
+    from fafo.pace import Pace
+
+    assert pace_text(Pace(500.0, None, 400.0, 600.0)) == "pace 99.9x (99.9-99.9x)".replace(" (99.9-99.9x)", "")
+
+
+def test_default_pace_constructor_still_works():
+    from fafo.pace import Pace
+
+    p = Pace(1.3, None)
+    assert p.low == 1.3 and p.high == 1.3 and pace_text(p) == "pace 1.3x"
+
+
+def test_range_in_views_json_and_table():
+    q = {"codex": {"weekly": 4.0, "weekly_resets_in_s": WEEK_S - 4.05 * H}}
+    v = build_views(snap(quota=q), NOW)
+    assert "(1.5-1.9x)" in format_table(v, 144)
+    assert "(1.5-1.9x)" in views_to_dict(v)["quota"][0]["text"]
+
+
 # -- attention rule -----------------------------------------------------------------------------
 
 
@@ -192,23 +249,36 @@ def _attn(quota, **kw):
 
 
 def test_pace_at_the_limit_is_listed_as_a_warning():
-    hot = {"five_hour": {"used_pct": 75.0, "resets_in_s": 9000, "stale": False}}  # 1.5x
+    hot = {"five_hour": {"used_pct": 80.0, "resets_in_s": 9000, "stale": False}}  # 1.6x, low 1.59x
     items = [i for i in _attn({"claude": hot}) if i.kind == "pace"]
     assert len(items) == 1 and items[0].severity == "warn"
-    assert "claude" in items[0].text and "1.5x" in items[0].text and "out in" in items[0].text
+    assert "claude" in items[0].text and "1.6x" in items[0].text and "out in" in items[0].text
 
 
 def test_pace_below_limit_or_stale_or_off_is_not_listed():
     ok = {"five_hour": {"used_pct": 70.0, "resets_in_s": 9000, "stale": False}}
     assert [i for i in _attn({"claude": ok}) if i.kind == "pace"] == []
-    hot = {"five_hour": {"used_pct": 75.0, "resets_in_s": 9000, "stale": False}}
+    hot = {"five_hour": {"used_pct": 80.0, "resets_in_s": 9000, "stale": False}}
     assert [i for i in _attn({"claude": hot}, pace_limit=0.0) if i.kind == "pace"] == []
-    stale = {"five_hour": {"used_pct": 75.0, "resets_in_s": 9000, "stale": True}}
+    stale = {"five_hour": {"used_pct": 80.0, "resets_in_s": 9000, "stale": True}}
     assert [i for i in _attn({"claude": stale}) if i.kind == "pace"] == []
 
 
+def test_low_bound_under_the_limit_is_not_listed_though_the_point_is_over():
+    # 75 percent at half elapsed: point 1.50x (at the limit), low 1.49x. Rounding noise, no line.
+    w = {"five_hour": {"used_pct": 75.0, "resets_in_s": 9000, "stale": False}}
+    assert [i for i in _attn({"claude": w}) if i.kind == "pace"] == []
+    # early window: 4 percent at 2.4 percent elapsed is 1.66x, low 1.45x under 1.5: no line either
+    early = {"weekly": {"used_pct": 4.0, "resets_in_s": WEEK_S - 4.05 * H, "stale": False}}
+    assert compute_pace(4.0, WEEK_S - 4.05 * H, WEEK_S).ratio > 1.5
+    assert [i for i in _attn({"codex": early}) if i.kind == "pace"] == []
+    # the same window with a low bound over the limit is listed
+    over = {"weekly": {"used_pct": 6.0, "resets_in_s": WEEK_S - 4.05 * H, "stale": False}}
+    assert len([i for i in _attn({"codex": over}) if i.kind == "pace"]) == 1
+
+
 def test_pace_rule_follows_the_attention_switch():
-    hot = {"five_hour": {"used_pct": 75.0, "resets_in_s": 9000, "stale": False}}
+    hot = {"five_hour": {"used_pct": 80.0, "resets_in_s": 9000, "stale": False}}
     assert _attn({"claude": hot}, enabled=False) == []
 
 

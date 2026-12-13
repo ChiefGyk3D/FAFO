@@ -373,12 +373,13 @@ def _quota(snap: Snapshot, now: float, pol: AttentionPolicy) -> Iterable[Attenti
 
 
 def _pace(snap: Snapshot, now: float, pol: AttentionPolicy) -> Iterable[AttentionItem]:
-    """A window burning at pace_limit times its budget or more, with its projected exhaustion."""
+    """A window burning at pace_limit times its budget or more, with its projected exhaustion.
+    The LOW end of the rounding range must reach the limit, so rounding noise raises no alarm."""
     if pol.pace_limit <= 0:
         return
     for key, win, used, left, stale in iter_windows(snap.quota):
         p = None if stale else compute_pace(used, left, WINDOW_SECONDS.get(win))
-        if p is not None and p.ratio >= pol.pace_limit:
+        if p is not None and p.low >= pol.pace_limit:
             yield AttentionItem(
                 SEV_WARN, "pace", f"quota {_s(key, 32)} {_s(win, 16)} {pace_text(p)}"
             )
