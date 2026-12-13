@@ -570,7 +570,7 @@ Each quota window shows how fast it is being used up: `weekly 60% resets 3d (pac
 the used percent divided by the elapsed percent of the window, so 1.0 is on budget and above 1.0 you are
 burning faster than time passes. Early in a window the whole-percent rounding moves the ratio a lot, so when
 the range from half a point less to half a point more used is at least 0.2x wide the text adds it:
-`pace 1.7x (1.5-1.9x)`. `out in` is the projected time to 100 percent if the burn so far continues,
+`pace 1.7x, 1.5-1.9x`. `out in` is the projected time to 100 percent if the burn so far continues,
 shown only when that comes before the reset. It rides in the existing quota text, so `fafo table`, the terminal
 UI, `views.json` and the Claude pane all show it. No pace is shown for a window with no reset time, a stale
 reading, an unknown window name, or under 2 percent of the window elapsed (too noisy). NEEDS ATTENTION lists a

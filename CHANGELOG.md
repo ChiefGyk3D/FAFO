@@ -11,7 +11,7 @@ release may change behavior, and the notes say so.
 
 ### Added
 
-- Quota pace shows a rounding range early in a window, `pace 1.7x (1.5-1.9x)`, when it is at least 0.2x wide; NEEDS ATTENTION lists a pace window only when the low end reaches `pace_warn`; metrics gain `fafo_quota_pace_ratio_low` and `_high` (#263).
+- Quota pace shows a rounding range early in a window, `pace 1.7x, 1.5-1.9x`, when it is at least 0.2x wide; NEEDS ATTENTION lists a pace window only when the low end reaches `pace_warn`; metrics gain `fafo_quota_pace_ratio_low` and `_high` (#263).
 
 - `fafo doctor` reports collector snapshot freshness and read-only systemd autostart and linger diagnostics (#248).
 

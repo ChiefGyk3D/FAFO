@@ -137,12 +137,12 @@ def _span(seconds: float) -> str:
 def pace_text(p: Pace) -> str:
     """`pace 1.3x, out in 2d`; `pace 0.8x` when the window will not run out before it resets.
     Early in a window the rounding of the used percent matters, so a range follows the ratio
-    (`pace 1.7x (1.5-1.9x)`) when it is at least MIN_RANGE_SHOWN wide at one decimal."""
+    (`pace 1.7x, 1.5-1.9x`) when it is at least MIN_RANGE_SHOWN wide at one decimal."""
     text = f"pace {min(p.ratio, MAX_RATIO_SHOWN):.1f}x"
     low = round(min(p.low, MAX_RATIO_SHOWN), 1)
     high = round(min(p.high, MAX_RATIO_SHOWN), 1)
     if round(high - low, 1) >= MIN_RANGE_SHOWN:
-        text += f" ({low:.1f}-{high:.1f}x)"
+        text += f", {low:.1f}-{high:.1f}x"
     if p.out_in_s is None:
         return text
     return text + (", out now" if p.out_in_s <= 0 else f", out in {_span(p.out_in_s)}")
