@@ -235,6 +235,8 @@ def render_metrics(
 
     used: list[tuple[str, str]] = []
     pace: list[tuple[str, str]] = []
+    pace_low: list[tuple[str, str]] = []
+    pace_high: list[tuple[str, str]] = []
     try:
         windows = list(iter_windows(snap.quota))[:_MAX_WINDOWS]
     except Exception:  # noqa: BLE001 - a hostile quota shape means no quota series
@@ -251,8 +253,15 @@ def render_metrics(
             ratio = _number(res.ratio, 0.0, 99.9) if res is not None else None
             if ratio is not None:
                 pace.append((_pairs(provider=p, window=w), ratio))
+                lo = _number(res.low, 0.0, 99.9)
+                hi = _number(res.high, 0.0, 99.9)
+                if lo is not None and hi is not None:
+                    pace_low.append((_pairs(provider=p, window=w), lo))
+                    pace_high.append((_pairs(provider=p, window=w), hi))
     out.family("fafo_quota_used_percent", "Quota window used, percent.", used)
     out.family("fafo_quota_pace_ratio", "Quota used divided by window time elapsed.", pace)
+    out.family("fafo_quota_pace_ratio_low", "Low end of the pace ratio: used percent minus half a point (rounding).", pace_low)
+    out.family("fafo_quota_pace_ratio_high", "High end of the pace ratio: used percent plus half a point (rounding).", pace_high)
 
     sev = {s: 0 for s in SEVERITIES}
     items = getattr(views, "attention", None)

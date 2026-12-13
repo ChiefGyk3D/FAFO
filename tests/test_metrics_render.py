@@ -141,6 +141,14 @@ def test_negative_percent_is_clamped_to_zero():
     assert 'window="five_hour"} 0' in text and "fafo_cpu_percent 0" in text
 
 
+def test_pace_ratio_low_and_high_are_additive_series():
+    text = render_metrics(_snap(), NOW)
+    lo = [ln for ln in text.splitlines() if ln.startswith("fafo_quota_pace_ratio_low{")]
+    hi = [ln for ln in text.splitlines() if ln.startswith("fafo_quota_pace_ratio_high{")]
+    assert lo and hi and len(lo) == len(hi)
+    assert float(lo[0].rsplit(" ", 1)[1]) <= float(hi[0].rsplit(" ", 1)[1])
+
+
 def test_pace_ratio_absent_for_stale_or_unknown_window():
     q = {"claude": {"five_hour": {"used_pct": 40.0, "resets_in_s": 9000.0, "stale": True},
                     "odd_window": {"used_pct": 40.0, "resets_in_s": 9000.0}}}

@@ -568,11 +568,13 @@ block, and `fafo json` is unchanged (`views.json` carries `attention` and `atten
 
 Each quota window shows how fast it is being used up: `weekly 60% resets 3d (pace 1.2x, out in 2d)`. Pace is
 the used percent divided by the elapsed percent of the window, so 1.0 is on budget and above 1.0 you are
-burning faster than time passes. `out in` is the projected time to 100 percent if the burn so far continues,
+burning faster than time passes. Early in a window the whole-percent rounding moves the ratio a lot, so when
+the range from half a point less to half a point more used is at least 0.2x wide the text adds it:
+`pace 1.7x (1.5-1.9x)`. `out in` is the projected time to 100 percent if the burn so far continues,
 shown only when that comes before the reset. It rides in the existing quota text, so `fafo table`, the terminal
 UI, `views.json` and the Claude pane all show it. No pace is shown for a window with no reset time, a stale
 reading, an unknown window name, or under 2 percent of the window elapsed (too noisy). NEEDS ATTENTION lists a
-window at `pace_warn` (1.5) times its budget or more, as a warning.
+window when the low end of that range reaches `pace_warn` (1.5) times its budget, as a warning.
 
 The collector also keeps a small local history, `quota_history.json` beside the snapshot: one row per window
 every `history_interval_s` (300) with the time, provider, window name, used percent and host load, numbers
@@ -587,7 +589,7 @@ it off.
 Optional and off by default: nothing listens unless `[metrics]` sets `enabled = true` (see
 `config.example.toml`). It serves OpenMetrics text at `GET /metrics` for Grafana or a status bar:
 `fafo_sessions{state}`, `fafo_procs`, `fafo_cpu_percent`, `fafo_quota_used_percent{provider,window}`,
-`fafo_quota_pace_ratio{provider,window}` (when a pace is known), `fafo_attention_items{severity}` (the
+`fafo_quota_pace_ratio{provider,window}` and its `_low` and `_high` rounding bounds (when a pace is known), `fafo_attention_items{severity}` (the
 lines shown, so capped by `[attention] max_lines`), `fafo_runners{state}`, `fafo_source_age_seconds{source}`,
 `fafo_usage_tokens{provider,kind}` (today's tokens, UTC day, kind is input, output, cache_read or cache_creation) and `fafo_usage_inexact{provider}` (1 when a session in today's total hit the message id limit, so the figure can read high; both only with `[usage]` enabled), `fafo_snapshot_timestamp_seconds` and `fafo_metrics_truncated`. Counts, states and percentages only: no prompt, task, path,
 branch, command line or session name. A label value is a fixed word or a token of `a-z0-9_-` (1 to 32
