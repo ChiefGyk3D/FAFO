@@ -21,7 +21,7 @@ permissions:
 
 jobs:
   package:
-    uses: ChiefGyk3D/git-your-ship-together/.github/workflows/python-package-release.yml@fec44540523f39f3432f216d4f409c447d663d36 # v1.42.0
+    uses: ChiefGyk3D/git-your-ship-together/.github/workflows/python-package-release.yml@82443f4b25cf573d140dcfd6e0128feebe10a41d # v1.43.0
     permissions:
       contents: write       # the GitHub release and its assets
       id-token: write       # build provenance
@@ -53,7 +53,7 @@ jobs:
       contents: read
       id-token: write       # PyPI Trusted Publishing; the OIDC token names THIS workflow file
     steps:
-      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: >-
