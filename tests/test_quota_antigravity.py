@@ -83,24 +83,22 @@ def _ctx(now: float = NOW) -> Ctx:
     return Ctx(cfg=SourceCfg(), clock=lambda: now, log=logging.getLogger("fafo.test.agy_quota"))
 
 
-def _write_cache(path: Path, data: bytes | dict, *, mode: int = 0o600, mtime: float | None = None) -> Path:
+def _write_cache(path: Path, data: bytes | dict, *, mtime: float | None = None) -> Path:
     raw = data if isinstance(data, bytes) else json.dumps(data).encode("utf-8")
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "wb") as fh:
         fh.write(raw)
-    os.chmod(path, mode)
     if mtime is not None:
         os.utime(path, (mtime, mtime))
     return path
 
 
-def _make_script(tmp_path: Path, name: str, body: str, *, mode: int = 0o700) -> Path:
-    # Ensure tmp_path itself is not group/other writable if needed, or put in private dir.
+def _make_script(tmp_path: Path, name: str, body: str) -> Path:
     bindir = tmp_path / "bin"
     bindir.mkdir(mode=0o700, exist_ok=True)
     script = bindir / name
     script.write_text(f"#!{sys.executable}\n{body}\n", encoding="utf-8")
-    os.chmod(script, mode)
+    os.chmod(script, 0o700)
     return script
 
 
@@ -266,7 +264,7 @@ def test_real_subprocess_oversize_stdout_rejected(tmp_path):
     assert src.last_reason == "too_large"
 
 
-def test_real_subprocess_missing_or_unsafe_binary_refused(tmp_path):
+def test_real_subprocess_missing_or_unsafe_binary_refused(tmp_path, monkeypatch):
     os.chmod(tmp_path, 0o700)
     # Missing binary
     src_missing = AntigravityQuotaSource(binary=str(tmp_path / "no-such-agy"), env={"PATH": ""})
@@ -278,8 +276,19 @@ def test_real_subprocess_missing_or_unsafe_binary_refused(tmp_path):
     res_rel = src_rel.collect(_ctx())
     assert res_rel.status == "down" and res_rel.quota == {}
 
-    # World-writable binary refused
-    writable = _make_script(tmp_path, "world-agy", "print('{}')", mode=0o777)
+    # Group-writable / world-writable binary refused (simulated via stat; never created permissive on disk)
+    writable = _make_script(tmp_path, "unsafe-agy", "print('{}')")
+    real_stat = Path.stat
+
+    def fake_stat(self, *args, **kwargs):
+        st = real_stat(self, *args, **kwargs)
+        if self == writable.resolve():
+            fields = list(st)
+            fields[stat.ST_MODE] = stat.S_IFREG | 0o770
+            return os.stat_result(fields)
+        return st
+
+    monkeypatch.setattr(Path, "stat", fake_stat)
     res_w = AntigravityQuotaSource(binary=str(writable), env={"PATH": ""}).collect(_ctx())
     assert res_w.status == "down" and res_w.quota == {}
 
@@ -287,7 +296,7 @@ def test_real_subprocess_missing_or_unsafe_binary_refused(tmp_path):
 # --- Cache file security & staleness ---------------------------------------------------------
 
 
-def test_cache_missing_stale_symlink_mode_and_fifo(tmp_path, caplog):
+def test_cache_missing_stale_symlink_mode_and_fifo(tmp_path, caplog, monkeypatch):
     caplog.set_level(logging.DEBUG)
     cdir = tmp_path / "cache"
     cdir.mkdir(mode=0o700)
@@ -319,8 +328,9 @@ def test_cache_missing_stale_symlink_mode_and_fifo(tmp_path, caplog):
     res_dlink = AntigravityQuotaSource(usage_cache=dir_link / "fresh.json").collect(_ctx())
     assert res_dlink.status == "down" and res_dlink.quota == {}
 
-    # Permissive file mode (0o644) refused
-    perm = _write_cache(cdir / "perm.json", VERIFIED_AGY_1_5_31, mode=0o644, mtime=NOW - 10.0)
+    # Group-readable file mode (0o640) refused without setting world bits
+    perm = _write_cache(cdir / "perm.json", VERIFIED_AGY_1_5_31, mtime=NOW - 10.0)
+    os.chmod(perm, 0o640)
     res_perm = AntigravityQuotaSource(usage_cache=perm).collect(_ctx())
     assert res_perm.status == "down" and res_perm.quota == {}
 
@@ -336,11 +346,21 @@ def test_cache_missing_stale_symlink_mode_and_fifo(tmp_path, caplog):
     assert res_c.status == "down" and res_c.quota == {}
     assert "SECRET-CACHE-LEAK-9999" not in caplog.text
 
-    # Group-writable parent directory refused
+    # Group-writable parent directory refused (simulated via fstat; stays 0o700 on disk)
     bad_dir = tmp_path / "bad_dir"
     bad_dir.mkdir(mode=0o700)
     f_in_bad = _write_cache(bad_dir / "u.json", VERIFIED_AGY_1_5_31, mtime=NOW - 10.0)
-    os.chmod(bad_dir, stat.S_IRWXU | stat.S_IWGRP)
+    real_fstat = os.fstat
+
+    def fake_dir_fstat(fd):
+        st = real_fstat(fd)
+        if stat.S_ISDIR(st.st_mode):
+            fields = list(st)
+            fields[stat.ST_MODE] = stat.S_IFDIR | stat.S_IRWXU | stat.S_IWGRP
+            return os.stat_result(fields)
+        return st
+
+    monkeypatch.setattr(os, "fstat", fake_dir_fstat)
     res_bd = AntigravityQuotaSource(usage_cache=f_in_bad).collect(_ctx())
     assert res_bd.status == "down" and res_bd.quota == {}
 

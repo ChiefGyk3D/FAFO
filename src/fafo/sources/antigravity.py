@@ -1,7 +1,8 @@
 """Antigravity source: live `agy` processes and bounded local session discovery.
 
-Observer-only: never mutates files, approves work, or reads prompt text, thinking,
-or tool outputs.
+Observer-only: never mutates files or approves work. Bounded head/tail transcript
+bytes are scanned in memory for allowlisted metadata keys only; prompt text,
+thinking, and tool outputs are never extracted, stored, logged, or emitted.
 
 Process collection uses `collect_procs` with `runs_cli(argv, "agy")` to emit `Proc`
 rows with `agent="antigravity"` and redacted command lines.
@@ -19,10 +20,12 @@ Session discovery scans a configurable `brain_dir` (default
   (default 64) conversations are read, with at most `max_bytes` (default 65536)
   bytes read from each transcript file (`<uuid>/.system_generated/logs/transcript.jsonl`,
   falling back to `transcript_full.jsonl` only when `transcript.jsonl` is absent).
-- Only structured metadata (`created_at`/`timestamp`/`started_at`, `model`, and
-  `workspace`/`cwd` basename) is read. Prompt text, user messages, thinking,
-  secrets and raw tool calls are never read or kept. Model names are never
-  derived from the client name.
+- Bounded head/tail transcript lines are scanned in memory for allowlisted
+  metadata keys only (`created_at`/`timestamp`/`started_at`, `model`/`modelName`,
+  and `workspace`/`cwd` basename, top-level or under `metadata`). Parsed line
+  dicts are discarded immediately after extracting those metadata fields; prompt
+  text, user messages, thinking, secrets and tool outputs are never extracted,
+  stored, or emitted. Model names are never derived from the client name.
 - When `brain_dir` is absent, process-only results are returned cleanly with
   status "ok" and no fabricated sessions.
 """
@@ -202,8 +205,49 @@ def _clean_workspace_basename(value: object) -> str:
     return sanitize_text(masked, MAX_WORKSPACE_LEN)
 
 
+def _extract_line_meta(raw: bytes, now: float) -> tuple[str, str, float | None]:
+    """Parse one JSONL line for allowlisted metadata keys only, then discard the parsed dict."""
+    doc = _loads_line(raw)
+    if doc is None:
+        return "", "", None
+    try:
+        started: float | None = None
+        for key in ("created_at", "started_at", "timestamp"):
+            ts = _parse_ts(doc.get(key))
+            if ts is not None and ts <= now + MAX_FUTURE_SKEW_S:
+                started = min(ts, now)
+                break
+        model = ""
+        for key in ("model", "modelName"):
+            m = _clean_model(doc.get(key))
+            if m:
+                model = m
+        workspace = ""
+        for key in ("workspace", "cwd"):
+            ws = _clean_workspace_basename(doc.get(key))
+            if ws:
+                workspace = ws
+        meta = doc.get("metadata")
+        if type(meta) is dict:
+            for key in ("model", "modelName"):
+                m2 = _clean_model(meta.get(key))
+                if m2:
+                    model = m2
+            for key in ("workspace", "cwd"):
+                ws2 = _clean_workspace_basename(meta.get(key))
+                if ws2:
+                    workspace = ws2
+        return model, workspace, started
+    finally:
+        doc.clear()
+        del doc
+
+
 def _extract_meta(data: bytes, now: float) -> tuple[str, str, float | None]:
-    """Return (model, workspace_basename, started_ts) from strict JSONL metadata fields only."""
+    """Scan bounded head/tail lines in memory for allowlisted metadata keys only.
+
+    Prompt, thinking, and tool-output fields are never extracted, stored, or emitted.
+    """
     model = ""
     workspace = ""
     started: float | None = None
@@ -211,31 +255,13 @@ def _extract_meta(data: bytes, now: float) -> tuple[str, str, float | None]:
     for raw in lines[:MAX_LINES_PER_FILE]:
         if not raw:
             continue
-        doc = _loads_line(raw)
-        if doc is None:
-            continue
-        if started is None:
-            for key in ("created_at", "started_at", "timestamp"):
-                ts = _parse_ts(doc.get(key))
-                if ts is not None and ts <= now + MAX_FUTURE_SKEW_S:
-                    started = min(ts, now)
-                    break
-        m = _clean_model(doc.get("model"))
+        m, ws, ts = _extract_line_meta(raw, now)
+        if started is None and ts is not None:
+            started = ts
         if m:
             model = m
-        for key in ("workspace", "cwd"):
-            ws = _clean_workspace_basename(doc.get(key))
-            if ws:
-                workspace = ws
-        meta = doc.get("metadata")
-        if type(meta) is dict:
-            m2 = _clean_model(meta.get("model"))
-            if m2:
-                model = m2
-            for key in ("workspace", "cwd"):
-                ws2 = _clean_workspace_basename(meta.get(key))
-                if ws2:
-                    workspace = ws2
+        if ws:
+            workspace = ws
     return model, workspace, started
 
 
@@ -441,7 +467,9 @@ def scan_brain_sessions(
                     except OSError:
                         continue
                     budget = max(0, budget - len(raw))
+                # Scan bounded bytes in memory for allowlisted metadata only; discard buffer at once.
                 model, workspace, started_ts = _extract_meta(raw, now)
+                del raw
                 short_id = uuid_lower[:8]
                 is_active = matched_pid > 0 or (0.0 <= now - as_of <= active_s)
                 state = "active" if is_active else "idle"

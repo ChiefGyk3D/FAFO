@@ -210,7 +210,7 @@ def test_falls_back_to_transcript_full_when_compact_absent(tmp_path):
     _make_conv(
         brain,
         UUID_A,
-        [{"model": "gpt-5.2", "metadata": {"workspace": "/home/u/project-x"}}],
+        [{"modelName": "gpt-5.2", "metadata": {"workspace": "/home/u/project-x"}}],
         filename="transcript_full.jsonl",
         mtime=NOW - 10.0,
     )
@@ -378,6 +378,9 @@ def test_renders_cleanly_in_views_table_json_tui_and_events(tmp_path):
 
     table_out = format_table(views, 140)
     assert "antigravity" in table_out
+    assert "MODEL" in table_out
+    assert "gemini-3-pro" in table_out
+    assert "claude-opus-4-6" in table_out
     assert UUID_A[:8] in table_out
     assert UUID_B[:8] in table_out
 
