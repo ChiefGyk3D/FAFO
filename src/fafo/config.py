@@ -27,6 +27,8 @@ SOURCE_NAMES = (
     "claude_quota",
     "codex",
     "gemini",
+    "antigravity",
+    "antigravity_quota",
     "copilot",
     "ollama",
     "runners",
@@ -43,7 +45,12 @@ DEFAULT_ENABLED = ("host", "claude", "codex", "gemini", "codex_quota")
 DEFAULT_INTERVAL_S = 2.0
 # codex_quota re-walks the sessions folder and reopens the newest rollout on every collection, so
 # its default cadence is the 30 s of the example file, not the general 2 s (on by default since 2026-11-28).
-SOURCE_INTERVAL_S = {"disk": 600.0, "codex_quota": 30.0, "codex_sessions": 10.0}
+SOURCE_INTERVAL_S = {
+    "disk": 600.0,
+    "codex_quota": 30.0,
+    "codex_sessions": 10.0,
+    "antigravity_quota": 60.0,
+}
 DEFAULT_TIMEOUT_S = 5.0
 MAX_SECONDS = 86400
 OLLAMA_MIN_TIMEOUT_S = 1.0  # smallest sources.ollama.timeout_s: two requests need a real budget
@@ -97,6 +104,8 @@ OPTION_KEYS: dict[str, frozenset[str]] = {
     "codex_sessions": frozenset({
         "codex_home", "task_labels", "max_files_per_tick", "max_bytes_per_tick", "recent_s",
     }),
+    "antigravity": frozenset({"brain_dir", "max_dirs", "max_bytes", "recent_s", "active_s"}),
+    "antigravity_quota": frozenset({"usage_cache", "binary", "stale_after_s"}),
     "ledger": frozenset({"ledger_path", "strict_file_modes"}),
     "llm_leases": frozenset({"state_path", "stale_after_s"}),
 }
@@ -384,12 +393,23 @@ def _parse_options(source: str, body: dict) -> dict[str, Any]:
             if type(v) is not bool:
                 raise _bad(n, "must be true or false")
             out[k] = v
-        elif k in ("sessions_dir", "admission_log", "usage_cache", "jobs_dir", "ledger_path", "codex_home", "state_path"):
+        elif k in (
+            "sessions_dir", "admission_log", "usage_cache", "jobs_dir", "ledger_path",
+            "codex_home", "state_path", "brain_dir",
+        ):
             out[k] = _opt_path(v, n)
-        elif k in ("stale_after_s", "live_interval_s", "live_timeout_s"):
+        elif k in ("stale_after_s", "live_interval_s", "live_timeout_s", "active_s"):
             out[k] = _positive_number(v, n)
             if k == "live_interval_s":
                 out[k] = max(30, out[k])
+        elif k == "max_dirs":
+            if type(v) is not int or not 1 <= v <= 256:
+                raise _bad(n, "must be a whole number of directories from 1 to 256")
+            out[k] = v
+        elif k == "max_bytes":
+            if type(v) is not int or not 1024 <= v <= 1024 * 1024:
+                raise _bad(n, "must be a whole number of bytes from 1024 to 1048576")
+            out[k] = v
         elif k in SESSIONS_LIMITS:
             lo, hi, what = SESSIONS_LIMITS[k]
             if type(v) is not int or not lo <= v <= hi:
@@ -408,7 +428,7 @@ def _parse_options(source: str, body: dict) -> dict[str, Any]:
             if not activity.valid_pct(v):
                 raise _bad(n, f"must be a number from {activity.MIN_ACTIVE_PCT} to {activity.MAX_ACTIVE_PCT}")
             out[k] = float(v)
-        elif k == "live_executable":
+        elif k in ("live_executable", "binary"):
             out[k] = _opt_text(v, n, 4096)
         elif k == "url":
             out[k] = _opt_text(v, n, MAX_URL_LEN)

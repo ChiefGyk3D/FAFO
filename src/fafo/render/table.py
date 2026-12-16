@@ -149,30 +149,45 @@ def _session_state(n: SessionNode) -> str:
     return n.state
 
 
-def _session_row(n: SessionNode, indent: int = 0) -> _Row:
+def _unattached_cols(with_model: bool) -> tuple[list[str], list[str]]:
+    head = list(_S_HEAD)
+    prio = list(_S_PRIO)
+    if with_model:
+        head.insert(4, "MODEL")
+        prio.insert(4, "MODEL")
+    return head, prio
+
+
+def _session_row(n: SessionNode, indent: int = 0, with_model: bool = False) -> _Row:
+    cells = [
+        str(n.pid) if n.pid else "-",
+        n.name or "-",
+        n.project,
+        n.task,
+        _state(_session_state(n), n.stale, n.age),
+        n.elapsed,
+        n.cpu,
+        n.agent,
+        " ".join(p for p in (n.branch, link_text(n.link_issue, n.link_pr)) if p),
+        n.rss,
+    ]
+    if with_model:
+        cells.insert(4, n.model)
     return _Row(
-        [
-            str(n.pid) if n.pid else "-",
-            n.name or "-",
-            n.project,
-            n.task,
-            _state(_session_state(n), n.stale, n.age),
-            n.elapsed,
-            n.cpu,
-            n.agent,
-            " ".join(p for p in (n.branch, link_text(n.link_issue, n.link_pr)) if p),
-            n.rss,
-        ],
+        cells,
         prefix="* " if n.is_current else "  ",
         indent=indent,
     )
 
 
-def _proc_row(p: ProcNode, indent: int, unattached: bool = False) -> _Row:
+def _proc_row(p: ProcNode, indent: int, unattached: bool = False, with_model: bool = False) -> _Row:
     elapsed = (p.elapsed or UNKNOWN) if unattached else ""
     state = f"! {p.reason}" if p.reason else _state(_activity_word(p.activity), p.stale, p.age).strip()
+    cells = [str(p.pid), "", "", p.cmd, state, elapsed, p.cpu, p.agent, "", p.rss]
+    if with_model:
+        cells.insert(4, "")
     return _Row(
-        [str(p.pid), "", "", p.cmd, state, elapsed, p.cpu, p.agent, "", p.rss],
+        cells,
         indent=indent,
     )
 
@@ -268,11 +283,11 @@ def _attached_items(label: str, rows: list[AttachedRow], hidden: int) -> list[_I
     return items
 
 
-def _group_items(g: Group) -> list[_Item]:
+def _group_items(g: Group, with_model: bool = False) -> list[_Item]:
     count = len(g.procs) + len(g.sessions) + g.hidden
     items: list[_Item] = [f"  {g.name} ({count})"]
-    items += [_proc_row(p, 1, True) for p in g.procs]
-    items += [_session_row(n, 1) for n in g.sessions]
+    items += [_proc_row(p, 1, True, with_model=with_model) for p in g.procs]
+    items += [_session_row(n, 1, with_model=with_model) for n in g.sessions]
     if g.hidden:
         items.append(f"  +{g.hidden} more")
     return items
@@ -382,9 +397,11 @@ def format_table(
         lines.append("")
         lines.append("UNATTACHED")
         items = []
+        with_model = any(s.model for g in views.unattached for s in g.sessions)
         for g in views.unattached:
-            items += _group_items(g)
-        lines += _grid_without_blank(_S_HEAD, items, _S_PRIO, {"TASK"}, width, "ELAPSED")
+            items += _group_items(g, with_model=with_model)
+        u_head, u_prio = _unattached_cols(with_model)
+        lines += _grid_without_blank(u_head, items, u_prio, {"TASK"}, width, "ELAPSED")
 
     stale_age = age_text(views.age_s)
     if views.llms:

@@ -26,8 +26,17 @@ from dataclasses import dataclass
 
 FIVE_HOUR_S = 5 * 3600.0
 WEEK_S = 7 * 86400.0
-# Window name (both row shapes: Claude's nested names, Codex's flat labels) -> length in seconds.
-WINDOW_SECONDS = {"five_hour": FIVE_HOUR_S, "5h": FIVE_HOUR_S, "weekly": WEEK_S, "wk": WEEK_S}
+# Window name (nested names and flat labels) -> length in seconds.
+WINDOW_SECONDS = {
+    "five_hour": FIVE_HOUR_S,
+    "5h": FIVE_HOUR_S,
+    "weekly": WEEK_S,
+    "wk": WEEK_S,
+    "gemini_5h": FIVE_HOUR_S,
+    "gemini_weekly": WEEK_S,
+    "3p_5h": FIVE_HOUR_S,
+    "3p_weekly": WEEK_S,
+}
 MIN_ELAPSED_FRAC = 0.02
 # The sources report whole percent: a reading of N means somewhere in N +- this many points.
 ROUND_HALF_PCT = 0.5

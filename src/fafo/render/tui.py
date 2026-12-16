@@ -398,7 +398,9 @@ def build_sessions_page(
             return " ", _session_cells(it.a, "  ", 0), False
         return " ", _proc_cells(it.a), False
 
-    with_codex = any(n.model or n.tokens for n in views.sessions)
+    with_codex = any(n.model or n.tokens for n in views.sessions) or any(
+        s.model or s.tokens for g in views.unattached for s in g.sessions
+    )
     cols = SESSION_COLS if with_codex else [c for c in SESSION_COLS if c.head not in CODEX_COLS]
     return Page(cols, items, cells, "no sessions")
 
