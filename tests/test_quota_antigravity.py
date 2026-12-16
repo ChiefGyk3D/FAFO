@@ -278,11 +278,12 @@ def test_real_subprocess_missing_or_unsafe_binary_refused(tmp_path, monkeypatch)
 
     # Group-writable / world-writable binary refused (simulated via stat; never created permissive on disk)
     writable = _make_script(tmp_path, "unsafe-agy", "print('{}')")
+    target = writable.resolve()
     real_stat = Path.stat
 
     def fake_stat(self, *args, **kwargs):
         st = real_stat(self, *args, **kwargs)
-        if self == writable.resolve():
+        if self == target:
             fields = list(st)
             fields[stat.ST_MODE] = stat.S_IFREG | 0o770
             return os.stat_result(fields)
@@ -328,11 +329,23 @@ def test_cache_missing_stale_symlink_mode_and_fifo(tmp_path, caplog, monkeypatch
     res_dlink = AntigravityQuotaSource(usage_cache=dir_link / "fresh.json").collect(_ctx())
     assert res_dlink.status == "down" and res_dlink.quota == {}
 
-    # Group-readable file mode (0o640) refused without setting world bits
+    # Group-readable file mode refused (simulated via fstat; stays 0o600 on disk)
     perm = _write_cache(cdir / "perm.json", VERIFIED_AGY_1_5_31, mtime=NOW - 10.0)
-    os.chmod(perm, 0o640)
-    res_perm = AntigravityQuotaSource(usage_cache=perm).collect(_ctx())
-    assert res_perm.status == "down" and res_perm.quota == {}
+    real_fstat = os.fstat
+
+    def fake_file_fstat(fd):
+        st = real_fstat(fd)
+        if stat.S_ISREG(st.st_mode):
+            fields = list(st)
+            fields[stat.ST_MODE] = stat.S_IFREG | stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP
+            return os.stat_result(fields)
+        return st
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "fstat", fake_file_fstat)
+        src_perm = AntigravityQuotaSource(usage_cache=perm)
+        res_perm = src_perm.collect(_ctx())
+    assert res_perm.status == "down" and res_perm.quota == {} and src_perm.last_reason == "refused"
 
     # FIFO refused without hanging
     fifo = cdir / "pipe.json"
