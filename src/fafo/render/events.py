@@ -47,7 +47,7 @@ QUOTA_THRESHOLDS = (QUOTA_WARN_PCT, QUOTA_CRIT_PCT)  # percent: the one shared p
 MAX_EVENTS = 64  # events kept from one read; the rest are counted, not stored
 LABEL_MAX = 32
 TEXT_MAX = 120
-KNOWN_AGENTS = frozenset({"claude", "codex", "gemini", "copilot", "ollama"})
+KNOWN_AGENTS = frozenset({"claude", "codex", "gemini", "antigravity", "copilot", "ollama"})
 
 
 class Event(NamedTuple):

@@ -68,7 +68,7 @@ UNKNOWN_SESSION_TEXT = "unknown session"
 CLOUD_GROUP = "copilot cloud"
 
 _STATE_RANK = {"busy": 0, "waiting": 1, "idle": 2}
-_GROUP_ORDER = ("codex", "gemini", "other")
+_GROUP_ORDER = ("codex", "gemini", "antigravity", "other")
 
 # Per-field caps (characters), applied after sanitizing.
 _CAP_NAME = 64
@@ -552,7 +552,7 @@ def tidy_cmd(cmd: str) -> str:
     return " ".join([words[0], *(w for w in words[1:] if w != PLACEHOLDER)])
 
 
-_OTHER_AI_AGENTS = ("codex", "gemini")
+_OTHER_AI_AGENTS = ("codex", "gemini", "antigravity")
 
 
 def _owned_node(p: Proc, all_stale: bool, snap_age: str) -> ProcNode:
@@ -1069,7 +1069,7 @@ def _plural(n: int, word: str) -> str:
 def _other_ai_summary(counts: Counter[str]) -> str:
     """`ollama 1 busy, codex 2 procs, copilot 1 task`: one count per source, in a fixed order."""
     parts = []
-    for kind in ("ollama", "codex", "gemini", "copilot"):
+    for kind in ("ollama", "codex", "gemini", "antigravity", "copilot"):
         n = counts[kind]
         if n:
             parts.append(f"ollama {n} busy" if kind == "ollama" else f"{kind} {_plural(n, 'task' if kind == 'copilot' else 'proc')}")
@@ -1113,7 +1113,7 @@ def _attach(
     for s, node in nodes:
         key = pid_key[s.pid]
         for p in sorted(owned.get(s.pid, []), key=lambda p: p.pid):
-            if p.agent in ("codex", "gemini"):
+            if p.agent in _OTHER_AI_AGENTS:
                 pn = _proc_node(p, all_stale, snap_age)
                 add_ai(key, AttachedRow(
                     p.agent, f"{tidy_cmd(pn.cmd)}  pid {pn.pid}  {pn.cpu}  {pn.rss}",
@@ -1310,12 +1310,16 @@ def build_views(
     ]
 
     # Sessions: cloud runs (pid 0, copilot) are their own group, not Claude sessions.
+    # Unmatched Antigravity sessions (pid 0) stay in the unattached antigravity group.
     nodes: list[tuple[Session, SessionNode]] = []
     cloud: list[tuple[Session, SessionNode]] = []
+    agy_unattached: list[tuple[Session, SessionNode]] = []
     for s in snap.sessions:
         node = _session_node(s, now, stale_after_s, all_stale, snap_age)
         if s.pid == 0 and s.agent == "copilot":
             cloud.append((s, node))
+        elif s.pid == 0 and s.agent == "antigravity":
+            agy_unattached.append((s, node))
         else:
             nodes.append((s, node))
 
@@ -1373,10 +1377,16 @@ def build_views(
 
     groups: dict[str, Group] = {}
     for p in sorted(orphans, key=lambda p: p.pid):
-        gname = p.agent if p.agent in ("codex", "gemini") else "other"
+        gname = p.agent if p.agent in _OTHER_AI_AGENTS else "other"
         g = groups.setdefault(gname, Group(gname))
         if len(g.procs) < max_group_rows:
             g.procs.append(_proc_node(p, all_stale, snap_age, now))
+        else:
+            g.hidden += 1
+    for _sess, agy_node in agy_unattached:
+        g = groups.setdefault("antigravity", Group("antigravity"))
+        if len(g.procs) + len(g.sessions) < max_group_rows:
+            g.sessions.append(agy_node)
         else:
             g.hidden += 1
     unattached = [groups[n] for n in _GROUP_ORDER if n in groups]

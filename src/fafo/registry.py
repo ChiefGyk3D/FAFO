@@ -23,6 +23,24 @@ from .ghapi import GhClient
 from .model import DEFAULT_LLM_NAME
 from .redact import sanitize_text
 from .source import Source
+from .sources.antigravity import (
+    DEFAULT_ACTIVE_S as AGY_ACTIVE_S,
+)
+from .sources.antigravity import (
+    DEFAULT_BRAIN_DIR as AGY_BRAIN_DIR,
+)
+from .sources.antigravity import (
+    DEFAULT_MAX_BYTES as AGY_MAX_BYTES,
+)
+from .sources.antigravity import (
+    DEFAULT_MAX_DIRS as AGY_MAX_DIRS,
+)
+from .sources.antigravity import (
+    DEFAULT_RECENT_S as AGY_RECENT_S,
+)
+from .sources.antigravity import (
+    AntigravitySource,
+)
 from .sources.claude import ClaudeSource
 from .sources.codex import CodexSource
 from .sources.codex_jobs import CodexJobsSource
@@ -41,6 +59,15 @@ from .sources.ledger import LedgerSource
 from .sources.llm_leases import DEFAULT_STALE_AFTER_S as LEASES_STALE_S
 from .sources.llm_leases import LlmLeasesSource
 from .sources.ollama import OllamaSource, ServerSpec
+from .sources.quota_antigravity import (
+    DEFAULT_BINARY as AGY_QUOTA_BINARY,
+)
+from .sources.quota_antigravity import (
+    DEFAULT_STALE_AFTER_S as AGY_QUOTA_STALE_S,
+)
+from .sources.quota_antigravity import (
+    AntigravityQuotaSource,
+)
 from .sources.quota_claude import ClaudeQuotaSource
 from .sources.quota_codex import DEFAULT_STALE_AFTER_S, CodexQuotaSource
 from .sources.runners import RunnerHost, RunnersCfg, RunnersSource
@@ -172,6 +199,33 @@ def _gemini(scfg: SourceCfg, cfg: Config, env: Mapping[str, str]) -> Source:
     )
 
 
+def _antigravity(scfg: SourceCfg, cfg: Config, env: Mapping[str, str]) -> Source:
+    o = scfg.options
+    d = o.get("brain_dir")
+    return AntigravitySource(
+        brain_dir=_path(d) if d else AGY_BRAIN_DIR,
+        show_args=set(cfg.show_args),
+        args_mode=cfg.args_mode,
+        value_flags=cfg.show_value_args,
+        max_dirs=o.get("max_dirs", AGY_MAX_DIRS),
+        max_bytes=o.get("max_bytes", AGY_MAX_BYTES),
+        recent_s=o.get("recent_s", AGY_RECENT_S),
+        active_s=o.get("active_s", AGY_ACTIVE_S),
+    )
+
+
+def _antigravity_quota(scfg: SourceCfg, cfg: Config, env: Mapping[str, str]) -> Source:
+    o = scfg.options
+    cache = o.get("usage_cache")
+    return AntigravityQuotaSource(
+        usage_cache=_path(cache) if cache else None,
+        binary=o.get("binary", AGY_QUOTA_BINARY),
+        stale_after_s=o.get("stale_after_s", AGY_QUOTA_STALE_S),
+        timeout_s=scfg.timeout_s,
+        env=env,
+    )
+
+
 def _ollama(scfg: SourceCfg, cfg: Config, env: Mapping[str, str]) -> Source:
     listed = scfg.options.get("servers")
     if listed is None:  # the single-server form: one server with the default name
@@ -269,6 +323,8 @@ SOURCE_FACTORIES: dict[str, Factory] = {
     "ledger": _ledger,
     "llm_leases": _llm_leases,
     "gemini": _gemini,
+    "antigravity": _antigravity,
+    "antigravity_quota": _antigravity_quota,
     "copilot": _copilot,
     "ollama": _ollama,
     "runners": _runners,
