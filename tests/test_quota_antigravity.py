@@ -205,7 +205,7 @@ def test_fake_runner_timeout_and_nonzero_exit():
 
     src_to = AntigravityQuotaSource(runner=timed_out)
     res_to = src_to.collect(_ctx())
-    assert res_to.status == "stale"
+    assert res_to.status == "down"
     assert res_to.quota == {}
     assert src_to.last_reason == "timeout"
 
@@ -238,7 +238,7 @@ def test_real_subprocess_success_and_env_allowlist(tmp_path):
     assert res.quota["antigravity"]["gemini_5h"]["used_pct"] == 5.01
 
 
-def test_real_subprocess_timeout_kills_group_and_returns_stale(tmp_path):
+def test_real_subprocess_timeout_kills_group_and_returns_down(tmp_path):
     os.chmod(tmp_path, 0o700)
     script = _make_script(
         tmp_path,
@@ -247,7 +247,7 @@ def test_real_subprocess_timeout_kills_group_and_returns_stale(tmp_path):
     )
     src = AntigravityQuotaSource(binary=str(script), timeout_s=0.3, env={"PATH": "/usr/bin:/bin"})
     res = src.collect(_ctx())
-    assert res.status == "stale"
+    assert res.status == "down"
     assert res.quota == {}
     assert src.last_reason == "timeout"
 
@@ -310,6 +310,14 @@ def test_cache_missing_stale_symlink_mode_and_fifo(tmp_path, caplog):
     link.symlink_to(stale_file)
     res_link = AntigravityQuotaSource(usage_cache=link).collect(_ctx())
     assert res_link.status == "down" and res_link.quota == {}
+
+    # Symlinked cache parent directory refused (O_NOFOLLOW on dir)
+    fresh_file = _write_cache(cdir / "fresh.json", VERIFIED_AGY_1_5_31, mtime=NOW - 10.0)
+    assert fresh_file.exists()
+    dir_link = tmp_path / "cache_link"
+    dir_link.symlink_to(cdir)
+    res_dlink = AntigravityQuotaSource(usage_cache=dir_link / "fresh.json").collect(_ctx())
+    assert res_dlink.status == "down" and res_dlink.quota == {}
 
     # Permissive file mode (0o644) refused
     perm = _write_cache(cdir / "perm.json", VERIFIED_AGY_1_5_31, mode=0o644, mtime=NOW - 10.0)

@@ -174,6 +174,36 @@ def test_live_process_uuid_marks_older_session_active(tmp_path):
     assert res.sessions[0].pid == 77
 
 
+def test_live_session_retained_even_when_transcript_older_than_recent_s(tmp_path):
+    brain = tmp_path / "brain"
+    brain.mkdir()
+    _make_conv(brain, UUID_B, [{"model": "gemini-3-pro"}], mtime=NOW - 7200.0)
+    procs = [FakeProc(88, 1, ["agy", "--resume", UUID_B])]
+    src = AntigravitySource(brain_dir=brain, lister=lambda: procs, recent_s=3600.0, active_s=300.0)
+    res = src.collect(_ctx())
+    assert len(res.sessions) == 1
+    assert res.sessions[0].address == UUID_B
+    assert res.sessions[0].state == "active"
+    assert res.sessions[0].pid == 88
+
+
+def test_ranking_uses_transcript_mtime_not_parent_dir_mtime(tmp_path):
+    brain = tmp_path / "brain"
+    brain.mkdir()
+    # Create 4 dirs with newer dir mtimes but older transcripts.
+    for i in range(4):
+        uid = f"0000000{i}-aaaa-bbbb-cccc-dddddddddddd"
+        _make_conv(brain, uid, [{"model": f"older-{i}"}], mtime=NOW - 500.0)
+        os.utime(brain / uid, (NOW - 10.0, NOW - 10.0))
+    # Create 1 long-running conversation: very old UUID directory mtime, brand-new transcript mtime.
+    _make_conv(brain, UUID_A, [{"model": "fresh-long-running"}], mtime=NOW - 2.0)
+    os.utime(brain / UUID_A, (NOW - 86400.0, NOW - 86400.0))
+
+    res = AntigravitySource(brain_dir=brain, lister=list, max_dirs=2, recent_s=3600.0).collect(_ctx())
+    assert len(res.sessions) == 2
+    assert any(s.address == UUID_A and s.model == "fresh-long-running" for s in res.sessions)
+
+
 def test_falls_back_to_transcript_full_when_compact_absent(tmp_path):
     brain = tmp_path / "brain"
     brain.mkdir()

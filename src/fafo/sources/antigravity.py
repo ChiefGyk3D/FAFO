@@ -8,14 +8,17 @@ rows with `agent="antigravity"` and redacted command lines.
 
 Session discovery scans a configurable `brain_dir` (default
 `~/.gemini/antigravity-cli/brain`) safely and with strict bounds:
-- Every directory and file component is opened by descriptor with `O_NOFOLLOW`
-  (and `O_NONBLOCK` for files) and verified on the descriptor (`fstat`: regular
-  file or directory, owned by this user). Symlinks, FIFOs, devices and other
-  users' files are refused.
-- At most `max_dirs` (default 64) newest UUID directories are examined, and at
-  most `max_bytes` (default 65536) bytes are read from each transcript file
-  (`<uuid>/.system_generated/logs/transcript.jsonl`, falling back to
-  `transcript_full.jsonl` only when `transcript.jsonl` is absent).
+- `brain_dir` (its final component) and every traversed directory and file
+  component below it (`<uuid>`, `.system_generated`, `logs`, and the transcript
+  file) are opened by descriptor with `O_NOFOLLOW` (and `O_NONBLOCK` for files)
+  and verified on the descriptor (`fstat`: regular file or directory, owned by
+  this user). Symlinks, FIFOs, devices and other users' files are refused.
+- Within a bounded directory scan (`MAX_SCAN_ENTRIES`), candidate UUID folders
+  are ranked by their transcript file's `mtime` (with live-process UUID matches
+  prioritized and retained even past `recent_s`), and at most `max_dirs`
+  (default 64) conversations are read, with at most `max_bytes` (default 65536)
+  bytes read from each transcript file (`<uuid>/.system_generated/logs/transcript.jsonl`,
+  falling back to `transcript_full.jsonl` only when `transcript.jsonl` is absent).
 - Only structured metadata (`created_at`/`timestamp`/`started_at`, `model`, and
   `workspace`/`cwd` basename) is read. Prompt text, user messages, thinking,
   secrets and raw tool calls are never read or kept. Model names are never
@@ -252,6 +255,37 @@ def _open_sub_dir(parent_fd: int, name: str, uid: int) -> int | None:
         return None
 
 
+def _stat_transcript_mtime_ns(root_fd: int, uuid_name: str, uid: int) -> int | None:
+    """Safely stat the transcript file mtime_ns under root_fd/uuid_name without following links."""
+    conv_fd = _open_sub_dir(root_fd, uuid_name, uid)
+    if conv_fd is None:
+        return None
+    sys_fd: int | None = None
+    logs_fd: int | None = None
+    try:
+        sys_fd = _open_sub_dir(conv_fd, ".system_generated", uid)
+        if sys_fd is None:
+            return None
+        logs_fd = _open_sub_dir(sys_fd, "logs", uid)
+        if logs_fd is None:
+            return None
+        for fname in _TRANSCRIPT_NAMES:
+            try:
+                st = os.stat(fname, dir_fd=logs_fd, follow_symlinks=False)
+            except OSError as exc:
+                if exc.errno == errno.ENOENT:
+                    continue
+                return None
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != uid:
+                return None
+            return int(st.st_mtime_ns)
+        return None
+    finally:
+        for d in (logs_fd, sys_fd, conv_fd):
+            if d is not None:
+                _close(d)
+
+
 def _open_transcript(logs_fd: int, uid: int) -> tuple[int, os.stat_result] | None:
     """Open transcript.jsonl (or transcript_full.jsonl only on ENOENT). Refuses links/non-regular."""
     for fname in _TRANSCRIPT_NAMES:
@@ -344,7 +378,7 @@ def scan_brain_sessions(
     except OSError:
         return []
 
-    candidates: list[tuple[int, str]] = []
+    candidates: list[tuple[int, int, str]] = []
     try:
         root_st = os.fstat(root_fd)
         if not stat.S_ISDIR(root_st.st_mode) or root_st.st_uid != uid:
@@ -363,15 +397,19 @@ def scan_brain_sessions(
                         continue
                     if not stat.S_ISDIR(st.st_mode) or st.st_uid != uid:
                         continue
-                    candidates.append((st.st_mtime_ns, name))
+                    t_mtime_ns = _stat_transcript_mtime_ns(root_fd, name, uid)
+                    if t_mtime_ns is None:
+                        continue
+                    is_live = 1 if name.lower() in live else 0
+                    candidates.append((is_live, t_mtime_ns, name))
         except OSError:
             return []
 
-        candidates.sort(key=lambda item: (-item[0], item[1].lower()))
+        candidates.sort(key=lambda item: (-item[0], -item[1], item[2].lower()))
         sessions: list[Session] = []
         budget = min(MAX_PASS_BYTES, cap_dirs * cap_bytes)
 
-        for _mtime_ns, uuid_name in candidates[:cap_dirs]:
+        for _is_live, _mtime_ns, uuid_name in candidates[:cap_dirs]:
             conv_fd = _open_sub_dir(root_fd, uuid_name, uid)
             if conv_fd is None:
                 continue
@@ -390,7 +428,9 @@ def scan_brain_sessions(
                     continue
                 t_fd, t_st = opened
                 mtime = float(t_st.st_mtime)
-                if not math.isfinite(mtime) or now - mtime > recent_s:
+                uuid_lower = uuid_name.lower()
+                matched_pid = live.get(uuid_lower, 0)
+                if not math.isfinite(mtime) or (matched_pid == 0 and now - mtime > recent_s):
                     continue
                 as_of = min(mtime, now)
                 read_limit = min(cap_bytes, budget)
@@ -402,9 +442,7 @@ def scan_brain_sessions(
                         continue
                     budget = max(0, budget - len(raw))
                 model, workspace, started_ts = _extract_meta(raw, now)
-                uuid_lower = uuid_name.lower()
                 short_id = uuid_lower[:8]
-                matched_pid = live.get(uuid_lower, 0)
                 is_active = matched_pid > 0 or (0.0 <= now - as_of <= active_s)
                 state = "active" if is_active else "idle"
                 started = started_ts if started_ts is not None else as_of

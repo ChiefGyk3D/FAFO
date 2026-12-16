@@ -1,11 +1,13 @@
 """Antigravity quota source: usage windows from `agy usage --json` or a JSON cache file.
 
 Supports two modes:
-1. Cache mode (`usage_cache` configured): reads a JSON file written externally. The
-   file is opened by descriptor with `O_NOFOLLOW` and `O_NONBLOCK`, must be a regular
-   file owned by the effective user with no group or other permission bits (in a
-   directory owned by this user and not group or other writable), and is capped at
-   256 KiB. Missing cache files return status "absent".
+1. Cache mode (`usage_cache` configured): reads a JSON file written externally. Both
+   its parent directory (final component) and the file itself are opened by descriptor
+   with `O_NOFOLLOW` (and `O_NONBLOCK` for the file). The file must be a regular file
+   owned by the effective user with no group or other permission bits (in a directory
+   owned by this user and not group or other writable), and is capped at 256 KiB.
+   Missing cache files return status "absent"; valid cache files older than
+   `stale_after_s` return status "stale" with their observed usage preserved.
 2. Live CLI mode (`usage_cache` not set): resolves the `agy` binary safely (regular
    executable owned by root or this user, not group/other writable, safe parent
    directories), runs `[binary, "usage", "--json"]` with no shell, an allowlisted
@@ -19,8 +21,10 @@ non-finite constant rejection, integer digit cap, and `jsonsafe.check_finite`).
 Both Gemini (`gemini-5h`, `gemini-weekly`) and third-party (`3p-5h`, `3p-weekly`)
 buckets are mapped and their `reset_time` preserved.
 
-Failures return explicit `SourceResult(status="down")` or `SourceResult(status="stale")`
-with no fabricated 0% usage. Logs carry fixed reason words only.
+Live failures (including timeout) and unreadable/invalid caches return explicit
+`SourceResult(status="down")` with empty `quota={}`, never fabricating 0% usage.
+`status="stale"` is reserved for stale cached readings. Logs carry fixed reason
+words only.
 """
 
 from __future__ import annotations
@@ -98,8 +102,8 @@ _O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _O_CLOEXEC = getattr(os, "O_CLOEXEC", 0)
 _O_NONBLOCK = getattr(os, "O_NONBLOCK", 0)
 _FILE_FLAGS = os.O_RDONLY | _O_NONBLOCK | _O_NOFOLLOW | _O_CLOEXEC
-_DIR_FLAGS = os.O_RDONLY | _O_DIR | _O_CLOEXEC
-_MISSING = (errno.ENOENT, errno.ENOTDIR)
+_DIR_FLAGS = os.O_RDONLY | _O_DIR | _O_NOFOLLOW | _O_CLOEXEC
+_MISSING = (errno.ENOENT,)
 
 Runner = Callable[[list[str], float, Mapping[str, str]], tuple[int, bytes]]
 
@@ -486,9 +490,9 @@ class AntigravityQuotaSource:
             try:
                 code, raw = self._runner(argv, self.timeout_s, self._env)
             except TimeoutError:
-                return self._fail(ctx, "timeout", status="stale")
+                return self._fail(ctx, "timeout")
             except AntigravityQuotaError as exc:
-                return self._fail(ctx, str(exc), status="stale" if str(exc) == "timeout" else "down")
+                return self._fail(ctx, str(exc))
             except OSError:
                 return self._fail(ctx, "unreadable")
         else:
@@ -498,7 +502,7 @@ class AntigravityQuotaSource:
             try:
                 code, raw = _run_subprocess([resolved, "usage", "--json"], self.timeout_s, self._env)
             except AntigravityQuotaError as exc:
-                return self._fail(ctx, str(exc), status="stale" if str(exc) == "timeout" else "down")
+                return self._fail(ctx, str(exc))
 
         if code != 0:
             return self._fail(ctx, "exit_nonzero")
