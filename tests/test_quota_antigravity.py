@@ -229,7 +229,11 @@ def test_real_subprocess_success_and_env_allowlist(tmp_path):
             f"print(json.dumps({VERIFIED_AGY_1_5_31!r}))\n"
         ),
     )
-    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(tmp_path), "SUPER_SECRET_TOKEN": "hunter2"}
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": str(tmp_path),
+        "SUPER_SECRET_TOKEN": "hunter2",
+    }
     src = AntigravityQuotaSource(binary=str(script), timeout_s=5.0, env=env)
     res = src.collect(_ctx())
     assert res.status == "ok"
@@ -389,11 +393,11 @@ def test_config_and_registry_wiring(tmp_path):
 
     p = tmp_path / "fafo.toml"
     p.write_text(
-        '[sources.antigravity_quota]\n'
-        'enabled = true\n'
+        "[sources.antigravity_quota]\n"
+        "enabled = true\n"
         'binary = "/usr/local/bin/agy"\n'
-        'stale_after_s = 900\n'
-        'timeout_s = 4\n',
+        "stale_after_s = 900\n"
+        "timeout_s = 4\n",
         encoding="utf-8",
     )
     cfg = load_config(p)
@@ -415,25 +419,38 @@ def test_renders_cleanly_in_views_table_json_and_tui():
     res = AntigravityQuotaSource(runner=lambda argv, t, e: (0, payload)).collect(_ctx())
     s = snap(taken=NOW, quota=res.quota)
     views = build_views(s, NOW)
-    assert len(views.quota) == 1
-    row = views.quota[0]
-    assert row.name == "antigravity"
-    assert row.stale is False
-    assert row.level == "ok"
-    assert "gemini_5h 5%" in row.text
-    assert "gemini_weekly 2%" in row.text
-    assert "3p_5h 0%" in row.text
-    assert "3p_weekly 0%" in row.text
+    assert len(views.quota) == 2
+    by_name = {q.name: q for q in views.quota}
+    assert set(by_name) == {"agy gemini", "agy 3p"}
+    gem = by_name["agy gemini"]
+    tp = by_name["agy 3p"]
+    assert gem.stale is False and tp.stale is False
+    assert gem.level == "ok" and tp.level == "ok"
+    assert "5h 5%" in gem.text
+    assert "weekly 2%" in gem.text
+    assert "resets 6d" in gem.text
+    assert "5h 0%" in tp.text
+    assert "weekly 0%" in tp.text
 
     table_out = format_table(views, 160)
     assert "QUOTA [account]" in table_out
-    assert "antigravity" in table_out
+    assert "agy gemini" in table_out
+    assert "agy 3p" in table_out
 
     json_doc = json.loads(format_json(s, NOW))
     assert json_doc["quota"]["antigravity"]["gemini_5h"]["used_pct"] == 5.01
 
     page = build_quota_page(views, "")
-    assert len(page.items) == 1
-    _, cells, _ = page.cells(page.items[0])
-    assert cells["NAME"][0] == "antigravity"
-    assert cells["USAGE"][1] == "fg"
+    assert len(page.items) == 2
+    names = {page.cells(it)[1]["NAME"][0] for it in page.items}
+    assert names == {"agy gemini", "agy 3p"}
+    assert all(page.cells(it)[1]["USAGE"][1] == "fg" for it in page.items)
+
+
+def test_split_antigravity_preserves_parent_stale_metadata():
+    payload = json.dumps(VERIFIED_AGY_1_5_31).encode("utf-8")
+    res = AntigravityQuotaSource(runner=lambda argv, t, e: (0, payload)).collect(_ctx())
+    q = {"antigravity": {**res.quota["antigravity"], "stale": True}}
+    views = build_views(snap(taken=NOW, quota=q), NOW)
+    assert len(views.quota) == 2
+    assert all(row.stale is True for row in views.quota)

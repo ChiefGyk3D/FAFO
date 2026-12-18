@@ -53,7 +53,10 @@ def _win(pct, resets, stale=False, as_of=NOW - 10):
 def test_view_renders_windows():
     q = {"claude": {"five_hour": _win(41.4, 7800), "weekly": _win(63.0, 3 * 86400)}}
     v = build_views(snap(quota=q), NOW)
-    assert v.quota[0].text == "five_hour 41% resets 2h10m (pace 0.7x)  weekly 63% resets 3d (pace 1.1x, out in 2d)"
+    assert (
+        v.quota[0].text
+        == "five_hour 41% resets 2h10m (pace 0.7x)  weekly 63% resets 3d00h (pace 1.1x, out in 2d08h)"
+    )
 
 
 def test_view_marks_stale_with_original_age():
@@ -85,17 +88,27 @@ def _doctor_cfg(tmp_path, cache):
     ("reason", "payload", "secret"),
     [
         ("corrupt", b'{"windows": [ SECRET-CORRUPT-TEXT', "SECRET-CORRUPT-TEXT"),
-        ("schema", b'{"windows":[{"label":"5h","used_percent":"SECRET-SCHEMA-9"}]}', "SECRET-SCHEMA-9"),
+        (
+            "schema",
+            b'{"windows":[{"label":"5h","used_percent":"SECRET-SCHEMA-9"}]}',
+            "SECRET-SCHEMA-9",
+        ),
         ("refused", b'{"windows":[]}', None),
     ],
 )
-def test_doctor_shows_reason_word_and_no_input_text(tmp_path, capsys, monkeypatch, reason, payload, secret):
+def test_doctor_shows_reason_word_and_no_input_text(
+    tmp_path, capsys, monkeypatch, reason, payload, secret
+):
     cache_dir = tmp_path / "cachedir"
     cache_dir.mkdir(mode=0o700)
     cache = cache_dir / "usage.json"
     put(cache, payload)  # owner-only on disk; no permissive chmod
     if reason == "refused":
-        _fake_stat(monkeypatch, regular=True, mode=stat.S_IFREG | stat.S_IRUSR | stat.S_IWUSR | stat.S_IWOTH)
+        _fake_stat(
+            monkeypatch,
+            regular=True,
+            mode=stat.S_IFREG | stat.S_IRUSR | stat.S_IWUSR | stat.S_IWOTH,
+        )
     code = cli.main(["doctor", "--config", str(_doctor_cfg(tmp_path, cache))])
     out = capsys.readouterr().out
     lines = [ln for ln in out.splitlines() if ln.startswith("claude_quota ")]
@@ -108,7 +121,10 @@ def test_doctor_shows_reason_word_and_no_input_text(tmp_path, capsys, monkeypatc
 
 def test_error_detail_shows_reason_word_for_cache_error(tmp_path):
     cfg = cfg_from(tmp_path, "")
-    assert cli._error_detail(cfg, quota_claude.QuotaCacheError("refused")) == "QuotaCacheError: refused"
+    assert (
+        cli._error_detail(cfg, quota_claude.QuotaCacheError("refused"))
+        == "QuotaCacheError: refused"
+    )
 
 
 def test_error_detail_hostile_cache_message_falls_back_to_class(tmp_path):
@@ -147,10 +163,12 @@ def test_missing_cache_has_visible_diagnostic(tmp_path):
 
     from fafo.render.table import format_table
 
-    result = run(tmp_path / 'missing.json')
-    assert result.status == 'absent'
-    assert result.quota == {'claude': 'usage cache missing'}
-    assert 'claude  usage cache missing' in format_table(build_views(snap(quota=result.quota), NOW), 144)
+    result = run(tmp_path / "missing.json")
+    assert result.status == "absent"
+    assert result.quota == {"claude": "usage cache missing"}
+    assert "claude  usage cache missing" in format_table(
+        build_views(snap(quota=result.quota), NOW), 144
+    )
 
 
 def test_claude_row_stale_flag_and_shared_rendering():
@@ -158,14 +176,14 @@ def test_claude_row_stale_flag_and_shared_rendering():
     from fafo.render.table import format_table
     from fafo.render.tui import build_quota_page
 
-    q = {'claude': {'five_hour': _win(60, 7800), 'weekly': _win(85, 3 * 86400, True), 'stale': 1}}
+    q = {"claude": {"five_hour": _win(60, 7800), "weekly": _win(85, 3 * 86400, True), "stale": 1}}
     views = build_views(snap(quota=q), NOW)
     row = views.quota[0]
-    assert row.stale and row.level == 'crit'
-    assert [(w.level, w.name) for w in row.windows] == [('warn', 'five_hour'), ('crit', 'weekly')]
-    assert 'resets 2h10m' in row.text and 'resets 3d' in row.text
-    assert '  stale 1' not in row.text
+    assert row.stale and row.level == "crit"
+    assert [(w.level, w.name) for w in row.windows] == [("warn", "five_hour"), ("crit", "weekly")]
+    assert "resets 2h10m" in row.text and "resets 3d" in row.text
+    assert "  stale 1" not in row.text
     assert row.text in format_table(views, 200)
-    page = build_quota_page(views, '')
-    assert page.cells(page.items[0])[1]['USAGE'][1] == 'stale'
-    assert views_to_dict(views, generated=NOW)['quota'][0]['text'] == row.text
+    page = build_quota_page(views, "")
+    assert page.cells(page.items[0])[1]["USAGE"][1] == "stale"
+    assert views_to_dict(views, generated=NOW)["quota"][0]["text"] == row.text
