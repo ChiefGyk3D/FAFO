@@ -276,10 +276,10 @@ def test_control_chars_and_huge_task_sanitized_and_capped():
     )
     n = build_views(s, NOW).sessions[0]
     assert len(n.task) <= 120
-    assert n.task.startswith("okred")
+    assert n.task.startswith("ok red")
     for text in (n.name, n.project, n.task, n.branch, n.worktree, n.children[0].cmd):
         assert not any(ord(c) < 32 or 0x7F <= ord(c) < 0xA0 for c in text)
-    assert n.name == "name" and n.project == "proj"
+    assert n.name == "n ame" and n.project == "proj"
     assert len(n.children[0].cmd) <= 200
 
 

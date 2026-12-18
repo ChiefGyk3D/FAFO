@@ -17,29 +17,59 @@ export const MAX_ATTACHED = 16
 
 const CAP = 160
 
-// OSC (ESC ] ... BEL or ESC \), CSI (ESC [ ... final), any other ESC pair, and the
-// 8-bit forms of OSC and CSI.
-const OSC = /(?:\u001b\]|\u009d)[^\u0007\u001b\u009c]*(?:\u0007|\u001b\\|\u009c)?/g
+// The pane's one text scrub (same rules as sanitize_text in the collector). String sequences
+// (OSC, DCS, SOS, PM, APC; 7-bit and 8-bit; ended by BEL or ST, or running to the end), CSI, and
+// any other ESC pair. Each removed run becomes a space, so the text on both sides cannot join
+// into something that looks legitimate.
+const STRING_SEQ = /(?:\u001b[\]PX^_]|[\u0090\u0098\u009d\u009e\u009f])[\s\S]*?(?:\u0007|\u001b\\|\u009c|$)/g
 const CSI = /(?:\u001b\[|\u009b)[0-?]*[ -/]*[@-~]?/g
 const ESC_PAIR = /\u001b[\s\S]?/g
-// C0, DEL, C1, bidi controls, zero-width characters, line and paragraph separators.
-// Built from a string so no raw separator character sits in the source.
-const CONTROL = new RegExp(
-  '[\\u0000-\\u001f\\u007f-\\u009f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u2069\\ufeff]',
-  'g',
+// Everything that is not printable: controls (C0, DEL, C1), format characters (bidi, zero
+// width, soft hyphen, tags), lone surrogates, private use, unassigned, every space and
+// separator (a plain space comes back), and characters that draw nothing (fillers, variation
+// selectors). Built from a string so no raw separator character sits in the source.
+const UNPRINTABLE = new RegExp(
+  '[\\p{Cc}\\p{Cf}\\p{Cs}\\p{Co}\\p{Cn}\\p{Z}' +
+    '\\u034f\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u3164\\ufe00-\\ufe0f\\uffa0\\ufff0-\\ufff8' +
+    '\\u{e0000}-\\u{e0fff}]',
+  'gu',
 )
+
+// Combining marks (Mn, Mc, Me), the same policy as the collector's sanitize_text: a mark with no
+// base (at the start, or after a space) is dropped, and at most two stay per base character.
+// Accents and non-Latin scripts keep working. Both patterns are flat (no nested quantifier), so
+// there is nothing to backtrack, and the input was cut to cap * 4 before they run.
+const ORPHAN_MARKS = /^\p{M}+|(?<= )\p{M}+/gu
+const MARK_RUN = /(\p{M}{2})\p{M}+/gu
 
 export function clean(value: unknown, cap: number = CAP): string {
   if (typeof value !== 'string') return ''
   const stripped = value
     .slice(0, cap * 4)
-    .replace(OSC, '')
-    .replace(CSI, '')
-    .replace(ESC_PAIR, '')
-    .replace(CONTROL, ' ')
+    .replace(STRING_SEQ, ' ')
+    .replace(CSI, ' ')
+    .replace(ESC_PAIR, ' ')
+    .replace(UNPRINTABLE, ' ')
+    .normalize('NFC')
+    .replace(ORPHAN_MARKS, '')
+    .replace(MARK_RUN, '$1')
     .replace(/ {2,}/g, ' ')
     .trim()
-  return stripped.length > cap ? stripped.slice(0, cap) : stripped
+  return byCodePoint(stripped, cap)
+}
+
+// Cut to `cap` code points, as the collector does, so an astral character is never split into a
+// lone surrogate. One pass over text that is already bounded (cap * 4 units). Every surrogate in
+// `stripped` is half of a valid pair (lone ones were replaced above), so a cut between code points
+// cannot leave one.
+function byCodePoint(text: string, cap: number): string {
+  if (text.length <= cap) return text
+  let end = 0
+  for (let n = 0; n < cap && end < text.length; n++) {
+    const c = text.charCodeAt(end)
+    end += c >= 0xd800 && c <= 0xdbff && end + 1 < text.length ? 2 : 1
+  }
+  return text.slice(0, end)
 }
 
 export function num(value: unknown): number | null {

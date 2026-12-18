@@ -196,9 +196,10 @@ def _helper_policy(args: argparse.Namespace) -> HelperPolicy:
 
 
 def _clean(text: str) -> str:
-    """Strip control characters and escape sequences from every line of output text."""
+    """Remove control characters and escape sequences from every line of output text. A removed
+    run shows as "?", so the text around it cannot join into something that looks legitimate."""
     lines = text.split("\n")
-    return "\n".join(sanitize_text(line, len(line)) for line in lines)
+    return "\n".join(sanitize_text(line, len(line), mark="?", collapse=False) for line in lines)
 
 
 def _emit(text: str) -> None:

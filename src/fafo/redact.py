@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from typing import NamedTuple
 
 ARGS_MODES = ("allowlist", "safe")
 ARG = "<arg>"
@@ -58,10 +59,84 @@ _PATH_SEGMENT = re.compile(r"^[\w.@+-]{0,39}$")
 
 
 def _normalize(s: str) -> str:
-    """The exact form that is decided on and emitted: stripped, NFKC, stripped again."""
-    s = _strip(s)
+    """The form that allowlist and display decisions run on: stripped, NFKC, stripped again. A
+    removed run leaves a space, so a token that held removed data can never equal a clean one
+    ("--ver" + escape + "bose" is not "--verbose")."""
+    s = _strip(s, " ")
     s = unicodedata.normalize("NFKC", s)
-    return _strip(s)
+    return _strip(s, " ")
+
+
+def _drop_marks(s: str) -> str:
+    """Remove every combining mark (Mn, Mc, Me). One linear pass."""
+    return "".join(ch for ch in s if unicodedata.category(ch)[0] != "M")
+
+
+def _normalize_glued(s: str) -> str:
+    """The mask-only, fail-closed credential reading: every removed class goes (controls, escape
+    sequences, invisibles) and so does every combining mark, before and after NFKC, so no mark can
+    split a key prefix, a secret word or a long run, or compose into a letter that hides one. It is
+    used only to decide whether to MASK (the credential mask and _classify), never to
+    display or to compare against an allowlist, so it can only mask more, never show more."""
+    s = _drop_marks(_strip(s, ""))
+    s = unicodedata.normalize("NFKC", s)
+    return _drop_marks(_strip(s, ""))
+
+
+def _glued_keep_marks(s: str) -> str:
+    """The deletion reading that keeps combining marks (the mark-dropped one is an extra reading,
+    never a replacement, so a mark cannot cause a miss that either reading alone would catch)."""
+    s = _strip(s, "")
+    s = unicodedata.normalize("NFKC", s)
+    return _strip(s, "")
+
+
+class _Tok(NamedTuple):
+    """One argv token, read both ways. `spaced` is the boundary form: display and allowlist
+    equality only. Everything else is a decision, taken as the OR of three readings (boundary,
+    glued with marks, glued without marks), so it can only mask more, never show more."""
+
+    spaced: str
+    shape: bool  # a credential shape in a reading that differs from the boundary form
+    secret: bool  # secret-named (broad substring match) in any reading
+    header: bool  # a header word ("Authorization:", "Basic", "Cookie") in any reading
+    flag: bool  # starts like a flag in any reading
+    ordinary: bool  # the joined text is plain letters only: no syntax, no digits, no flag
+    changed: bool  # a reading differs from the boundary form (removed data or marks)
+
+
+def _classify(tok: object) -> _Tok | None:
+    """The one per-token classification redact_argv and _safe_tail use, or None for a value that
+    is not a str or is over the length cap (no regex runs on it)."""
+    if not isinstance(tok, str) or len(tok) > MAX_TOKEN_LEN:
+        return None
+    spaced = _normalize(tok)
+    glued = _normalize_glued(tok)
+    readings = [spaced, _glued_keep_marks(tok), glued]
+    others = [r for r in readings if r != spaced]
+    return _Tok(
+        spaced,
+        shape=any(_is_credential(r) or _secretish(r) for r in others),
+        secret=any(_secret_name(r.lstrip("-")) for r in readings),
+        header=any(r.lower().rstrip(":") in _HEADER_WORDS for r in readings),
+        flag=any(r.startswith("-") and _FLAG_NAME.match(r.partition("=")[0]) for r in readings),
+        ordinary=glued.isalpha(),
+        changed=bool(others),
+    )
+
+
+def _token(tok: object) -> str | None:
+    """A shown-token candidate for redact_argv: its boundary form, or None (shown as a
+    placeholder) when it is not a str, is over the length cap, or held removed data or marks
+    whose joined form looks like a credential: a credential shape, or a secret name that is not
+    just an ordinary word (so "compa" + mark + "ss" reads as "compass" does, while a key=value,
+    a flag or a digit-bearing token stays masked)."""
+    info = _classify(tok)
+    if info is None:
+        return None
+    if info.shape or (info.changed and info.secret and not info.ordinary):
+        return None
+    return info.spaced
 
 
 def _secret_name(name: str) -> bool:
@@ -121,11 +196,8 @@ def redact_argv(
     n = len(items)
 
     def norm(idx: int) -> str | None:
-        """Normalized token, or None if not a str or over the length cap (no regex runs)."""
-        tok = items[idx]
-        if not isinstance(tok, str) or len(tok) > MAX_TOKEN_LEN:
-            return None
-        return _normalize(tok)
+        """Boundary-form token, or None (see _token). Over-long tokens run no regex."""
+        return _token(items[idx])
 
     # Leading VAR=value words are environment assignments: never shown.
     while i < n:
@@ -157,7 +229,7 @@ def redact_argv(
         _safe_tail(items, i, shown, valued, interp, out)
         if len(out) > SAFE_MAX_TOKENS:
             out = [*out[:SAFE_MAX_TOKENS], "..."]
-        return sanitize_text(" ".join(out), MAX_REDACTED_LEN)
+        return sanitize_text(" ".join(out), MAX_REDACTED_LEN, collapse=False)
 
     while i < n:
         tok = norm(i)
@@ -185,7 +257,7 @@ def redact_argv(
 
     if len(out) > MAX_TOKENS:
         out = [*out[:MAX_TOKENS], "..."]
-    return sanitize_text(" ".join(out), MAX_REDACTED_LEN)
+    return sanitize_text(" ".join(out), MAX_REDACTED_LEN, collapse=False)
 
 
 # ---- Safe mode (args_mode = "safe") ----
@@ -205,7 +277,9 @@ _EMBEDDED_PREFIX = re.compile(
 )
 _SWITCH_LETTERS = frozenset("vxlarfhqstzind")
 _CODE_CLUSTER = re.compile(r"^(-[abdf-zA-Z]{0,4}[ce])")
-_HEADER_WORDS = frozenset({"bearer", "basic", "authorization"})
+_HEADER_WORDS = frozenset(
+    {"bearer", "basic", "authorization", "cookie", "proxy-authorization", "x-api-key"}
+)
 _SINGLE_DASH_MAX = 5  # letters after a single dash; longer is likely an option with a glued value
 
 
@@ -278,18 +352,19 @@ def _safe_tail(
     python = interp is not None and interp.startswith("python")
 
     def norm(idx: int) -> str | None:
-        tok = items[idx]
-        if not isinstance(tok, str) or len(tok) > MAX_TOKEN_LEN:
-            return None
-        return _normalize(tok)
+        return _token(items[idx])
 
     while i < n and len(out) <= SAFE_MAX_TOKENS:
+        info = _classify(items[i])
         tok = norm(i)
         i += 1
         if tok is None:
             out.append(ARG)
-            prev_secret = after_flag = False
+            # a nulled token still decides what follows: from the classification, as for any token
+            prev_secret = info is not None and (info.secret or info.header)
+            after_flag = info is not None and info.flag and not prev_secret
             continue
+        assert info is not None  # tok is not None only for a classified token
         prev, prev_secret = prev_secret, False
         was_flag, after_flag = after_flag, False
         if tok in shown:
@@ -301,7 +376,7 @@ def _safe_tail(
                     i += 1
                     continue
             out.append(_keep(tok))
-            after_flag = tok.startswith("-")
+            after_flag = tok.startswith("-") or info.flag
             continue
         if tok == "--":  # option terminator: no value follows, later words are ordinary
             out.append(tok)
@@ -325,10 +400,15 @@ def _safe_tail(
                 out.append(f"{name}={ARG}" if _flag_ok(name) else ARG)
             else:
                 out.append(tok if _flag_ok(tok) else ARG)
-                prev_secret = _secret_name(tok.lstrip("-"))
+                prev_secret = _secret_name(tok.lstrip("-")) or info.secret or info.header
                 after_flag = True
             continue
-        if tok.lower().rstrip(":") in _HEADER_WORDS:
+        if info.flag:  # a flag only in a joined reading (a mark or removed data in its name)
+            out.append(ARG)
+            prev_secret = info.secret or info.header
+            after_flag = True
+            continue
+        if info.header:
             out.append(ARG)
             prev_secret = True
             continue
@@ -352,26 +432,75 @@ _CSI = re.compile("(?:\x1b\\[|\x9b)[0-?]*[ -/]*[@-~]?")
 _ESC_OTHER = re.compile("\x1b[\\s\\S]?")
 
 
-def _strip(s: str) -> str:
-    s = _ESC_STRING.sub("", s)
-    s = _CSI.sub("", s)
-    s = _ESC_OTHER.sub("", s)
+def _strip(s: str, mark: str) -> str:
+    """The one text scrub. Escape sequences (7-bit and 8-bit, terminated or not) go whole. Then
+    every character that is not printable goes: C0, DEL and C1 controls, bidi and zero-width
+    format characters, line and paragraph separators, lone surrogates, private-use and
+    unassigned code points, and invisible fillers. A Unicode space becomes a plain space.
+    `mark` replaces each removed run, so text on both sides of an injected sequence cannot join
+    into something that looks legitimate."""
+    s = _ESC_STRING.sub(mark, s)
+    s = _CSI.sub(mark, s)
+    s = _ESC_OTHER.sub(mark, s)
     kept = []
+    gap = False
     for ch in s:
-        cat = unicodedata.category(ch)
-        # Cc: C0, DEL, C1. Cf: bidi and zero-width. Cs: lone surrogates. Zl/Zp: line seps.
-        if cat in ("Cc", "Cf", "Cs", "Zl", "Zp"):
-            continue
-        kept.append(ch)
+        if ch == " " or (ch.isprintable() and not _is_filler(ch)):
+            kept.append(ch)
+            gap = False
+        elif unicodedata.category(ch) == "Zs":
+            kept.append(" ")
+            gap = False
+        else:
+            if mark and not gap:
+                kept.append(mark)
+            gap = True
     return "".join(kept)
+
+
+def _is_filler(ch: str) -> bool:
+    """A printable-category character that draws nothing (Hangul fillers, the combining grapheme
+    joiner, variation selectors, Mongolian free variation selectors, tag characters)."""
+    cp = ord(ch)
+    return cp >= 0x34F and any(lo <= cp <= hi for lo, hi in _DEFAULT_IGNORABLE)
 
 
 SANITIZE_SCAN_FACTOR = 8
 SANITIZE_SCAN_SLACK = 256
+MAX_MARKS_PER_BASE = 2
+_SPACE_RUN = re.compile(" {2,}")
 
 
-def sanitize_text(s: str, max_len: int = 200) -> str:
-    """Strip control chars and terminal escape sequences, then truncate to `max_len`.
+def _limit_marks(s: str) -> str:
+    """Combining marks (Mn, Mc, Me): drop one with no base (at the start, or after a space) and
+    keep at most MAX_MARKS_PER_BASE after each base character. Accents and non-Latin scripts stay.
+    One pass, no regex, so there is nothing to backtrack."""
+    out = []
+    run = 0
+    based = False
+    for ch in s:
+        if unicodedata.category(ch)[0] == "M":
+            if based and run < MAX_MARKS_PER_BASE:
+                out.append(ch)
+                run += 1
+        else:
+            out.append(ch)
+            run = 0
+            based = ch != " "
+    return "".join(out)
+
+
+def sanitize_text(s: str, max_len: int = 200, *, mark: str = " ", collapse: bool = True) -> str:
+    """The canonical text scrub for anything that can reach a terminal: remove control chars and
+    terminal escape sequences, keep printable text only, then truncate to `max_len`.
+
+    `mark` replaces each removed run, a plain space by default, so the text on both sides cannot
+    join into a word that was never there ("ALLOW" + escape + "ED"). The pane's clean() does the
+    same. A caller that truly needs deletion passes mark="" and says why. With `collapse` (the
+    default) runs of spaces become one and the ends are trimmed, as in clean().
+
+    Combining marks are limited after the scrub: NFC first, then a mark with no base is dropped
+    and at most two marks stay per base character (see _limit_marks).
 
     Bounded input: only the first SANITIZE_SCAN_FACTOR * max_len + SANITIZE_SCAN_SLACK characters
     are scanned, so the work and the copy do not grow with an untrusted input. Text past that
@@ -383,7 +512,11 @@ def sanitize_text(s: str, max_len: int = 200) -> str:
     """
     if max_len <= 0:
         return ""
-    return _strip(s[: SANITIZE_SCAN_FACTOR * max_len + SANITIZE_SCAN_SLACK])[:max_len]
+    head = s[: SANITIZE_SCAN_FACTOR * max_len + SANITIZE_SCAN_SLACK]
+    out = _limit_marks(unicodedata.normalize("NFC", _strip(head, mark)))
+    if collapse:
+        out = _SPACE_RUN.sub(" ", out).strip(" ")
+    return out[:max_len]
 
 
 def mask_credentials(text: str) -> str:
@@ -495,7 +628,7 @@ def _decide(texts: list[str], cut_word: int) -> list[bool]:
     colon_before = False  # the previous word is a secret key with its separator ("password:")
     prev = ""
     for index, raw in enumerate(texts):
-        word = _normalize(raw)
+        word = _normalize_glued(raw)
         is_flag = word.startswith("-")
         is_sep = word in ("=", ":")
         key = word.rstrip("=:")
@@ -680,4 +813,4 @@ def masked_text(text: str, cap: int, bound: int = 64 * 1024) -> str:
     is masked whole (see mask_credentials). Callers that display text cut by `cap` should use this,
     not sanitize_text after mask_credentials on a pre-cut string: the cut would come first.
     """
-    return sanitize_text(_mask(text[:bound], cut=_cap_cuts_word(text, bound)), cap)
+    return sanitize_text(_mask(text[:bound], cut=_cap_cuts_word(text, bound)), cap, collapse=False)

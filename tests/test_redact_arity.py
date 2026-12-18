@@ -29,7 +29,7 @@ def test_value_flag_value_is_still_masked_and_normalized():
     out = redact_argv(["tool", "--model", "ghp_abcdefghijklmnop"], {"--model"}, value_flags=vf)
     assert out == "tool --model <redacted>"
     out = redact_argv(["tool", "--model", "a" + chr(0x200B) + "b"], {"--model"}, value_flags=vf)
-    assert out == "tool --model ab"
+    assert out == "tool --model a b"  # removed data leaves a boundary, never a joined word
 
 
 def test_value_flag_followed_by_another_flag_does_not_consume_it():
