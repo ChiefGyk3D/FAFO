@@ -31,7 +31,6 @@ jobs:
       python-versions: '["3.12", "3.13", "3.14"]'
       pr-python-versions: '["3.12", "3.14"]'
       coverage-python-version: "3.14"
-      skip-docs-only: true
       install-command: |
         python -m pip install --upgrade pip
         pip install -e ".[dev]"
