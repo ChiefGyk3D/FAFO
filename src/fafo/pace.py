@@ -26,8 +26,17 @@ from dataclasses import dataclass
 
 FIVE_HOUR_S = 5 * 3600.0
 WEEK_S = 7 * 86400.0
-# Window name (both row shapes: Claude's nested names, Codex's flat labels) -> length in seconds.
-WINDOW_SECONDS = {"five_hour": FIVE_HOUR_S, "5h": FIVE_HOUR_S, "weekly": WEEK_S, "wk": WEEK_S}
+# Window name (nested names and flat labels) -> length in seconds.
+WINDOW_SECONDS = {
+    "five_hour": FIVE_HOUR_S,
+    "5h": FIVE_HOUR_S,
+    "weekly": WEEK_S,
+    "wk": WEEK_S,
+    "gemini_5h": FIVE_HOUR_S,
+    "gemini_weekly": WEEK_S,
+    "3p_5h": FIVE_HOUR_S,
+    "3p_weekly": WEEK_S,
+}
 MIN_ELAPSED_FRAC = 0.02
 # The sources report whole percent: a reading of N means somewhere in N +- this many points.
 ROUND_HALF_PCT = 0.5
@@ -122,13 +131,15 @@ def compute_pace(used_pct: object, resets_in_s: object, length_s: object) -> Pac
         remaining = (100.0 - used) * elapsed / used  # no division by an underflowed rate
     except (ArithmeticError, ValueError):
         return Pace(ratio, None, low, high)
-    return Pace(ratio, remaining if math.isfinite(remaining) and remaining < left else None, low, high)
+    return Pace(
+        ratio, remaining if math.isfinite(remaining) and remaining < left else None, low, high
+    )
 
 
 def _span(seconds: float) -> str:
     n = max(int(seconds), 60)
-    if n >= 2 * 86400:
-        return f"{n // 86400}d"
+    if n >= 86400:
+        return f"{n // 86400}d{(n % 86400) // 3600:02d}h"
     if n >= 3600:
         return f"{n // 3600}h{(n % 3600) // 60:02d}m"
     return f"{n // 60}m"
@@ -176,10 +187,22 @@ def iter_windows(quota: object) -> Iterable[tuple[str, str, object, object, bool
         for k in sorted(val, key=safe_str)[:_MAX_WINDOWS]:
             w = val[k]
             if isinstance(w, dict) and "used_pct" in w:
-                yield safe_str(key), safe_str(k), w.get("used_pct"), w.get("resets_in_s"), w.get("stale") is True
+                yield (
+                    safe_str(key),
+                    safe_str(k),
+                    w.get("used_pct"),
+                    w.get("resets_in_s"),
+                    w.get("stale") is True,
+                )
             elif (
                 _num(w) is not None
                 and safe_str(k) not in FLAT_QUOTA_METADATA
                 and not safe_str(k).endswith("_resets_in_s")
             ):
-                yield safe_str(key), safe_str(k), w, val.get(f"{safe_str(k)}_resets_in_s"), flat_stale
+                yield (
+                    safe_str(key),
+                    safe_str(k),
+                    w,
+                    val.get(f"{safe_str(k)}_resets_in_s"),
+                    flat_stale,
+                )

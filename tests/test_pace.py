@@ -58,8 +58,8 @@ def test_burning_fast_projects_exhaustion_before_reset():
 
 
 def test_weekly_projection_reads_in_days():
-    p = compute_pace(60.0, WEEK_S * 0.5, WEEK_S)  # 60 at half elapsed: out in 2.33d
-    assert p is not None and pace_text(p) == "pace 1.2x, out in 2d"
+    p = compute_pace(60.0, WEEK_S * 0.5, WEEK_S)  # 60 at half elapsed: out in 2d08h
+    assert p is not None and pace_text(p) == "pace 1.2x, out in 2d08h"
 
 
 def test_slow_burn_has_no_exhaustion_text():
@@ -129,7 +129,9 @@ def test_iter_windows_reads_both_row_shapes_and_survives_junk():
     flat = {"5h": 7.0, "5h_resets_in_s": 7800.0, "wk": 42, "as_of": NOW, "stale": 0}
     got = list(iter_windows({"claude": nested, "codex": flat, "bad": "text", "worse": [1]}))
     names = {(p, w) for p, w, *_ in got}
-    assert ("claude", "five_hour") in names and ("codex", "5h") in names and ("codex", "wk") in names
+    assert (
+        ("claude", "five_hour") in names and ("codex", "5h") in names and ("codex", "wk") in names
+    )
     assert ("bad", "x") not in names
 
 
@@ -154,7 +156,7 @@ def test_nested_window_text_carries_pace():
 
 def test_flat_codex_row_carries_pace():
     flat = {"as_of": NOW, "stale": 0, "wk": 60, "wk_resets_in_s": WEEK_S / 2}
-    assert _row({"codex": flat}).text == "weekly 60% resets 3d (pace 1.2x, out in 2d)"
+    assert _row({"codex": flat}).text == "weekly 60% resets 3d12h (pace 1.2x, out in 2d08h)"
 
 
 def test_pace_disabled_leaves_text_unchanged():
@@ -191,15 +193,17 @@ def test_table_and_views_json_show_the_pace_text():
 def test_range_early_in_a_week_shows_low_and_high():
     p = compute_pace(4.0, WEEK_S - 4.05 * H, WEEK_S)  # 4 percent, 2.4 percent elapsed
     assert p is not None and ROUND_HALF_PCT == 0.5
-    assert p.low == pytest.approx(3.5 / (100 * 4.05 / 168)) and p.high == pytest.approx(4.5 / (100 * 4.05 / 168))
+    assert p.low == pytest.approx(3.5 / (100 * 4.05 / 168)) and p.high == pytest.approx(
+        4.5 / (100 * 4.05 / 168)
+    )
     assert p.low < p.ratio < p.high
-    assert pace_text(p) == "pace 1.7x, 1.5-1.9x, out in 4d"
+    assert pace_text(p) == "pace 1.7x, 1.5-1.9x, out in 4d01h"
 
 
 def test_range_collapses_late_in_the_window():
     p = compute_pace(60.0, WEEK_S * 0.5, WEEK_S)
     assert p is not None and p.low < p.ratio < p.high
-    assert pace_text(p) == "pace 1.2x, out in 2d"
+    assert pace_text(p) == "pace 1.2x, out in 2d08h"
 
 
 def test_range_width_threshold_is_two_tenths_at_one_decimal():
@@ -237,8 +241,8 @@ def test_default_pace_constructor_still_works():
 def test_range_in_views_json_and_table():
     q = {"codex": {"weekly": 4.0, "weekly_resets_in_s": WEEK_S - 4.05 * H}}
     v = build_views(snap(quota=q), NOW)
-    assert "pace 1.7x, 1.5-1.9x, out in 4d)" in format_table(v, 144)
-    assert "pace 1.7x, 1.5-1.9x, out in 4d)" in views_to_dict(v)["quota"][0]["text"]
+    assert "pace 1.7x, 1.5-1.9x, out in 4d01h)" in format_table(v, 144)
+    assert "pace 1.7x, 1.5-1.9x, out in 4d01h)" in views_to_dict(v)["quota"][0]["text"]
 
 
 # -- attention rule -----------------------------------------------------------------------------
@@ -303,8 +307,11 @@ def test_config_defaults(tmp_path):
 
 
 def test_config_reads_table(tmp_path):
-    cfg = _load(tmp_path, "[pace]\nenabled = false\nhistory_interval_s = 60\n"
-                "history_max_samples = 50\npace_warn = 2\n")
+    cfg = _load(
+        tmp_path,
+        "[pace]\nenabled = false\nhistory_interval_s = 60\n"
+        "history_max_samples = 50\npace_warn = 2\n",
+    )
     assert cfg.pace == PacePolicy(False, 60.0, 50, 2.0)
     assert policy_from_config(cfg).attention.pace_limit == 0.0  # off with the feature
 
@@ -315,7 +322,7 @@ def test_config_reads_table(tmp_path):
         "[pace]\nenabled = 1\n",
         "[pace]\nhistory_interval_s = 1\n",
         "[pace]\nhistory_interval_s = 999999\n",
-        "[pace]\nhistory_interval_s = \"300\"\n",
+        '[pace]\nhistory_interval_s = "300"\n',
         "[pace]\nhistory_max_samples = 3\n",
         "[pace]\nhistory_max_samples = 100000\n",
         "[pace]\nhistory_max_samples = 50.5\n",
@@ -368,7 +375,11 @@ def test_record_writes_numbers_only_private_file(tmp_path):
     row = next(s for s in doc["samples"] if s[2] == "five_hour")
     assert row == [NOW, "claude", "five_hour", 41.4, 0.52]
     rows = load_samples(path, 2000)
-    assert {(s[1], s[2]) for s in rows} == {("claude", "five_hour"), ("claude", "weekly"), ("codex", "5h")}
+    assert {(s[1], s[2]) for s in rows} == {
+        ("claude", "five_hour"),
+        ("claude", "weekly"),
+        ("codex", "5h"),
+    }
 
 
 def test_write_is_throttled_to_the_interval(tmp_path):
@@ -401,8 +412,10 @@ def test_count_cap_drops_the_oldest(tmp_path):
 
 def test_byte_cap_prunes_on_write(tmp_path):
     r, clock = ring(tmp_path, history_max_samples=20000)
-    big = {f"p{i}": {"five_hour": {"used_pct": 1.0, "resets_in_s": 9000, "stale": False}}
-           for i in range(30)}
+    big = {
+        f"p{i}": {"five_hour": {"used_pct": 1.0, "resets_in_s": 9000, "stale": False}}
+        for i in range(30)
+    }
     for _ in range(40):
         r.record(big, {"load1": 1.0})
         clock.t += 301
@@ -412,8 +425,18 @@ def test_byte_cap_prunes_on_write(tmp_path):
 
 @pytest.mark.parametrize(
     "content",
-    [b"", b"{", b"\x00\xff\xfe", b"[]", b"null", b'{"v":1}', b'{"v":1,"samples":5}',
-     b'{"v":2,"samples":[]}', b"[" * 5000 + b"]" * 5000, b'{"v":1,"samples":[[1,2,3]]}'],
+    [
+        b"",
+        b"{",
+        b"\x00\xff\xfe",
+        b"[]",
+        b"null",
+        b'{"v":1}',
+        b'{"v":1,"samples":5}',
+        b'{"v":2,"samples":[]}',
+        b"[" * 5000 + b"]" * 5000,
+        b'{"v":1,"samples":[[1,2,3]]}',
+    ],
 )
 def test_corrupt_file_is_discarded_and_rebuilt(tmp_path, content):
     path = tmp_path / HISTORY_NAME
@@ -426,9 +449,14 @@ def test_corrupt_file_is_discarded_and_rebuilt(tmp_path, content):
 
 def test_bad_rows_are_dropped_good_rows_kept(tmp_path):
     path = tmp_path / HISTORY_NAME
-    rows = [[NOW - 600, "claude", "weekly", 10.0, None], [NOW - 500, "x" * 99, "w", 1.0, 0.0],
-            [NOW - 400, "claude", "weekly", 500.0, 0.0],
-            [True, "claude", "weekly", 1.0, 0.0], "junk", [NOW - 300, "a b", "weekly", 1.0, 0.0]]
+    rows = [
+        [NOW - 600, "claude", "weekly", 10.0, None],
+        [NOW - 500, "x" * 99, "w", 1.0, 0.0],
+        [NOW - 400, "claude", "weekly", 500.0, 0.0],
+        [True, "claude", "weekly", 1.0, 0.0],
+        "junk",
+        [NOW - 300, "a b", "weekly", 1.0, 0.0],
+    ]
     path.write_text(json.dumps({"v": 1, "samples": rows}))
     os.chmod(path, 0o600)
     got = load_samples(path, 2000)
@@ -491,9 +519,13 @@ def test_clock_going_backwards_drops_future_samples_and_still_records(tmp_path):
 
 
 def test_stale_and_junk_windows_are_not_recorded(tmp_path):
-    q = {"claude": {"five_hour": {"used_pct": 41.0, "resets_in_s": 9000, "stale": True},
-                    "weekly": {"used_pct": float("nan"), "resets_in_s": 9000, "stale": False}},
-         "bad key!": {"weekly": {"used_pct": 5.0, "stale": False}}}
+    q = {
+        "claude": {
+            "five_hour": {"used_pct": 41.0, "resets_in_s": 9000, "stale": True},
+            "weekly": {"used_pct": float("nan"), "resets_in_s": 9000, "stale": False},
+        },
+        "bad key!": {"weekly": {"used_pct": 5.0, "stale": False}},
+    }
     r, _ = ring(tmp_path)
     assert r.record(q, {}) is False
     assert not (tmp_path / HISTORY_NAME).exists()
@@ -599,16 +631,20 @@ def test_huge_integers_are_not_numbers_anywhere_in_pace(bad):
     assert compute_pace(50.0, bad, FIVE_HOUR_S) is None
     assert compute_pace(50.0, 9000.0, bad) is None
     assert window_pace_text("five_hour", bad, 9000.0, False) == ""
-    q = {"claude": {"five_hour": {"used_pct": bad, "resets_in_s": bad, "stale": False}},
-         "codex": {"5h": bad, "5h_resets_in_s": bad, "stale": bad, "as_of": bad}}
+    q = {
+        "claude": {"five_hour": {"used_pct": bad, "resets_in_s": bad, "stale": False}},
+        "codex": {"5h": bad, "5h_resets_in_s": bad, "stale": bad, "as_of": bad},
+    }
     list(iter_windows(q))  # must not raise
 
 
 @pytest.mark.parametrize("bad", [HUGE, HUGE_NEG], ids=["pos", "neg"])
 def test_huge_integers_in_attention_and_the_ring(tmp_path, bad):
-    q = {"claude": {"five_hour": {"used_pct": bad, "resets_in_s": bad, "as_of": bad, "stale": bad}},
-         "codex": {"5h": bad, "5h_resets_in_s": bad, "stale": bad, "as_of": bad},
-         "x": {"five_hour": {"used_pct": 50.0, "resets_in_s": bad, "stale": False}}}
+    q = {
+        "claude": {"five_hour": {"used_pct": bad, "resets_in_s": bad, "as_of": bad, "stale": bad}},
+        "codex": {"5h": bad, "5h_resets_in_s": bad, "stale": bad, "as_of": bad},
+        "x": {"five_hour": {"used_pct": 50.0, "resets_in_s": bad, "stale": False}},
+    }
     compute_attention(snap(quota=q), NOW, AttentionPolicy())
     r, _ = ring(tmp_path)
     assert r.record(q, {"load1": bad}) in (True, False)  # never raises
@@ -618,8 +654,12 @@ def test_huge_integers_in_attention_and_the_ring(tmp_path, bad):
 def test_huge_integers_in_history_rows_are_dropped(tmp_path, bad):
     path = tmp_path / HISTORY_NAME
     good = [NOW - 600, "claude", "weekly", 10.0, None]
-    rows = [good, [bad, "claude", "weekly", 1.0, None], [NOW - 5, "claude", "weekly", bad, None],
-            [NOW - 4, "claude", "weekly", 1.0, bad]]
+    rows = [
+        good,
+        [bad, "claude", "weekly", 1.0, None],
+        [NOW - 5, "claude", "weekly", bad, None],
+        [NOW - 4, "claude", "weekly", 1.0, bad],
+    ]
     path.write_text(json.dumps({"v": 1, "samples": rows}))
     os.chmod(path, 0o600)
     assert [s[0] for s in load_samples(path, 2000)] == [NOW - 600]
@@ -662,8 +702,11 @@ def _keeps_ticking(cfg):
 def test_collector_survives_a_hostile_quota_and_still_writes_the_snapshot(tmp_path):
     from test_collector import Running
 
-    hostile = {"claude": {"five_hour": {
-        "used_pct": HUGE, "resets_in_s": HUGE_NEG, "as_of": HUGE, "stale": False}}}
+    hostile = {
+        "claude": {
+            "five_hour": {"used_pct": HUGE, "resets_in_s": HUGE_NEG, "as_of": HUGE, "stale": False}
+        }
+    }
     cfg, col = _collector(tmp_path, hostile)
     with Running(col):
         _keeps_ticking(cfg)
@@ -745,8 +788,12 @@ def test_refused_parent_warns_once(tmp_path, caplog):
 def test_events_and_views_survive_huge_quota_numbers():
     from fafo.render.events import state_of
 
-    q = {"claude": {"five_hour": {"used_pct": HUGE, "resets_in_s": HUGE, "as_of": HUGE, "stale": False}},
-         "codex": {"5h": HUGE, "5h_resets_in_s": HUGE, "stale": HUGE, "as_of": HUGE}}
+    q = {
+        "claude": {
+            "five_hour": {"used_pct": HUGE, "resets_in_s": HUGE, "as_of": HUGE, "stale": False}
+        },
+        "codex": {"5h": HUGE, "5h_resets_in_s": HUGE, "stale": HUGE, "as_of": HUGE},
+    }
     state_of(snap(quota=q))
     build_views(snap(quota=q), NOW)
 
@@ -910,7 +957,8 @@ def test_record_never_raises_on_an_unexpected_exception_class(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "now", [10**10000, -(10**10000), float("nan"), float("inf"), "12", True, None],
+    "now",
+    [10**10000, -(10**10000), float("nan"), float("inf"), "12", True, None],
     ids=["huge", "neghuge", "nan", "inf", "str", "bool", "none"],
 )
 def test_sparks_total_over_an_invalid_now(tmp_path, now):

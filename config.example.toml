@@ -5,7 +5,8 @@
 # (a file path; the file is never read by the config).
 #
 # Sources that need no options (host, claude, codex, gemini, codex_quota) are on by default.
-# ollama, runners, copilot, codex_jobs, ledger, llm_leases and claude_quota are off until you add their table below.
+# ollama, runners, copilot, codex_jobs, ledger, llm_leases, claude_quota, antigravity and
+# antigravity_quota are off until you add their table below.
 #
 # The blocks between the BEGIN and END marker lines are examples. A test removes the
 # leading "# " from them and checks that the result loads and builds, so they cannot rot.
@@ -109,6 +110,31 @@ enabled = true
 
 [sources.gemini]
 enabled = true
+
+#@ BEGIN example
+## Antigravity CLI observer: live `agy` processes plus bounded local session discovery
+## from `brain_dir` (default `~/.gemini/antigravity-cli/brain`). Off until this table exists.
+## Observer-only: reads only non-sensitive metadata (UUID, observed model, workspace basename,
+## timestamps) with descriptor no-follow checks and byte/directory caps. Prompt text is never read.
+# [sources.antigravity]
+# enabled = true
+# brain_dir = "~/.gemini/antigravity-cli/brain"
+# max_dirs = 64
+# max_bytes = 65536
+# recent_s = 3600
+# active_s = 300
+#@ END example
+
+#@ BEGIN example
+## Antigravity quota: reads usage windows from `agy usage --json` or a configured JSON cache file.
+## Off until this table exists. Never fabricates 0% on failure.
+# [sources.antigravity_quota]
+# enabled = true
+# interval_s = 60
+# timeout_s = 5
+# binary = "agy"
+# stale_after_s = 1800
+#@ END example
 
 #@ BEGIN example
 ## Codex quota: the 5-hour and weekly rate-limit windows (percent used, resets in) that Codex
