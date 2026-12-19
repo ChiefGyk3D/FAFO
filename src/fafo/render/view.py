@@ -37,7 +37,9 @@ from ..store import read_snapshot
 from ..usage import MAX_TOKENS, UsageData, UsageLine, UsagePolicy, build_usage, read_usage, tok_text
 
 MAX_SESSIONS = 200
-MAX_CHILDREN = 256  # rows kept per session for children and for expanded helpers; the rest are counted
+MAX_CHILDREN = (
+    256  # rows kept per session for children and for expanded helpers; the rest are counted
+)
 MAX_GROUP_ROWS = 256
 MAX_RUNNERS = 64
 MAX_JOB_ROWS = 64
@@ -329,7 +331,9 @@ class ProjectGroup:
     name: str
     summary: str  # `7 sessions: 2 busy, 4 idle, 1 unknown`
     total: int
-    key: str = ""  # stable id of the project (a hash of the full name); `name` is capped for display
+    key: str = (
+        ""  # stable id of the project (a hash of the full name); `name` is capped for display
+    )
     issue: bool = False  # any session of the project has an issue
     busy: int = 0
     pids: list[int] = field(default_factory=list)
@@ -799,7 +803,9 @@ def _project_groups(
         )
         rank = 0 if issue else 1 if busy else 2
         # source and full value break ties, so equal names do not follow the input order
-        keyed.append(((not any(n.is_current for n in mnodes), rank, name.lower(), source, value), group))
+        keyed.append(
+            ((not any(n.is_current for n in mnodes), rank, name.lower(), source, value), group)
+        )
     return [g for _, g in sorted(keyed, key=lambda kg: kg[0])]
 
 
@@ -834,15 +840,17 @@ def _cap_sessions(ordered: list[SessionNode], limit: int | None = None) -> list[
     limit = MAX_SESSIONS if limit is None else limit
     if len(ordered) <= limit:
         return ordered
-    ranked = sorted(range(len(ordered)), key=lambda i: (not ordered[i].is_current, not ordered[i].issue, i))
+    ranked = sorted(
+        range(len(ordered)), key=lambda i: (not ordered[i].is_current, not ordered[i].issue, i)
+    )
     keep = set(ranked[:limit])
     return [n for i, n in enumerate(ordered) if i in keep]
 
 
 def _left_text(seconds: float) -> str:
     n = int(seconds)
-    if n >= 2 * 86400:
-        return f"{n // 86400}d"
+    if n >= 86400:
+        return f"{n // 86400}d{(n % 86400) // 3600:02d}h"
     if n >= 3600:
         return f"{n // 3600}h{(n % 3600) // 60:02d}m"
     return f"{max(n, 0) // 60}m"
@@ -856,7 +864,9 @@ def _window_text(w: dict, now: float, pace_name: str | None = None) -> str:
     left = _num(w.get("resets_in_s"))
     if left is not None and left > 0:
         text += f" resets {_left_text(left)}"
-    pace = window_pace_text(pace_name, w.get("used_pct"), w.get("resets_in_s"), w.get("stale") is True)
+    pace = window_pace_text(
+        pace_name, w.get("used_pct"), w.get("resets_in_s"), w.get("stale") is True
+    )
     if pace:
         text += f" ({pace})"
     if w.get("stale") is True:
@@ -878,9 +888,6 @@ def quota_level(used_pct: object) -> str | None:
     if n >= QUOTA_WARN_PCT:
         return LEVEL_WARN
     return LEVEL_OK
-
-
-
 
 
 def _row_stale(val: object) -> bool:
@@ -909,8 +916,10 @@ def _quota_windows(val: object, now: float, pace: bool = False) -> list[QuotaWin
         if isinstance(w, dict) and "used_pct" in w:
             out.append(
                 QuotaWindowView(
-                    _s(k, 16), _window_text(w, now, safe_str(k) if pace else None),
-                    quota_level(w.get("used_pct")) or "", w.get("stale") is True,
+                    _s(k, 16),
+                    _window_text(w, now, safe_str(k) if pace else None),
+                    quota_level(w.get("used_pct")) or "",
+                    w.get("stale") is True,
                 )
             )
         elif (
@@ -921,11 +930,16 @@ def _quota_windows(val: object, now: float, pace: bool = False) -> list[QuotaWin
         ):
             text = f"{float(w):.0f}%"
             extra = (
-                window_pace_text(safe_str(k), w, val.get(f"{safe_str(k)}_resets_in_s"), flat_stale) if pace else ""
+                window_pace_text(safe_str(k), w, val.get(f"{safe_str(k)}_resets_in_s"), flat_stale)
+                if pace
+                else ""
             )
             out.append(
                 QuotaWindowView(
-                    _s(k, 16), f"{text} ({extra})" if extra else text, quota_level(w) or "", flat_stale
+                    _s(k, 16),
+                    f"{text} ({extra})" if extra else text,
+                    quota_level(w) or "",
+                    flat_stale,
                 )
             )
     return out
@@ -936,8 +950,12 @@ _FLAT_LABELS = {"wk": "weekly"}
 
 def _is_flat_quota(val: object) -> bool:
     """The flat Codex shape carries bookkeeping keys; a plain {"5h": 41} dict does not."""
-    return isinstance(val, dict) and not any(isinstance(v, dict) and "used_pct" in v for v in val.values()) and any(
-        safe_str(k) in FLAT_QUOTA_METADATA or safe_str(k).endswith("_resets_in_s") for k in val
+    return (
+        isinstance(val, dict)
+        and not any(isinstance(v, dict) and "used_pct" in v for v in val.values())
+        and any(
+            safe_str(k) in FLAT_QUOTA_METADATA or safe_str(k).endswith("_resets_in_s") for k in val
+        )
     )
 
 
@@ -977,6 +995,30 @@ def _quota_lines(
             return _window_text(v, now, name if pace else None)
         return _s(v, 40)
 
+    def _split_nested_groups(provider: str, val: dict) -> list[tuple[str, dict]]:
+        if provider != "antigravity":
+            return [(provider, val)]
+        meta: dict = {}
+        groups: dict[str, dict] = {}
+        other: dict = {}
+        for k, v in val.items():
+            sk = safe_str(k)
+            if sk in FLAT_QUOTA_METADATA:
+                meta[k] = v
+                continue
+            if sk.startswith("3p_"):
+                groups.setdefault("agy 3p", {})[sk] = v
+            elif sk.startswith("gemini_"):
+                groups.setdefault("agy gemini", {})[sk] = v
+            else:
+                other[k] = v
+        if len(groups) < 2:
+            return [(provider, val)]
+        rows = [(name, {**meta, **g}) for name, g in groups.items()]
+        if other:
+            rows.append((provider, {**meta, **other}))
+        return rows
+
     out: list[QuotaLine] = []
     for key in quota_keys(quota)[:MAX_QUOTA]:
         val = quota[key]
@@ -984,17 +1026,40 @@ def _quota_lines(
             text = _flat_text(val, now, pace) or "no data"  # never the raw bookkeeping keys
             if val.get("live") == 1:
                 text += "  live"
+            windows = _quota_windows(val, now, pace)
+            known = [w.level for w in windows if w.level]
+            level = max(known, key=_LEVEL_RANK.__getitem__) if known else ""
+            spark = sparks.get(safe_str(key), "") if sparks else ""
+            out.append(QuotaLine(_s(key, 32), text, _row_stale(val), level, windows, spark))
         elif isinstance(val, dict):
-            parts = [f"{_s(k, 16)} {fmt(val[k], safe_str(k))}" for k in sorted(val, key=safe_str)[:8]
-                     if safe_str(k) not in FLAT_QUOTA_METADATA]
-            text = "  ".join(parts)
+            for label, subval in _split_nested_groups(safe_str(key), val):
+                prefix = label.split(" ", 1)[1] + "_" if " " in label else ""
+                ordered_keys = sorted(
+                    (k for k in subval if safe_str(k) not in FLAT_QUOTA_METADATA),
+                    key=lambda k: (
+                        0 if prefix and safe_str(k).endswith("_weekly") else 1,
+                        safe_str(k),
+                    ),
+                )[:8]
+                parts = [
+                    f"{_s(safe_str(k).removeprefix(prefix) if prefix else safe_str(k), 16)} {fmt(subval[k], safe_str(k))}"
+                    for k in ordered_keys
+                ]
+                text = "  ".join(parts)
+                windows = _quota_windows(subval, now, pace)
+                known = [w.level for w in windows if w.level]
+                level = max(known, key=_LEVEL_RANK.__getitem__) if known else ""
+                spark = sparks.get(label, "") if sparks else ""
+                out.append(
+                    QuotaLine(_s(label, 32), text, _row_stale(subval), level, windows, spark)
+                )
         else:
             text = fmt(val)
-        windows = _quota_windows(val, now, pace)
-        known = [w.level for w in windows if w.level]
-        level = max(known, key=_LEVEL_RANK.__getitem__) if known else ""
-        spark = sparks.get(safe_str(key), "") if sparks else ""
-        out.append(QuotaLine(_s(key, 32), text, _row_stale(val), level, windows, spark))
+            windows = _quota_windows(val, now, pace)
+            known = [w.level for w in windows if w.level]
+            level = max(known, key=_LEVEL_RANK.__getitem__) if known else ""
+            spark = sparks.get(safe_str(key), "") if sparks else ""
+            out.append(QuotaLine(_s(key, 32), text, _row_stale(val), level, windows, spark))
     return out
 
 
@@ -1024,8 +1089,10 @@ def _llm_view(
                 vram=size_text(m.vram),
                 context=f"{m.context // 1000}k" if m.context >= 1000 else str(m.context),
                 expires=(
-                    UNKNOWN if m.expires <= 0 or not math.isfinite(taken) or taken <= 0
-                    else "forever" if m.expires - taken >= 365 * 86400
+                    UNKNOWN
+                    if m.expires <= 0 or not math.isfinite(taken) or taken <= 0
+                    else "forever"
+                    if m.expires - taken >= 365 * 86400
                     else ("expired" if m.expires <= taken else age_text(m.expires - taken))
                 ),
             )
@@ -1072,7 +1139,11 @@ def _other_ai_summary(counts: Counter[str]) -> str:
     for kind in ("ollama", "codex", "gemini", "antigravity", "copilot"):
         n = counts[kind]
         if n:
-            parts.append(f"ollama {n} busy" if kind == "ollama" else f"{kind} {_plural(n, 'task' if kind == 'copilot' else 'proc')}")
+            parts.append(
+                f"ollama {n} busy"
+                if kind == "ollama"
+                else f"{kind} {_plural(n, 'task' if kind == 'copilot' else 'proc')}"
+            )
     return ", ".join(parts)
 
 
@@ -1094,7 +1165,9 @@ def _attach(
     Names match a project only when the project is a repo name (live or last known), never a
     folder name. Returns the copilot nodes no project claims (they stay unattached)."""
     by_key = {g.key: g for g in groups}
-    pid_key = {s.pid: project_id(_group_source(s.project_source), s.project.value) for s, _ in nodes}
+    pid_key = {
+        s.pid: project_id(_group_source(s.project_source), s.project.value) for s, _ in nodes
+    }
     name_key: dict[str, str] = {}
     for s, _ in nodes:  # a live repo wins over the same name seen as a last-known repo
         if s.project_source == "folder" or not s.project.value:
@@ -1115,10 +1188,15 @@ def _attach(
         for p in sorted(owned.get(s.pid, []), key=lambda p: p.pid):
             if p.agent in _OTHER_AI_AGENTS:
                 pn = _proc_node(p, all_stale, snap_age)
-                add_ai(key, AttachedRow(
-                    p.agent, f"{tidy_cmd(pn.cmd)}  pid {pn.pid}  {pn.cpu}  {pn.rss}",
-                    pn.activity if pn.activity in ("active", "idle") else "", pn.stale,
-                ))
+                add_ai(
+                    key,
+                    AttachedRow(
+                        p.agent,
+                        f"{tidy_cmd(pn.cmd)}  pid {pn.pid}  {pn.cpu}  {pn.rss}",
+                        pn.activity if pn.activity in ("active", "idle") else "",
+                        pn.stale,
+                    ),
+                )
     for srv, lv in llms:
         for i, call in enumerate(srv.inflight):
             key = pid_key.get(call.session_pid) if call.session_pid is not None else None
@@ -1132,14 +1210,29 @@ def _attach(
         if key is None:
             unclaimed.append(node)
             continue
-        add_ai(key, AttachedRow("copilot", f"{node.name or node.task}  {node.task}".strip(), node.state, node.stale))
+        add_ai(
+            key,
+            AttachedRow(
+                "copilot", f"{node.name or node.task}  {node.task}".strip(), node.state, node.stale
+            ),
+        )
     for r, rv in zip(runners, runner_views):
         key = name_key.get(r.repo.rsplit("/", 1)[-1]) if r.repo else None
         if key is None:
             continue
         rv.project_key = key
         rv.project = by_key[key].name if key in by_key else ""
-        text = "  ".join(x for x in (rv.name, rv.workflow, rv.job, f"step {rv.step}" if rv.step else "", rv.elapsed) if x)
+        text = "  ".join(
+            x
+            for x in (
+                rv.name,
+                rv.workflow,
+                rv.job,
+                f"step {rv.step}" if rv.step else "",
+                rv.elapsed,
+            )
+            if x
+        )
         ci.setdefault(key, []).append(AttachedRow("runner", text, rv.state, rv.stale))
     for key, rows in ai.items():
         g = by_key.get(key)
@@ -1185,15 +1278,15 @@ def _llm_normalized(m: LlmServer) -> LlmServer:
         queue=_int_or(m.queue, 0),
         models=[
             replace(
-                x, vram=_float_or(x.vram, -1.0), context=_int_or(x.context, 0),
+                x,
+                vram=_float_or(x.vram, -1.0),
+                context=_int_or(x.context, 0),
                 expires=_float_or(x.expires, 0.0),
             )
             for x in m.models
         ],
         inflight=[
-            replace(
-                i, session_pid=_int_or(i.session_pid, None), started=_float_or(i.started, 0.0)
-            )
+            replace(i, session_pid=_int_or(i.session_pid, None), started=_float_or(i.started, 0.0))
             for i in m.inflight
         ],
     )
@@ -1206,7 +1299,10 @@ def _normalized(snap: Snapshot) -> Snapshot:
     measure, 0.0 for a time, which the builder already reads as unknown)."""
     sessions = [
         replace(
-            s, pid=pid, cpu=_float_or(s.cpu, -1.0), rss=_float_or(s.rss, -1.0),
+            s,
+            pid=pid,
+            cpu=_float_or(s.cpu, -1.0),
+            rss=_float_or(s.rss, -1.0),
             started=_float_or(s.started, 0.0),
             project=_project_stamp(s.project),
         )
@@ -1215,8 +1311,12 @@ def _normalized(snap: Snapshot) -> Snapshot:
     ]
     procs = [
         replace(
-            p, pid=pid, ppid=_int_or(p.ppid, 0), session_pid=_int_or(p.session_pid, None),
-            cpu=_float_or(p.cpu, -1.0), rss=_float_or(p.rss, -1.0),
+            p,
+            pid=pid,
+            ppid=_int_or(p.ppid, 0),
+            session_pid=_int_or(p.session_pid, None),
+            cpu=_float_or(p.cpu, -1.0),
+            rss=_float_or(p.rss, -1.0),
             started=_float_or(p.started, 0.0),
         )
         for p in snap.procs
@@ -1224,9 +1324,14 @@ def _normalized(snap: Snapshot) -> Snapshot:
     ]
     runners = [
         replace(
-            r, step_n=_int_or(r.step_n, 0), step_total=_int_or(r.step_total, 0),
-            elapsed=_float_or(r.elapsed, -1.0), load=_float_or(r.load, -1.0),
-            mem=_float_or(r.mem, -1.0), disk=_float_or(r.disk, -1.0), jobs=_int_or(r.jobs, None),
+            r,
+            step_n=_int_or(r.step_n, 0),
+            step_total=_int_or(r.step_total, 0),
+            elapsed=_float_or(r.elapsed, -1.0),
+            load=_float_or(r.load, -1.0),
+            mem=_float_or(r.mem, -1.0),
+            disk=_float_or(r.disk, -1.0),
+            jobs=_int_or(r.jobs, None),
         )
         for r in snap.runners
     ]
@@ -1250,14 +1355,18 @@ def _disk_lines(quota: object) -> list[list[str]]:
         delta = _num(row.get("delta_24h"))
         growth = "?" if delta is None else ("-" if delta < 0 else "+") + size_text(abs(delta))
         marker = " [inexact]" if row.get("inexact") is True else ""
-        lines = [f"{name}  {kind}  {size_text(row.get('bytes'))}{marker}  24h {growth}  free {size_text(row.get('free_bytes'))}"]
+        lines = [
+            f"{name}  {kind}  {size_text(row.get('bytes'))}{marker}  24h {growth}  free {size_text(row.get('free_bytes'))}"
+        ]
         children = row.get("children")
         if isinstance(children, list):
             for child in children[:1000]:
                 if isinstance(child, dict):
                     age = _num(child.get("age_s"))
                     days = f"{max(0, int(age // 86400))}d" if age is not None else "?"
-                    lines.append(f"  {_s(child.get('name', ''), _CAP_NAME)}  {size_text(child.get('bytes'))}{' [inexact]' if child.get('inexact') is True else ''}  {days}")
+                    lines.append(
+                        f"  {_s(child.get('name', ''), _CAP_NAME)}  {size_text(child.get('bytes'))}{' [inexact]' if child.get('inexact') is True else ''}  {days}"
+                    )
         blocks.append(lines)
     return blocks
 
@@ -1363,13 +1472,16 @@ def build_views(
         # Codex and Gemini processes of a session render in OTHER AI (see shown_children), so they
         # must not count toward the per-session cap or the "+N more" count.
         procs = sorted(
-            (p for p in owned.get(node.pid, []) if p.agent not in _OTHER_AI_AGENTS), key=lambda p: p.pid
+            (p for p in owned.get(node.pid, []) if p.agent not in _OTHER_AI_AGENTS),
+            key=lambda p: p.pid,
         )
         visible, folded = _split_helpers(procs, policy)
         node.children = [_owned_node(p, all_stale, snap_age) for p in visible[:max_children]]
         node.children_hidden = max(0, len(visible) - max_children)
         if folded:
-            top = sorted(Counter(_exe(p.cmd) for p in folded).items(), key=lambda kv: (-kv[1], kv[0]))
+            top = sorted(
+                Counter(_exe(p.cmd) for p in folded).items(), key=lambda kv: (-kv[1], kv[0])
+            )
             node.collapsed = len(folded)
             node.collapsed_names = [f"{n} x{c}" for n, c in top[:MAX_HELPER_NAMES]]
             node.helpers = [_owned_node(p, all_stale, snap_age) for p in folded[:max_children]]
@@ -1395,8 +1507,10 @@ def build_views(
     shown_llms = snap.llms[:MAX_LLM_SERVERS]
     label = len(shown_llms) > 1 or any(s.name != DEFAULT_LLM_NAME for s in shown_llms)
     llms = [
-        _llm_view(s, names, now, all_stale, stale_after_s, snap_age, label,
-                  _float_or(snap.taken, 0.0)) for s in shown_llms
+        _llm_view(
+            s, names, now, all_stale, stale_after_s, snap_age, label, _float_or(snap.taken, 0.0)
+        )
+        for s in shown_llms
     ]
 
     runners = [
@@ -1424,8 +1538,16 @@ def build_views(
     ]
 
     cloud_left = _attach(
-        projects, nodes, cloud, owned, list(zip(shown_llms, llms)),
-        snap.runners[:MAX_RUNNERS], runners, all_stale, snap_age, now,
+        projects,
+        nodes,
+        cloud,
+        owned,
+        list(zip(shown_llms, llms)),
+        snap.runners[:MAX_RUNNERS],
+        runners,
+        all_stale,
+        snap_age,
+        now,
     )
     if cloud_left:
         cloud_left.sort(key=lambda n: (n.project.lower(), n.name.lower()))
@@ -1438,8 +1560,10 @@ def build_views(
     totals = _totals_view(snap, snap.llms)  # all servers: TOTAL is summed over the snapshot
     attn_all = compute_attention(snap, now, policy.attention)
     usage_lines, usage_attn = build_usage(
-        usage, policy.usage,
-        [(s.session_id, s.name) for s in snap.sessions if s.agent in ("claude", "codex")], now,
+        usage,
+        policy.usage,
+        [(s.session_id, s.name) for s in snap.sessions if s.agent in ("claude", "codex")],
+        now,
     )
     if policy.attention.enabled and usage_attn:
         attn_all = sorted(
@@ -1501,7 +1625,7 @@ def _totals_view(snap: Snapshot, llms: list[LlmServer]) -> TotalsView:
 
 
 def _leases_line(snap: Snapshot, now: float) -> str:
-    """"local model leases: N in flight (model: n, ...), busy refusals B"; empty unless the
+    """ "local model leases: N in flight (model: n, ...), busy refusals B"; empty unless the
     llm_leases source reported and its health is ok."""
     lease = snap.leases
     if lease is None or not any(h.name == "llm_leases" and h.status == "ok" for h in snap.health):
@@ -1511,7 +1635,9 @@ def _leases_line(snap: Snapshot, now: float) -> str:
         models.append(f"+{lease.models_hidden} more")
     detail = f" ({', '.join(models)})" if models else ""
     old = f" (state file {age_text(lease.age)} old)" if lease.stale else ""
-    return f"local model leases: {lease.in_flight} in flight{detail}, busy refusals {lease.busy}{old}"
+    return (
+        f"local model leases: {lease.in_flight} in flight{detail}, busy refusals {lease.busy}{old}"
+    )
 
 
 def _jobs_view(j) -> JobsView:
@@ -1562,7 +1688,9 @@ def read_views(
     quota history file the sparklines are drawn from (a missing or bad file gives none); usage_path
     is the token ring file the USAGE block is drawn from (a missing or bad file gives none)."""
     policy = helpers if helpers is not None else HelperPolicy()
-    sparks = read_sparks(history_path, now) if history_path is not None and policy.pace.enabled else None
+    sparks = (
+        read_sparks(history_path, now) if history_path is not None and policy.pace.enabled else None
+    )
     return build_views(
         read_snapshot(Path(path)),
         now,
@@ -1571,5 +1699,7 @@ def read_views(
         dead_after_s=dead_after_s,
         helpers=helpers,
         sparks=sparks,
-        usage=read_usage(usage_path, now) if usage_path is not None and policy.usage.enabled else None,
+        usage=read_usage(usage_path, now)
+        if usage_path is not None and policy.usage.enabled
+        else None,
     )
