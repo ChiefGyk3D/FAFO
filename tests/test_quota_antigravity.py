@@ -454,3 +454,16 @@ def test_split_antigravity_preserves_parent_stale_metadata():
     views = build_views(snap(taken=NOW, quota=q), NOW)
     assert len(views.quota) == 2
     assert all(row.stale is True for row in views.quota)
+
+
+def test_split_antigravity_rows_do_not_reuse_aggregate_sparkline():
+    payload = json.dumps(VERIFIED_AGY_1_5_31).encode("utf-8")
+    res = AntigravityQuotaSource(runner=lambda argv, t, e: (0, payload)).collect(_ctx())
+    views = build_views(
+        snap(taken=NOW, quota=res.quota),
+        NOW,
+        sparks={"antigravity": "▁▂▃▄", "agy gemini": "▁▃▅"},
+    )
+    by_name = {row.name: row for row in views.quota}
+    assert by_name["agy gemini"].spark == "▁▃▅"
+    assert by_name["agy 3p"].spark == ""
