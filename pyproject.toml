@@ -19,7 +19,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pytest==9.2.0",   # released 2026-10-27
-    "ruff==0.17.6",    # released 2026-11-12
+    "ruff==0.17.7",    # released 2026-11-12
 ]
 
 [project.scripts]
