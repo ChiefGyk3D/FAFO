@@ -13,11 +13,12 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .balance_pace import BalanceKey, BalanceSample, balance_paces
 from .config import _bad, _path_ok
 from .model import Snapshot
 from .pace import WINDOW_SECONDS, compute_pace, iter_windows, safe_str
@@ -206,7 +207,11 @@ def _usage_today(usage: object, now: object, cap: int) -> tuple[list[tuple[str, 
 
 
 def render_metrics(
-    snap: Snapshot, now: object, views: object | None = None, usage: object | None = None
+    snap: Snapshot,
+    now: object,
+    views: object | None = None,
+    usage: object | None = None,
+    balance_history: Mapping[BalanceKey, Sequence[BalanceSample]] | None = None,
 ) -> str:
     """OpenMetrics text for one snapshot. `views` (build_views output) adds the attention counts;
     `usage` (the collector's frozen UsageData) adds today's token totals per provider and whether
@@ -327,6 +332,8 @@ def render_metrics(
     out.family("fafo_disk_growth_bytes_24h", "Change in bytes over 24 hours.", disk_growth)
     bal_samples: list[tuple[str, str]] = []
     bal_stale: list[tuple[str, str]] = []
+    bal_burn: list[tuple[str, str]] = []
+    bal_runway: list[tuple[str, str]] = []
     bal_source_unhealthy = any(
         getattr(h, "name", None) == "api_balance"
         and (getattr(h, "status", None) == "down" or bool(getattr(h, "error", "")))
@@ -337,6 +344,11 @@ def render_metrics(
     bal_stale_after = _pace_num(getattr(balances, "stale_after_s", 1800.0)) if balances else 1800.0
     if bal_stale_after is None or bal_stale_after <= 0:
         bal_stale_after = 1800.0
+    paces = (
+        balance_paces(balances, balance_history, now_n)
+        if balances is not None and now_n is not None and not bal_source_unhealthy
+        else {}
+    )
     if isinstance(bal_accounts, list):
         cut += max(0, len(bal_accounts) - MAX_SERIES_PER_FAMILY)
         for acct in bal_accounts[:MAX_SERIES_PER_FAMILY]:
@@ -359,6 +371,14 @@ def render_metrics(
             bal_stale.append((labels, "1" if is_stale else "0"))
             if not is_stale:
                 bal_samples.append((labels, val))
+                pace = paces.get((prov, cur))
+                if pace is not None:
+                    b_val = _number(pace.burn_per_hour, 0.0)
+                    r_val = _number(pace.runway_hours, 0.0)
+                    if b_val is not None:
+                        bal_burn.append((labels, b_val))
+                    if r_val is not None:
+                        bal_runway.append((labels, r_val))
     if bal_samples or bal_stale:
         out.family(
             "fafo_api_balance_available",
@@ -369,6 +389,18 @@ def render_metrics(
             "fafo_api_balance_stale",
             "1 when the prepaid API balance cache reading is stale.",
             bal_stale,
+        )
+    if bal_burn:
+        out.family(
+            "fafo_api_balance_burn_per_hour",
+            "Measured prepaid API balance burn rate per hour (fresh readings only).",
+            bal_burn,
+        )
+    if bal_runway:
+        out.family(
+            "fafo_api_balance_runway_hours",
+            "Projected hours until prepaid API balance exhaustion at current burn rate (fresh readings only).",
+            bal_runway,
         )
     taken = _number(snap.taken, 0.0)
     out.family(

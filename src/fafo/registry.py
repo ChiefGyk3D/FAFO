@@ -45,10 +45,16 @@ from .sources.api_balance import (
     DEFAULT_CRIT_BELOW as API_BALANCE_CRIT_BELOW,
 )
 from .sources.api_balance import (
+    DEFAULT_CRIT_RUNWAY_HOURS as API_BALANCE_CRIT_RUNWAY_H,
+)
+from .sources.api_balance import (
     DEFAULT_STALE_AFTER_S as API_BALANCE_STALE_S,
 )
 from .sources.api_balance import (
     DEFAULT_WARN_BELOW as API_BALANCE_WARN_BELOW,
+)
+from .sources.api_balance import (
+    DEFAULT_WARN_RUNWAY_HOURS as API_BALANCE_WARN_RUNWAY_H,
 )
 from .sources.api_balance import (
     ApiBalanceSource,
@@ -246,6 +252,8 @@ def _api_balance(scfg: SourceCfg, cfg: Config, env: Mapping[str, str]) -> Source
         stale_after_s=o.get("stale_after_s", API_BALANCE_STALE_S),
         warn_below=o.get("warn_below", API_BALANCE_WARN_BELOW),
         crit_below=o.get("crit_below", API_BALANCE_CRIT_BELOW),
+        warn_runway_hours=o.get("warn_runway_hours", API_BALANCE_WARN_RUNWAY_H),
+        crit_runway_hours=o.get("crit_runway_hours", API_BALANCE_CRIT_RUNWAY_H),
     )
 
 

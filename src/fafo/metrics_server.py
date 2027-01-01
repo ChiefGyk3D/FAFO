@@ -38,6 +38,7 @@ import threading
 import time
 from pathlib import Path
 
+from .balance_pace import BALANCE_HISTORY_NAME, read_balance_history
 from .config import Config
 from .metrics import (
     CONTENT_TYPE,
@@ -545,8 +546,27 @@ class MetricsPublisher:
                 runners=list(snap.runners[:MAX_RUNNER_ROWS]),
                 health=list(snap.health[:MAX_HEALTH_ROWS]),
             )
-            views = build_views(bounded, now, helpers=policy_from_config(self._cfg), usage=usage)
-            body = render_metrics(snap, now, views, usage=usage).encode("ascii")
+            bal_hist = (
+                read_balance_history(self._cfg.snapshot_path.with_name(BALANCE_HISTORY_NAME))
+                if snap.balances is not None
+                else None
+            )
+            if bal_hist is None:
+                views = build_views(
+                    bounded, now, helpers=policy_from_config(self._cfg), usage=usage
+                )
+                body = render_metrics(snap, now, views, usage=usage).encode("ascii")
+            else:
+                views = build_views(
+                    bounded,
+                    now,
+                    helpers=policy_from_config(self._cfg),
+                    usage=usage,
+                    balance_history=bal_hist,
+                )
+                body = render_metrics(
+                    snap, now, views, usage=usage, balance_history=bal_hist
+                ).encode("ascii")
             del bounded, views
             self._give(body)
         except Exception as exc:  # noqa: BLE001 - fail closed: no body rather than a bad one

@@ -218,6 +218,8 @@ class BalanceSummary:
     warn_below: float = 5.0
     crit_below: float = 1.0
     stale_after_s: float = 1800.0
+    warn_runway_hours: float = 8.0
+    crit_runway_hours: float = 2.0
 
 
 @dataclass

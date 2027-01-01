@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol, get_args
 
+from .balance_pace import BALANCE_HISTORY_NAME, BalanceHistoryRing, read_balance_history
 from .config import Config, SourceCfg
 from .history import HISTORY_NAME, HistoryRing, read_sparks
 from .model import MAX_LLM_SERVERS, SNAPSHOT_VERSION, Snapshot, SourceHealth, Status
@@ -256,6 +257,10 @@ class Collector:
         self._history = HistoryRing(
             self._store_path.with_name(HISTORY_NAME), cfg.pace, clock=clock
         )
+        # Prepaid API balance history ring beside the snapshot; record() never raises.
+        self._balance_history = BalanceHistoryRing(
+            self._store_path.with_name(BALANCE_HISTORY_NAME), clock=clock
+        )
         # Token counts per session and day (usage.py): counts only, bounded, never raises.
         self._usage = UsageMeter(self._store_path.with_name(USAGE_NAME), cfg.usage)
         self.views_write_failures = 0
@@ -419,6 +424,11 @@ class Collector:
             self._history.record(snap.quota, snap.host)
         except Exception as exc:  # noqa: BLE001 - the optional history must never end the collector loop
             _log.warning("quota history failed: %s", type(exc).__name__)
+        if snap.balances is not None:
+            try:
+                self._balance_history.record(snap.balances)
+            except Exception as exc:  # noqa: BLE001 - optional balance history must never end the loop
+                _log.warning("balance history failed: %s", type(exc).__name__)
 
     def _notify(self, snap: Snapshot) -> None:
         """The optional snapshot hook. Never raises; logs the exception class only."""
@@ -473,9 +483,15 @@ class Collector:
                 if helpers.pace.enabled
                 else None
             )
+            bal_hist = (
+                read_balance_history(self._store_path.with_name(BALANCE_HISTORY_NAME))
+                if snap.balances is not None
+                else None
+            )
             views = build_views(
                 snap, now, helpers=helpers, sparks=sparks,
                 usage=self._usage.data() if helpers.usage.enabled else None,
+                balance_history=bal_hist,
             )
             write_views(self._views_path, views, snapshot=snap, generated=now)
         except Exception as exc:  # noqa: BLE001 - views are optional, the snapshot is not

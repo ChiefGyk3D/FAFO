@@ -17,6 +17,13 @@ from pathlib import Path
 
 from ..activity import clean_activity
 from ..attention import AttentionItem, AttentionPolicy, compute_attention
+from ..balance_pace import (
+    BalanceKey,
+    BalanceSample,
+    balance_paces,
+    format_burn_text,
+    read_balance_history,
+)
 from ..config import DEFAULT_BORING_PROCS as DEFAULT_BORING
 from ..history import read_sparks
 from ..model import (
@@ -460,6 +467,8 @@ class BalanceLine:
     level: str = ""  # "ok" | "warn" | "crit"
     stale: bool = False
     age: str = ""
+    burn_per_hour: float | None = None
+    runway_hours: float | None = None
 
 
 @dataclass
@@ -1018,12 +1027,19 @@ def _money(amount: float, currency: str) -> str:
     return f"{currency} {amount:,.2f}"
 
 
-def _balance_lines(summary: BalanceSummary | None, now: float) -> list[BalanceLine]:
+def _balance_lines(
+    summary: BalanceSummary | None,
+    now: float,
+    balance_history: Mapping[BalanceKey, Sequence[BalanceSample]] | None = None,
+) -> list[BalanceLine]:
     if summary is None or not isinstance(summary.accounts, list):
         return []
     stale_after = _num(getattr(summary, "stale_after_s", 1800.0))
     if stale_after is None or stale_after <= 0:
         stale_after = 1800.0
+    warn_runway = _num(getattr(summary, "warn_runway_hours", 8.0))
+    crit_runway = _num(getattr(summary, "crit_runway_hours", 2.0))
+    paces = balance_paces(summary, balance_history, now)
     out: list[BalanceLine] = []
     for acct in sorted(
         summary.accounts[:64],
@@ -1050,9 +1066,26 @@ def _balance_lines(summary: BalanceSummary | None, now: float) -> list[BalanceLi
         cap = _num(acct.captured_at)
         age = age_text(now - cap if cap is not None and cap > 0 else None)
         stale = (acct.stale is True) or (cap is not None and cap > 0 and (now - cap) > stale_after)
+        level = balance_level(avail, summary.warn_below, summary.crit_below) or ""
+        burn_per_hour: float | None = None
+        runway_hours: float | None = None
         if stale:
             text += f" stale {age}"
-        level = balance_level(avail, summary.warn_below, summary.crit_below) or ""
+        else:
+            pace = paces.get((safe_str(acct.provider).lower(), cur))
+            if pace is not None:
+                burn_per_hour = round(pace.burn_per_hour, 4)
+                runway_hours = round(pace.runway_hours, 2)
+                text += f"  {format_burn_text(pace, cur)}"
+                r_level = ""
+                if crit_runway is not None and crit_runway > 0 and pace.runway_hours <= crit_runway:
+                    r_level = LEVEL_CRIT
+                elif (
+                    warn_runway is not None and warn_runway > 0 and pace.runway_hours <= warn_runway
+                ):
+                    r_level = LEVEL_WARN
+                if r_level and _LEVEL_RANK.get(r_level, -1) > _LEVEL_RANK.get(level, -1):
+                    level = r_level
         out.append(
             BalanceLine(
                 provider=prov,
@@ -1062,6 +1095,8 @@ def _balance_lines(summary: BalanceSummary | None, now: float) -> list[BalanceLi
                 level=level,
                 stale=stale,
                 age=age if stale else "",
+                burn_per_hour=burn_per_hour,
+                runway_hours=runway_hours,
             )
         )
     return out
@@ -1465,6 +1500,7 @@ def build_views(
     show_all: bool = False,
     sparks: Mapping[str, str] | None = None,
     usage: UsageData | None = None,
+    balance_history: Mapping[BalanceKey, Sequence[BalanceSample]] | None = None,
 ) -> Views:
     """`show_all` lifts the display caps on sessions, processes and unattached rows (the snapshot
     is already in memory); the counts of rows the snapshot itself left out are unchanged."""
@@ -1641,7 +1677,7 @@ def build_views(
     jobs = _jobs_view(snap.jobs) if snap.jobs is not None else None
     leases = _leases_line(snap, now)
     totals = _totals_view(snap, snap.llms)  # all servers: TOTAL is summed over the snapshot
-    attn_all = compute_attention(snap, now, policy.attention)
+    attn_all = compute_attention(snap, now, policy.attention, balance_history=balance_history)
     usage_lines, usage_attn = build_usage(
         usage,
         policy.usage,
@@ -1670,7 +1706,7 @@ def build_views(
         runners=runners,
         runners_hidden=max(0, len(snap.runners) - MAX_RUNNERS),
         quota=_quota_lines(snap.quota, now, policy.pace.enabled, sparks),
-        balances=_balance_lines(snap.balances, now),
+        balances=_balance_lines(snap.balances, now, balance_history=balance_history),
         banner=_banner(current, current_session_id),
         jobs=jobs,
         totals=totals,
@@ -1767,6 +1803,7 @@ def read_views(
     helpers: HelperPolicy | None = None,
     history_path: Path | None = None,
     usage_path: Path | None = None,
+    balance_history_path: Path | None = None,
 ) -> Views:
     """The only function here that touches the filesystem. history_path, when given, is the
     quota history file the sparklines are drawn from (a missing or bad file gives none); usage_path
@@ -1774,6 +1811,9 @@ def read_views(
     policy = helpers if helpers is not None else HelperPolicy()
     sparks = (
         read_sparks(history_path, now) if history_path is not None and policy.pace.enabled else None
+    )
+    bal_hist = (
+        read_balance_history(balance_history_path) if balance_history_path is not None else None
     )
     return build_views(
         read_snapshot(Path(path)),
@@ -1786,4 +1826,5 @@ def read_views(
         usage=read_usage(usage_path, now)
         if usage_path is not None and policy.usage.enabled
         else None,
+        balance_history=bal_hist,
     )
