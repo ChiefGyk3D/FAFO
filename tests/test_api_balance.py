@@ -41,16 +41,38 @@ def _ctx(now: float = NOW) -> Ctx:
     return Ctx(cfg=SourceCfg(), clock=lambda: now, log=logging.getLogger("test.api_balance"))
 
 
-def _write_cache(
-    directory: Path, payload: bytes | str, name: str = "balances.json", mode: int = 0o600
-) -> Path:
+def _write_cache(directory: Path, payload: bytes | str, name: str = "balances.json") -> Path:
     directory.mkdir(parents=True, exist_ok=True)
     os.chmod(directory, 0o700)
     path = directory / name
     data = payload.encode("utf-8") if isinstance(payload, str) else payload
     path.write_bytes(data)
-    os.chmod(path, mode)
+    os.chmod(path, 0o600)
     return path
+
+
+def _fake_stat(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    regular: bool,
+    mode: int | None = None,
+    uid: int | None = None,
+) -> None:
+    """Replace selected fields in fstat results for files or directories (matches test_sources_quota_claude)."""
+    real = os.fstat
+
+    def fstat(fd: int) -> os.stat_result:
+        st = real(fd)
+        if stat.S_ISREG(st.st_mode) == regular:
+            fields = list(st)
+            if mode is not None:
+                fields[stat.ST_MODE] = mode
+            if uid is not None:
+                fields[stat.ST_UID] = uid
+            return os.stat_result(fields)
+        return st
+
+    monkeypatch.setattr(os, "fstat", fstat)
 
 
 def _sample_doc(**overrides: object) -> dict:
@@ -109,6 +131,19 @@ def test_valid_single_and_multi_account(tmp_path: Path) -> None:
     assert d.budget == 100.0
 
 
+def test_relative_single_component_filename(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bal_dir = tmp_path / "rel"
+    _write_cache(bal_dir, json.dumps(_sample_doc()), name="balances.json")
+    monkeypatch.chdir(bal_dir)
+    res = ApiBalanceSource(Path("balances.json")).collect(_ctx())
+    assert res.status == "ok"
+    assert res.balances is not None
+    assert len(res.balances.accounts) == 1
+    assert res.balances.accounts[0].provider == "moonshot"
+
+
 def test_negative_cash_overdraft_allowed_and_negative_voucher_refused(tmp_path: Path) -> None:
     cache = _write_cache(
         tmp_path / "bal",
@@ -164,7 +199,7 @@ def test_missing_file_and_empty_accounts_return_absent(tmp_path: Path) -> None:
     assert res_empty.balances is None
 
 
-def test_security_file_checks(tmp_path: Path) -> None:
+def test_security_file_checks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # 1. Symlink file refused
     d = tmp_path / "sym"
     real = _write_cache(d, json.dumps(_sample_doc()), name="real.json")
@@ -192,22 +227,22 @@ def test_security_file_checks(tmp_path: Path) -> None:
         ApiBalanceSource(anc_link / "sub" / "balances.json").collect(_ctx())
     assert str(exc.value) == "refused"
 
-    # 3. Mode 0644 refused
-    bad_mode = _write_cache(tmp_path / "mode", json.dumps(_sample_doc()), mode=0o644)
-    with pytest.raises(ApiBalanceError) as exc:
-        ApiBalanceSource(bad_mode).collect(_ctx())
-    assert str(exc.value) == "refused"
+    # 3. Mode 0644 refused (simulated via fstat to avoid creating overly permissive files on disk)
+    bad_mode = _write_cache(tmp_path / "mode", json.dumps(_sample_doc()))
+    with monkeypatch.context() as mp:
+        _fake_stat(mp, regular=True, mode=stat.S_IFREG | 0o644)
+        with pytest.raises(ApiBalanceError) as exc:
+            ApiBalanceSource(bad_mode).collect(_ctx())
+        assert str(exc.value) == "refused"
 
-    # 4. Group-writable parent directory refused
+    # 4. Group-writable parent directory refused (simulated via fstat)
     gw_dir = tmp_path / "gw"
     gw_file = _write_cache(gw_dir, json.dumps(_sample_doc()))
-    os.chmod(gw_dir, 0o770)
-    try:
+    with monkeypatch.context() as mp:
+        _fake_stat(mp, regular=False, mode=stat.S_IFDIR | 0o770)
         with pytest.raises(ApiBalanceError) as exc:
             ApiBalanceSource(gw_file).collect(_ctx())
         assert str(exc.value) == "refused"
-    finally:
-        os.chmod(gw_dir, 0o700)
 
     # 5. FIFO refused without hanging
     fifo_dir = tmp_path / "fifo"
@@ -365,7 +400,9 @@ def test_config_and_registry_opt_in_and_validation(tmp_path: Path) -> None:
     assert cfg_zero.sources["api_balance"].options["crit_below"] == 1.0
 
 
-def test_doctor_exercises_api_balance(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_doctor_exercises_api_balance(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
     cache = _write_cache(
         tmp_path / "bal",
         json.dumps(_sample_doc(captured_at=int(time.time()))),
@@ -385,12 +422,13 @@ def test_doctor_exercises_api_balance(tmp_path: Path, capsys: pytest.CaptureFixt
     assert rc == EXIT_OK
     assert "api_balance ok balances=1 accounts" in out
 
-    # Mode 0644 -> doctor reports down with fixed reason word only
-    os.chmod(cache, stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IROTH)
-    rc_bad = main(["doctor", "--config", str(cfg_file)])
-    out_bad = capsys.readouterr().out
-    assert rc_bad == EXIT_ERROR
-    assert "api_balance down ApiBalanceError: refused" in out_bad
+    # Mode 0644 -> doctor reports down with fixed reason word only (simulated via fstat)
+    with monkeypatch.context() as mp:
+        _fake_stat(mp, regular=True, mode=stat.S_IFREG | 0o644)
+        rc_bad = main(["doctor", "--config", str(cfg_file)])
+        out_bad = capsys.readouterr().out
+        assert rc_bad == EXIT_ERROR
+        assert "api_balance down ApiBalanceError: refused" in out_bad
 
 
 # -- Snapshot roundtrip, views, table, TUI, export, attention, metrics --------------------------

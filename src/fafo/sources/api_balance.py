@@ -97,8 +97,6 @@ def _open_parent_no_symlinks(parent: Path, uid: int) -> int:
     not group or other writable.
     """
     parts = parent.parts
-    if not parts:
-        raise ApiBalanceError("refused")
     if parent.is_absolute():
         start = "/"
         rest = parts[1:]
