@@ -129,6 +129,12 @@ def views_to_dict(
     else:
         for row in doc["balances"]:
             row["available"] = _finite(row.get("available")) or 0.0
+            for key in ("burn_per_hour", "runway_hours"):
+                val = _finite(row.get(key))
+                if val is None:
+                    row.pop(key, None)
+                else:
+                    row[key] = val
     doc["age_s"] = _finite(views.age_s)
     for a in doc["attention"]:
         a["age"] = _finite(a["age"]) or 0.0

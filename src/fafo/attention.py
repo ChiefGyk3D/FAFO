@@ -37,9 +37,10 @@ What each rule can honestly say (the snapshot decides):
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
+from .balance_pace import BalanceKey, BalanceSample, balance_paces, format_burn_text
 from .model import Snapshot
 from .pace import (
     FLAT_QUOTA_METADATA,
@@ -402,16 +403,24 @@ def _no_issue(snap: Snapshot, now: float, pol: AttentionPolicy) -> Iterable[Atte
         yield AttentionItem(SEV_WARN, "no-issue", f"{who} active with no issue linked", up)
 
 
-def _balances(snap: Snapshot, now: float, pol: AttentionPolicy) -> Iterable[AttentionItem]:
-    """Low prepaid API balance alerts, using thresholds configured on api_balance."""
+def _balances(
+    snap: Snapshot,
+    now: float,
+    pol: AttentionPolicy,
+    balance_history: Mapping[BalanceKey, Sequence[BalanceSample]] | None = None,
+) -> Iterable[AttentionItem]:
+    """Low prepaid API balance and runway exhaustion alerts, using thresholds on api_balance."""
     summary = snap.balances
     if summary is None or not isinstance(summary.accounts, list):
         return
     warn = _num(summary.warn_below)
     crit = _num(summary.crit_below)
+    warn_runway = _num(getattr(summary, "warn_runway_hours", 8.0))
+    crit_runway = _num(getattr(summary, "crit_runway_hours", 2.0))
     stale_after = _num(getattr(summary, "stale_after_s", 1800.0))
     if stale_after is None or stale_after <= 0:
         stale_after = 1800.0
+    paces = balance_paces(summary, balance_history, now)
     for acct in summary.accounts[:64]:
         avail = _num(acct.available)
         if avail is None:
@@ -427,20 +436,36 @@ def _balances(snap: Snapshot, now: float, pol: AttentionPolicy) -> Iterable[Atte
         elif warn is not None and warn > 0 and avail <= warn:
             sev = SEV_WARN
         prov = _s(acct.provider, _CAP_NAME)
-        if sev is None:
-            if is_stale:
-                yield AttentionItem(
-                    SEV_WARN, "balance", f"balance {prov} stale reading ({_dur(age)} old)", age
-                )
-            continue
         cur = _s(acct.currency, 8) or "USD"
-        amount = (
-            f"-${abs(avail):,.2f}"
-            if cur == "USD" and avail < 0
-            else (f"${avail:,.2f}" if cur == "USD" else f"{cur} {avail:,.2f}")
-        )
-        note = " (stale reading)" if is_stale else ""
-        yield AttentionItem(sev, "balance", f"balance {prov} low ({amount}){note}", age)
+        if sev is not None:
+            amount = (
+                f"-${abs(avail):,.2f}"
+                if cur == "USD" and avail < 0
+                else (f"${avail:,.2f}" if cur == "USD" else f"{cur} {avail:,.2f}")
+            )
+            note = " (stale reading)" if is_stale else ""
+            yield AttentionItem(sev, "balance", f"balance {prov} low ({amount}){note}", age)
+        elif is_stale:
+            yield AttentionItem(
+                SEV_WARN, "balance", f"balance {prov} stale reading ({_dur(age)} old)", age
+            )
+        if not is_stale and sev != SEV_CRIT:
+            pace = paces.get((safe_str(acct.provider).lower(), cur))
+            if pace is not None:
+                runway_sev: str | None = None
+                if crit_runway is not None and crit_runway > 0 and pace.runway_hours <= crit_runway:
+                    runway_sev = SEV_CRIT
+                elif (
+                    warn_runway is not None and warn_runway > 0 and pace.runway_hours <= warn_runway
+                ):
+                    runway_sev = SEV_WARN
+                if runway_sev is not None:
+                    yield AttentionItem(
+                        runway_sev,
+                        "balance",
+                        f"balance {prov} {format_burn_text(pace, cur)}",
+                        age,
+                    )
 
 
 def _disk(snap: Snapshot, now: float, pol: AttentionPolicy) -> Iterable[AttentionItem]:
@@ -459,13 +484,34 @@ def _disk(snap: Snapshot, now: float, pol: AttentionPolicy) -> Iterable[Attentio
             yield AttentionItem(SEV_WARN, "disk", f"disk {name} free space {free:.0f}%")
 
 
-def compute_attention(snap: Snapshot, now: float, policy: AttentionPolicy) -> list[AttentionItem]:
+def compute_attention(
+    snap: Snapshot,
+    now: float,
+    policy: AttentionPolicy,
+    *,
+    balance_history: Mapping[BalanceKey, Sequence[BalanceSample]] | None = None,
+) -> list[AttentionItem]:
     """Every item, ordered by severity (crit first), then age (older first), then text. The
     caller applies the line cap."""
     if not policy.enabled or _num(now) is None:
         return []
     items: list[AttentionItem] = []
-    for rule in (_stuck, _waiting, _runaway, _orphans, _zombies, _host_zombies, _dead, _sources, _runners, _quota, _pace, _balances, _disk, _no_issue):
+    for rule in (
+        _stuck,
+        _waiting,
+        _runaway,
+        _orphans,
+        _zombies,
+        _host_zombies,
+        _dead,
+        _sources,
+        _runners,
+        _quota,
+        _pace,
+        _disk,
+        _no_issue,
+    ):
         items.extend(rule(snap, now, policy))
+    items.extend(_balances(snap, now, policy, balance_history=balance_history))
     items.sort(key=lambda i: (_SEV_RANK.get(i.severity, 9), -i.age, i.text))
     return items

@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from ..attribution import MAX_NAME
+from ..balance_pace import BALANCE_HISTORY_NAME, read_balance_history
 from ..config import load_reader_config
 from ..model import Session
 from ..redact import sanitize_text
@@ -207,12 +208,24 @@ def _emit(text: str) -> None:
 
 
 def _cmd_table(args: argparse.Namespace) -> int:
-    snap = read_snapshot(_snapshot_path(args))
+    snap_path = _snapshot_path(args)
+    snap = read_snapshot(snap_path)
     sid = _current_id(args.session, snap)
     helpers = _helper_policy(args)
-    usage = read_usage(usage_path(_snapshot_path(args)), _now()) if helpers.usage.enabled else None
+    usage = read_usage(usage_path(snap_path), _now()) if helpers.usage.enabled else None
+    bal_hist = (
+        read_balance_history(snap_path.with_name(BALANCE_HISTORY_NAME))
+        if snap is not None and snap.balances is not None
+        else None
+    )
     views = build_views(
-        snap, _now(), current_session_id=sid, helpers=helpers, show_all=args.all, usage=usage
+        snap,
+        _now(),
+        current_session_id=sid,
+        helpers=helpers,
+        show_all=args.all,
+        usage=usage,
+        balance_history=bal_hist,
     )
     width = args.width if args.width is not None else default_width()
     shown = format_table(views, width, expand=args.expand, project=args.project)

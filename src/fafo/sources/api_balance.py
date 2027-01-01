@@ -50,6 +50,8 @@ MAX_BYTES = 64 * 1024
 DEFAULT_STALE_AFTER_S = 1800.0
 DEFAULT_WARN_BELOW = 5.0
 DEFAULT_CRIT_BELOW = 1.0
+DEFAULT_WARN_RUNWAY_HOURS = 8.0
+DEFAULT_CRIT_RUNWAY_HOURS = 2.0
 SKEW_S = 300.0
 MAX_DEPTH = 6
 MAX_ACCOUNTS = 64
@@ -353,11 +355,15 @@ class ApiBalanceSource:
         stale_after_s: float = DEFAULT_STALE_AFTER_S,
         warn_below: float = DEFAULT_WARN_BELOW,
         crit_below: float = DEFAULT_CRIT_BELOW,
+        warn_runway_hours: float = DEFAULT_WARN_RUNWAY_HOURS,
+        crit_runway_hours: float = DEFAULT_CRIT_RUNWAY_HOURS,
     ) -> None:
         self._path = Path(path)
         self.stale_after_s = float(stale_after_s)
         self.warn_below = float(warn_below)
         self.crit_below = float(crit_below)
+        self.warn_runway_hours = float(warn_runway_hours)
+        self.crit_runway_hours = float(crit_runway_hours)
 
     def collect(self, ctx: Ctx) -> SourceResult:
         now = float(ctx.clock())
@@ -381,5 +387,7 @@ class ApiBalanceSource:
                 warn_below=self.warn_below,
                 crit_below=self.crit_below,
                 stale_after_s=self.stale_after_s,
+                warn_runway_hours=self.warn_runway_hours,
+                crit_runway_hours=self.crit_runway_hours,
             ),
         )

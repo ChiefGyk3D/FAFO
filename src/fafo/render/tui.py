@@ -34,6 +34,7 @@ from textual.theme import Theme
 from textual.widget import Widget
 from textual.widgets import Input, Static
 
+from ..balance_pace import BALANCE_HISTORY_NAME
 from ..history import HISTORY_NAME
 from ..pace import safe_str
 from ..redact import sanitize_text
@@ -734,6 +735,7 @@ class FafoApp(App[int]):
         self.helpers = helpers
         self.snapshot_path = Path(snapshot_path)
         self.history_path = self.snapshot_path.with_name(HISTORY_NAME)  # beside the snapshot
+        self.balance_history_path = self.snapshot_path.with_name(BALANCE_HISTORY_NAME)
         self.usage_path = usage_path(self.snapshot_path)
         self.session_id = session_id
         self.refresh_s = refresh_s
@@ -836,6 +838,7 @@ class FafoApp(App[int]):
                         self.snapshot_path, now, current_session_id=self.session_id,
                         helpers=self.helpers, history_path=self.history_path,
                         usage_path=self.usage_path,
+                        balance_history_path=self.balance_history_path,
                     )
                     if views.age_s is None:
                         error = "snapshot missing or unreadable"

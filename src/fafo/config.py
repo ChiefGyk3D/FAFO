@@ -110,7 +110,14 @@ OPTION_KEYS: dict[str, frozenset[str]] = {
     "antigravity_quota": frozenset({"usage_cache", "binary", "stale_after_s"}),
     "ledger": frozenset({"ledger_path", "strict_file_modes"}),
     "llm_leases": frozenset({"state_path", "stale_after_s"}),
-    "api_balance": frozenset({"balance_cache", "stale_after_s", "warn_below", "crit_below"}),
+    "api_balance": frozenset({
+        "balance_cache",
+        "stale_after_s",
+        "warn_below",
+        "crit_below",
+        "warn_runway_hours",
+        "crit_runway_hours",
+    }),
 }
 HOST_KEYS = frozenset({"name", "ssh", "key_path", "repos", "keepawake", "status_alias", "status_verb"})
 MAX_PATH_LEN = 4096
@@ -401,12 +408,18 @@ def _parse_options(source: str, body: dict) -> dict[str, Any]:
             "codex_home", "state_path", "brain_dir", "balance_cache",
         ):
             out[k] = _opt_path(v, n)
-        elif source == "api_balance" and k in ("warn_below", "crit_below"):
+        elif source == "api_balance" and k in (
+            "warn_below",
+            "crit_below",
+            "warn_runway_hours",
+            "crit_runway_hours",
+        ):
+            hi = 87600.0 if k.endswith("_runway_hours") else 1e12
             if (
                 isinstance(v, bool)
                 or not isinstance(v, (int, float))
                 or (isinstance(v, float) and not math.isfinite(v))
-                or not 0 <= v <= 1e12
+                or not 0 <= v <= hi
             ):
                 raise _bad(n, "must be a non-negative finite number")
             out[k] = float(v)
@@ -470,6 +483,10 @@ def _parse_options(source: str, body: dict) -> dict[str, Any]:
         crit = out.get("crit_below", 1.0)
         if warn > 0 and crit > 0 and crit > warn:
             raise _bad(f"{p}.crit_below", "must be at most warn_below")
+        warn_r = out.get("warn_runway_hours", 8.0)
+        crit_r = out.get("crit_runway_hours", 2.0)
+        if warn_r > 0 and crit_r > 0 and crit_r > warn_r:
+            raise _bad(f"{p}.crit_runway_hours", "must be at most warn_runway_hours")
     return out
 
 

@@ -146,6 +146,8 @@ enabled = true
 ## Required keys: provider, currency (1-8 uppercase ASCII letters), available, captured_at.
 ## Optional keys: cash (may be negative), voucher (>= 0), spent (>= 0), budget (>= 0).
 ## warn_below and crit_below trigger low-balance alerts (0 disables a tier; crit_below <= warn_below).
+## warn_runway_hours and crit_runway_hours trigger proactive burn-rate exhaustion alerts from
+## balance_history.json beside the snapshot (0 disables a tier; crit_runway_hours <= warn_runway_hours).
 # [sources.api_balance]
 # enabled = true
 # interval_s = 60
@@ -153,6 +155,8 @@ enabled = true
 # stale_after_s = 1800
 # warn_below = 5.0
 # crit_below = 1.0
+# warn_runway_hours = 8.0
+# crit_runway_hours = 2.0
 #@ END example
 
 #@ BEGIN example
