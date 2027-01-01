@@ -41,6 +41,18 @@ from .sources.antigravity import (
 from .sources.antigravity import (
     AntigravitySource,
 )
+from .sources.api_balance import (
+    DEFAULT_CRIT_BELOW as API_BALANCE_CRIT_BELOW,
+)
+from .sources.api_balance import (
+    DEFAULT_STALE_AFTER_S as API_BALANCE_STALE_S,
+)
+from .sources.api_balance import (
+    DEFAULT_WARN_BELOW as API_BALANCE_WARN_BELOW,
+)
+from .sources.api_balance import (
+    ApiBalanceSource,
+)
 from .sources.claude import ClaudeSource
 from .sources.codex import CodexSource
 from .sources.codex_jobs import CodexJobsSource
@@ -226,6 +238,17 @@ def _antigravity_quota(scfg: SourceCfg, cfg: Config, env: Mapping[str, str]) -> 
     )
 
 
+def _api_balance(scfg: SourceCfg, cfg: Config, env: Mapping[str, str]) -> Source:
+    o = scfg.options
+    cache = _need("api_balance", "balance_cache", scfg)
+    return ApiBalanceSource(
+        _path(cache),
+        stale_after_s=o.get("stale_after_s", API_BALANCE_STALE_S),
+        warn_below=o.get("warn_below", API_BALANCE_WARN_BELOW),
+        crit_below=o.get("crit_below", API_BALANCE_CRIT_BELOW),
+    )
+
+
 def _ollama(scfg: SourceCfg, cfg: Config, env: Mapping[str, str]) -> Source:
     listed = scfg.options.get("servers")
     if listed is None:  # the single-server form: one server with the default name
@@ -325,6 +348,7 @@ SOURCE_FACTORIES: dict[str, Factory] = {
     "gemini": _gemini,
     "antigravity": _antigravity,
     "antigravity_quota": _antigravity_quota,
+    "api_balance": _api_balance,
     "copilot": _copilot,
     "ollama": _ollama,
     "runners": _runners,

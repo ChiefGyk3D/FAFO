@@ -22,6 +22,7 @@ from ..history import read_sparks
 from ..model import (
     DEFAULT_LLM_NAME,
     MAX_LLM_SERVERS,
+    BalanceSummary,
     LlmServer,
     Proc,
     Runner,
@@ -451,6 +452,17 @@ class QuotaLine:
 
 
 @dataclass
+class BalanceLine:
+    provider: str
+    currency: str
+    available: float
+    text: str
+    level: str = ""  # "ok" | "warn" | "crit"
+    stale: bool = False
+    age: str = ""
+
+
+@dataclass
 class TotalsView:
     """Counts for the table's TOTAL line, summed over the snapshot (never over the screen)."""
 
@@ -487,6 +499,7 @@ class Views:
     runners: list[RunnerView] = field(default_factory=list)
     runners_hidden: int = 0
     quota: list[QuotaLine] = field(default_factory=list)
+    balances: list[BalanceLine] = field(default_factory=list)
     banner: Banner | None = None
     jobs: JobsView | None = None
     totals: TotalsView | None = None  # None without a snapshot
@@ -982,6 +995,73 @@ def _flat_text(val: dict, now: float, pace: bool = False) -> str:
             f"{_FLAT_LABELS.get(safe_str(k), _s(k, 16))} {_window_text(win, now, safe_str(k) if pace else None)}"
         )
     return "  ".join(parts)
+
+
+def balance_level(available: object, warn_below: object, crit_below: object) -> str | None:
+    """Level for a prepaid API balance: crit at or below crit_below, warn at or below warn_below,
+    else ok. A threshold of 0 disables that tier."""
+    avail = _num(available)
+    if avail is None:
+        return None
+    crit = _num(crit_below)
+    warn = _num(warn_below)
+    if crit is not None and crit > 0 and avail <= crit:
+        return LEVEL_CRIT
+    if warn is not None and warn > 0 and avail <= warn:
+        return LEVEL_WARN
+    return LEVEL_OK
+
+
+def _money(amount: float, currency: str) -> str:
+    if currency == "USD":
+        return f"-${abs(amount):,.2f}" if amount < 0 else f"${amount:,.2f}"
+    return f"{currency} {amount:,.2f}"
+
+
+def _balance_lines(summary: BalanceSummary | None, now: float) -> list[BalanceLine]:
+    if summary is None or not isinstance(summary.accounts, list):
+        return []
+    out: list[BalanceLine] = []
+    for acct in sorted(
+        summary.accounts[:64],
+        key=lambda a: (safe_str(a.provider).lower(), safe_str(a.currency)),
+    ):
+        avail = _num(acct.available)
+        if avail is None:
+            continue
+        prov = _s(acct.provider, 32)
+        cur = _s(acct.currency, 8) or "USD"
+        text = _money(avail, cur)
+        parts: list[str] = []
+        for label, raw in (
+            ("cash", acct.cash),
+            ("voucher", acct.voucher),
+            ("spent", acct.spent),
+            ("budget", acct.budget),
+        ):
+            val = _num(raw)
+            if val is not None:
+                parts.append(f"{label} {_money(val, cur)}")
+        if parts:
+            text += f" ({', '.join(parts)})"
+        cap = _num(acct.captured_at)
+        age = age_text(now - cap if cap is not None and cap > 0 else None)
+        stale = acct.stale is True
+        if stale:
+            text += f" stale {age}"
+        level = balance_level(avail, summary.warn_below, summary.crit_below) or ""
+        out.append(
+            BalanceLine(
+                provider=prov,
+                currency=cur,
+                available=avail,
+                text=text,
+                level=level,
+                stale=stale,
+                age=age if stale else "",
+            )
+        )
+    return out
 
 
 def _quota_lines(
@@ -1587,6 +1667,7 @@ def build_views(
         runners=runners,
         runners_hidden=max(0, len(snap.runners) - MAX_RUNNERS),
         quota=_quota_lines(snap.quota, now, policy.pace.enabled, sparks),
+        balances=_balance_lines(snap.balances, now),
         banner=_banner(current, current_session_id),
         jobs=jobs,
         totals=totals,

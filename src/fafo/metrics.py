@@ -25,6 +25,7 @@ from .pace import _num as _pace_num
 from .usage import MAX_PROVIDERS, MAX_ROWS, MAX_SUM, UsageData, _day_of
 
 TOKEN_RE = re.compile(r"[a-z0-9_-]{1,32}")
+_CURRENCY_RE = re.compile(r"[A-Z]{1,8}")
 SEVERITIES = ("crit", "warn")  # the fixed allowlist for fafo_attention_items
 MAX_SERIES_PER_FAMILY = 64
 MAX_BODY_BYTES = 256 * 1024
@@ -323,6 +324,26 @@ def render_metrics(
     out.family("fafo_disk_inexact", "1 when disk accounting is inexact.", disk_inexact)
     out.family("fafo_disk_free_bytes", "Available bytes on the filesystem.", disk_free)
     out.family("fafo_disk_growth_bytes_24h", "Change in bytes over 24 hours.", disk_growth)
+    bal_samples: list[tuple[str, str]] = []
+    balances = getattr(snap, "balances", None)
+    bal_accounts = getattr(balances, "accounts", None) if balances is not None else None
+    if isinstance(bal_accounts, list):
+        cut += max(0, len(bal_accounts) - MAX_SERIES_PER_FAMILY)
+        for acct in bal_accounts[:MAX_SERIES_PER_FAMILY]:
+            raw_prov = getattr(acct, "provider", None)
+            prov = _label(raw_prov.lower()) if isinstance(raw_prov, str) else None
+            raw_cur = getattr(acct, "currency", None)
+            cur = raw_cur if isinstance(raw_cur, str) and _CURRENCY_RE.fullmatch(raw_cur) else None
+            val = _number(getattr(acct, "available", None))
+            if prov is None or cur is None or val is None:
+                continue
+            bal_samples.append((_pairs(provider=prov, currency=cur), val))
+    if bal_samples:
+        out.family(
+            "fafo_api_balance_available",
+            "Available prepaid API balance by provider and currency.",
+            bal_samples,
+        )
     taken = _number(snap.taken, 0.0)
     out.family(
         "fafo_snapshot_timestamp_seconds", "Collector snapshot time, epoch seconds.",

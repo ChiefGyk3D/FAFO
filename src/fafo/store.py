@@ -37,6 +37,8 @@ from .model import (
     OLD_SNAPSHOT_VERSION,
     SNAPSHOT_VERSION,
     ActivityState,
+    BalanceAccount,
+    BalanceSummary,
     Inflight,
     InflightCall,
     JobRow,
@@ -202,6 +204,8 @@ def write_snapshot(
         plain.pop("ledger", None)  # additive key: absent unless a ledger source ran
     if plain.get("leases") is None:
         plain.pop("leases", None)  # additive key: absent unless a llm_leases source ran
+    if plain.get("balances") is None:
+        plain.pop("balances", None)  # additive key: absent unless api_balance source ran
     _omit_unknown_activity(plain)
     _omit_false_zombie(plain)
     _omit_false_mru(plain)
@@ -506,6 +510,65 @@ def _leases(data) -> LeaseSummary:
     )
 
 
+_MAX_BALANCE_ACCOUNTS = 64
+_MAX_BALANCE_PROVIDER = 64
+_MAX_BALANCE_CURRENCY = 8
+_BALANCE_ACCOUNT_KEYS = frozenset(
+    {"provider", "currency", "available", "cash", "voucher", "spent", "budget", "captured_at", "stale"}
+)
+
+
+def _balances(data) -> BalanceSummary:
+    """The optional balances section. Strict schema; bad types or bounds refuse the file."""
+    if type(data) is not dict or set(data) != {"accounts", "warn_below", "crit_below"}:
+        raise TypeError("bad balances section")
+    _float(data["warn_below"])
+    _float(data["crit_below"])
+    if data["warn_below"] < 0 or data["crit_below"] < 0:
+        raise TypeError("bad balance thresholds")
+    rows = data["accounts"]
+    if type(rows) is not list or len(rows) > _MAX_BALANCE_ACCOUNTS:
+        raise TypeError("bad balance accounts")
+    accounts: list[BalanceAccount] = []
+    for r in rows:
+        if type(r) is not dict or set(r) != _BALANCE_ACCOUNT_KEYS:
+            raise TypeError("bad balance account row")
+        _str(r["provider"])
+        _str(r["currency"])
+        if not 0 < len(r["provider"]) <= _MAX_BALANCE_PROVIDER:
+            raise TypeError("bad balance provider")
+        if not 0 < len(r["currency"]) <= _MAX_BALANCE_CURRENCY:
+            raise TypeError("bad balance currency")
+        _float(r["available"])
+        _opt_float_checked(r["cash"])
+        for k in ("voucher", "spent", "budget"):
+            _opt_float_checked(r[k])
+            if r[k] is not None and r[k] < 0:
+                raise TypeError("bad balance field")
+        _float(r["captured_at"])
+        if r["captured_at"] <= 0:
+            raise TypeError("bad balance captured_at")
+        _bool(r["stale"])
+        accounts.append(
+            BalanceAccount(
+                provider=r["provider"],
+                currency=r["currency"],
+                available=float(r["available"]),
+                cash=None if r["cash"] is None else float(r["cash"]),
+                voucher=None if r["voucher"] is None else float(r["voucher"]),
+                spent=None if r["spent"] is None else float(r["spent"]),
+                budget=None if r["budget"] is None else float(r["budget"]),
+                captured_at=float(r["captured_at"]),
+                stale=r["stale"],
+            )
+        )
+    return BalanceSummary(
+        accounts=accounts,
+        warn_below=float(data["warn_below"]),
+        crit_below=float(data["crit_below"]),
+    )
+
+
 def _jobs(data, tally) -> JobSummary:
     """The optional jobs section. Rows with a bad state are refused with the file (no identity
     to drop by); a bad count is repaired to 0 like any typed number."""
@@ -727,6 +790,8 @@ def _snapshot(doc, tally) -> Snapshot:
         want.discard("ledger")  # omitted when no ledger source ran
     if "leases" not in doc:
         want.discard("leases")  # omitted when no llm_leases source ran
+    if "balances" not in doc:
+        want.discard("balances")  # omitted when no api_balance source ran
     if old:
         want -= {"llms"}
     if set(doc) != want:
@@ -758,6 +823,7 @@ def _snapshot(doc, tally) -> Snapshot:
         jobs=_jobs(doc["jobs"], tally) if "jobs" in doc else None,
         ledger=_ledger(doc["ledger"]) if "ledger" in doc else None,
         leases=_leases(doc["leases"]) if "leases" in doc else None,
+        balances=_balances(doc["balances"]) if "balances" in doc else None,
     )
 
 

@@ -1,0 +1,527 @@
+"""Tests for vendor-neutral api_balance source, BALANCE view, alerts, metrics, and snapshot."""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import stat
+from pathlib import Path
+
+import pytest
+
+from fafo.attention import AttentionPolicy, compute_attention
+from fafo.cli import EXIT_ERROR, EXIT_OK, main
+from fafo.config import DEFAULT_ENABLED, SOURCE_NAMES, ConfigError, SourceCfg, load_config
+from fafo.metrics import render_metrics
+from fafo.model import SNAPSHOT_VERSION, BalanceAccount, BalanceSummary, Snapshot
+from fafo.pace import quota_keys
+from fafo.registry import build
+from fafo.render.export import encode_bounded, views_to_dict
+from fafo.render.table import format_json, format_table
+from fafo.render.tui import build_quota_page
+from fafo.render.view import build_views
+from fafo.source import Ctx
+from fafo.sources.api_balance import (
+    MAX_ACCOUNTS,
+    MAX_BYTES,
+    REASONS,
+    ApiBalanceError,
+    ApiBalanceSource,
+)
+from fafo.store import read_snapshot, write_snapshot
+
+NOW = 1_800_000_600.0
+CAPTURED = 1_800_000_000.0
+
+
+def _ctx(now: float = NOW) -> Ctx:
+    return Ctx(cfg=SourceCfg(), clock=lambda: now, log=logging.getLogger("test.api_balance"))
+
+
+def _write_cache(
+    directory: Path, payload: bytes | str, name: str = "balances.json", mode: int = 0o600
+) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    os.chmod(directory, 0o700)
+    path = directory / name
+    data = payload.encode("utf-8") if isinstance(payload, str) else payload
+    path.write_bytes(data)
+    os.chmod(path, mode)
+    return path
+
+
+def _sample_doc(**overrides: object) -> dict:
+    acct: dict[str, object] = {
+        "provider": "moonshot",
+        "currency": "USD",
+        "available": 18.42,
+        "cash": 13.42,
+        "voucher": 5.00,
+        "captured_at": CAPTURED,
+    }
+    acct.update(overrides)
+    return {"accounts": [acct]}
+
+
+# -- Source parsing, schema, and security -------------------------------------------------------
+
+
+def test_valid_single_and_multi_account(tmp_path: Path) -> None:
+    doc = {
+        "accounts": [
+            {
+                "provider": "moonshot",
+                "currency": "USD",
+                "available": 18.42,
+                "cash": 13.42,
+                "voucher": 5.0,
+                "captured_at": CAPTURED,
+            },
+            {
+                "provider": "deepseek",
+                "currency": "CNY",
+                "available": 42.5,
+                "spent": 10.0,
+                "budget": 100.0,
+                "captured_at": CAPTURED,
+            },
+        ]
+    }
+    cache = _write_cache(tmp_path / "bal", json.dumps(doc))
+    res = ApiBalanceSource(cache).collect(_ctx())
+    assert res.status is None
+    assert res.balances is not None
+    assert len(res.balances.accounts) == 2
+    m = res.balances.accounts[0]
+    assert m.provider == "moonshot"
+    assert m.currency == "USD"
+    assert m.available == 18.42
+    assert m.cash == 13.42
+    assert m.voucher == 5.0
+    assert m.stale is False
+    d = res.balances.accounts[1]
+    assert d.provider == "deepseek"
+    assert d.currency == "CNY"
+    assert d.spent == 10.0
+    assert d.budget == 100.0
+
+
+def test_negative_cash_overdraft_allowed_and_negative_voucher_refused(tmp_path: Path) -> None:
+    cache = _write_cache(
+        tmp_path / "bal",
+        json.dumps(_sample_doc(available=-1.25, cash=-1.25, voucher=0.0)),
+    )
+    res = ApiBalanceSource(cache).collect(_ctx())
+    assert res.balances is not None
+    assert res.balances.accounts[0].available == -1.25
+    assert res.balances.accounts[0].cash == -1.25
+
+    for field_name in ("voucher", "spent", "budget"):
+        bad = _write_cache(
+            tmp_path / f"bad-{field_name}",
+            json.dumps(_sample_doc(**{field_name: -0.01})),
+        )
+        with pytest.raises(ApiBalanceError) as exc_info:
+            ApiBalanceSource(bad).collect(_ctx())
+        assert str(exc_info.value) == "schema"
+
+
+def test_stale_detection_and_future_skew(tmp_path: Path) -> None:
+    cache = _write_cache(tmp_path / "bal", json.dumps(_sample_doc(captured_at=NOW - 3600)))
+    res = ApiBalanceSource(cache, stale_after_s=1800.0).collect(_ctx(NOW))
+    assert res.balances is not None
+    assert res.balances.accounts[0].stale is True
+
+    # Small clock skew (<= 300s) is tolerated and clamped to now
+    cache_skew = _write_cache(tmp_path / "skew", json.dumps(_sample_doc(captured_at=NOW + 120)))
+    res_skew = ApiBalanceSource(cache_skew).collect(_ctx(NOW))
+    assert res_skew.balances is not None
+    assert res_skew.balances.accounts[0].captured_at == NOW
+    assert res_skew.balances.accounts[0].stale is False
+
+    # Excessive future timestamp refused
+    cache_future = _write_cache(tmp_path / "fut", json.dumps(_sample_doc(captured_at=NOW + 600)))
+    with pytest.raises(ApiBalanceError) as exc_info:
+        ApiBalanceSource(cache_future).collect(_ctx(NOW))
+    assert str(exc_info.value) == "schema"
+
+
+def test_missing_file_and_empty_accounts_return_absent(tmp_path: Path) -> None:
+    d = tmp_path / "bal"
+    d.mkdir()
+    os.chmod(d, 0o700)
+    res = ApiBalanceSource(d / "missing.json").collect(_ctx())
+    assert res.status == "absent"
+    assert res.balances is None
+
+    empty = _write_cache(tmp_path / "empty", json.dumps({"accounts": []}))
+    res_empty = ApiBalanceSource(empty).collect(_ctx())
+    assert res_empty.status == "absent"
+    assert res_empty.balances is None
+
+
+def test_security_file_checks(tmp_path: Path) -> None:
+    # 1. Symlink file refused
+    d = tmp_path / "sym"
+    real = _write_cache(d, json.dumps(_sample_doc()), name="real.json")
+    link = d / "link.json"
+    link.symlink_to(real)
+    with pytest.raises(ApiBalanceError) as exc:
+        ApiBalanceSource(link).collect(_ctx())
+    assert str(exc.value) == "refused"
+
+    # 2. Symlink parent directory refused
+    real_dir = tmp_path / "realdir"
+    _write_cache(real_dir, json.dumps(_sample_doc()), name="balances.json")
+    link_dir = tmp_path / "linkdir"
+    link_dir.symlink_to(real_dir)
+    with pytest.raises(ApiBalanceError) as exc:
+        ApiBalanceSource(link_dir / "balances.json").collect(_ctx())
+    assert str(exc.value) == "refused"
+
+    # 3. Mode 0644 refused
+    bad_mode = _write_cache(tmp_path / "mode", json.dumps(_sample_doc()), mode=0o644)
+    with pytest.raises(ApiBalanceError) as exc:
+        ApiBalanceSource(bad_mode).collect(_ctx())
+    assert str(exc.value) == "refused"
+
+    # 4. Group-writable parent directory refused
+    gw_dir = tmp_path / "gw"
+    gw_file = _write_cache(gw_dir, json.dumps(_sample_doc()))
+    os.chmod(gw_dir, 0o770)
+    try:
+        with pytest.raises(ApiBalanceError) as exc:
+            ApiBalanceSource(gw_file).collect(_ctx())
+        assert str(exc.value) == "refused"
+    finally:
+        os.chmod(gw_dir, 0o700)
+
+    # 5. FIFO refused without hanging
+    fifo_dir = tmp_path / "fifo"
+    fifo_dir.mkdir()
+    os.chmod(fifo_dir, 0o700)
+    fifo_path = fifo_dir / "balances.json"
+    os.mkfifo(fifo_path, 0o600)
+    with pytest.raises(ApiBalanceError) as exc:
+        ApiBalanceSource(fifo_path).collect(_ctx())
+    assert str(exc.value) == "refused"
+
+
+def test_oversized_and_corrupt_json_refused(tmp_path: Path) -> None:
+    # Oversized > 64 KiB
+    big = _write_cache(tmp_path / "big", b" " * (MAX_BYTES + 1))
+    with pytest.raises(ApiBalanceError) as exc:
+        ApiBalanceSource(big).collect(_ctx())
+    assert str(exc.value) == "too_large"
+
+    # NaN / Infinity
+    for bad_token in ("NaN", "Infinity", "-Infinity", "1e400"):
+        raw = (
+            '{"accounts":[{"provider":"moonshot","currency":"USD",'
+            f'"available":{bad_token},"captured_at":{int(CAPTURED)}}}]}}'
+        )
+        p = _write_cache(tmp_path / f"tok-{bad_token}", raw)
+        with pytest.raises(ApiBalanceError) as exc:
+            ApiBalanceSource(p).collect(_ctx())
+        assert str(exc.value) == "corrupt"
+
+    # Duplicate keys
+    dup = (
+        '{"accounts":[{"provider":"moonshot","provider":"evil","currency":"USD",'
+        f'"available":10.0,"captured_at":{int(CAPTURED)}}}]}}'
+    )
+    p_dup = _write_cache(tmp_path / "dup", dup)
+    with pytest.raises(ApiBalanceError) as exc:
+        ApiBalanceSource(p_dup).collect(_ctx())
+    assert str(exc.value) == "corrupt"
+
+    # Excessive nesting depth
+    deep = _write_cache(tmp_path / "deep", "[" * 12 + "]" * 12)
+    with pytest.raises(ApiBalanceError) as exc:
+        ApiBalanceSource(deep).collect(_ctx())
+    assert str(exc.value) == "corrupt"
+
+    # Oversized integer (> 20 digits)
+    huge_int = (
+        '{"accounts":[{"provider":"moonshot","currency":"USD",'
+        f'"available":123456789012345678901,"captured_at":{int(CAPTURED)}}}]}}'
+    )
+    p_int = _write_cache(tmp_path / "huge", huge_int)
+    with pytest.raises(ApiBalanceError) as exc:
+        ApiBalanceSource(p_int).collect(_ctx())
+    assert str(exc.value) == "corrupt"
+
+
+def test_schema_validation_and_control_char_sanitization(tmp_path: Path) -> None:
+    # Control chars stripped from provider
+    doc = _sample_doc(provider="moon\x1b[31mshot\x07")
+    p = _write_cache(tmp_path / "ctrl", json.dumps(doc))
+    res = ApiBalanceSource(p).collect(_ctx())
+    assert res.balances is not None
+    assert res.balances.accounts[0].provider == "moonshot"
+
+    # Control-only provider refused
+    p_empty = _write_cache(tmp_path / "ctrl-only", json.dumps(_sample_doc(provider="\x1b[31m")))
+    with pytest.raises(ApiBalanceError) as exc:
+        ApiBalanceSource(p_empty).collect(_ctx())
+    assert str(exc.value) == "schema"
+
+    # Invalid currencies refused
+    for bad_cur in ("usd", "US$", "", "TOOLONGCUR", "US\nD"):
+        p_cur = _write_cache(
+            tmp_path / f"cur-{abs(hash(bad_cur))}", json.dumps(_sample_doc(currency=bad_cur))
+        )
+        with pytest.raises(ApiBalanceError) as exc:
+            ApiBalanceSource(p_cur).collect(_ctx())
+        assert str(exc.value) == "schema"
+
+    # Unknown top-level key and unknown account key refused
+    p_top = _write_cache(tmp_path / "top", json.dumps({**_sample_doc(), "extra": 1}))
+    with pytest.raises(ApiBalanceError) as exc:
+        ApiBalanceSource(p_top).collect(_ctx())
+    assert str(exc.value) == "schema"
+
+    p_acct = _write_cache(tmp_path / "acct", json.dumps(_sample_doc(secret="sk-123")))
+    with pytest.raises(ApiBalanceError) as exc:
+        ApiBalanceSource(p_acct).collect(_ctx())
+    assert str(exc.value) == "schema"
+    assert "sk-123" not in str(exc.value)
+    assert str(exc.value) in REASONS
+
+    # > MAX_ACCOUNTS refused
+    many = {
+        "accounts": [
+            {"provider": f"p{i}", "currency": "USD", "available": 10.0, "captured_at": CAPTURED}
+            for i in range(MAX_ACCOUNTS + 1)
+        ]
+    }
+    p_many = _write_cache(tmp_path / "many", json.dumps(many))
+    with pytest.raises(ApiBalanceError) as exc:
+        ApiBalanceSource(p_many).collect(_ctx())
+    assert str(exc.value) == "schema"
+
+
+# -- Config, registry, and doctor ---------------------------------------------------------------
+
+
+def test_config_and_registry_opt_in_and_validation(tmp_path: Path) -> None:
+    assert "api_balance" in SOURCE_NAMES
+    assert "api_balance" not in DEFAULT_ENABLED
+
+    # Missing balance_cache when enabled -> ConfigError at build()
+    cfg_path = tmp_path / "missing_path.toml"
+    cfg_path.write_text("[sources.api_balance]\nenabled = true\n", encoding="utf-8")
+    cfg = load_config(cfg_path)
+    with pytest.raises(ConfigError, match="balance_cache"):
+        build(cfg, {})
+
+    # crit_below > warn_below -> ConfigError
+    bad_thresh = tmp_path / "bad_thresh.toml"
+    bad_thresh.write_text(
+        '[sources.api_balance]\nenabled = true\nbalance_cache = "/tmp/x.json"\n'
+        "warn_below = 2.0\ncrit_below = 3.0\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigError, match="crit_below"):
+        load_config(bad_thresh)
+
+    # Zero disables threshold cleanly
+    zero_ok = tmp_path / "zero_ok.toml"
+    zero_ok.write_text(
+        '[sources.api_balance]\nenabled = true\nbalance_cache = "/tmp/x.json"\n'
+        "warn_below = 0\ncrit_below = 1.0\n",
+        encoding="utf-8",
+    )
+    cfg_zero = load_config(zero_ok)
+    assert cfg_zero.sources["api_balance"].options["warn_below"] == 0.0
+    assert cfg_zero.sources["api_balance"].options["crit_below"] == 1.0
+
+
+def test_doctor_exercises_api_balance(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    cache = _write_cache(tmp_path / "bal", json.dumps(_sample_doc(captured_at=1_800_000_000)))
+    # Use a fresh captured_at relative to wall clock for doctor
+    import time
+
+    cache = _write_cache(
+        tmp_path / "bal",
+        json.dumps(_sample_doc(captured_at=int(time.time()))),
+    )
+    cfg_file = tmp_path / "fafo.toml"
+    cfg_file.write_text(
+        "[sources.host]\nenabled = false\n"
+        "[sources.claude]\nenabled = false\n"
+        "[sources.codex]\nenabled = false\n"
+        "[sources.gemini]\nenabled = false\n"
+        "[sources.codex_quota]\nenabled = false\n"
+        f'[sources.api_balance]\nenabled = true\nbalance_cache = "{cache}"\n',
+        encoding="utf-8",
+    )
+    rc = main(["doctor", "--config", str(cfg_file)])
+    out = capsys.readouterr().out
+    assert rc == EXIT_OK
+    assert "api_balance ok balances=1 accounts" in out
+
+    # Mode 0644 -> doctor reports down with fixed reason word only
+    os.chmod(cache, stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IROTH)
+    rc_bad = main(["doctor", "--config", str(cfg_file)])
+    out_bad = capsys.readouterr().out
+    assert rc_bad == EXIT_ERROR
+    assert "api_balance down ApiBalanceError: refused" in out_bad
+
+
+# -- Snapshot roundtrip, views, table, TUI, export, attention, metrics --------------------------
+
+
+def test_snapshot_roundtrip_and_quota_isolation(tmp_path: Path) -> None:
+    snap_path = tmp_path / "snap" / "snapshot.json"
+    summary = BalanceSummary(
+        accounts=[
+            BalanceAccount(
+                provider="moonshot",
+                currency="USD",
+                available=18.42,
+                cash=13.42,
+                voucher=5.0,
+                captured_at=CAPTURED,
+                stale=False,
+            ),
+            BalanceAccount(
+                provider="deepseek",
+                currency="CNY",
+                available=-0.5,
+                cash=-0.5,
+                spent=12.0,
+                budget=50.0,
+                captured_at=CAPTURED - 3600,
+                stale=True,
+            ),
+        ],
+        warn_below=5.0,
+        crit_below=1.0,
+    )
+    snap = Snapshot(
+        version=SNAPSHOT_VERSION,
+        taken=NOW,
+        host={},
+        quota={
+            "claude": {
+                "five_hour": {"used_pct": 25.0, "resets_in_s": 3600, "as_of": NOW, "stale": False}
+            }
+        },
+        balances=summary,
+    )
+    write_snapshot(snap_path, snap)
+    loaded = read_snapshot(snap_path)
+    assert loaded is not None
+    assert loaded.version == SNAPSHOT_VERSION
+    assert loaded.balances == summary
+    assert quota_keys(loaded.quota) == ["claude"]
+
+    # Snapshot without balances omits the key for backward compatibility
+    snap_no_bal = Snapshot(version=SNAPSHOT_VERSION, taken=NOW, host={})
+    snap_path_2 = tmp_path / "snap" / "snapshot2.json"
+    write_snapshot(snap_path_2, snap_no_bal)
+    raw = json.loads(snap_path_2.read_text(encoding="utf-8"))
+    assert "balances" not in raw
+    assert read_snapshot(snap_path_2) is not None
+    assert "balances" not in json.loads(format_json(snap_no_bal, NOW))
+
+
+def test_views_table_tui_export_attention_and_metrics() -> None:
+    summary = BalanceSummary(
+        accounts=[
+            BalanceAccount(
+                provider="moonshot",
+                currency="USD",
+                available=18.42,
+                cash=13.42,
+                voucher=5.0,
+                captured_at=CAPTURED,
+                stale=False,
+            ),
+            BalanceAccount(
+                provider="openai",
+                currency="USD",
+                available=3.5,
+                captured_at=CAPTURED,
+                stale=False,
+            ),
+            BalanceAccount(
+                provider="deepseek",
+                currency="CNY",
+                available=0.75,
+                captured_at=NOW - 3600,
+                stale=True,
+            ),
+        ],
+        warn_below=5.0,
+        crit_below=1.0,
+    )
+    snap = Snapshot(
+        version=SNAPSHOT_VERSION,
+        taken=NOW,
+        host={},
+        quota={
+            "claude": {
+                "five_hour": {"used_pct": 25.0, "resets_in_s": 3600, "as_of": NOW, "stale": False}
+            }
+        },
+        balances=summary,
+    )
+    views = build_views(snap, NOW)
+    by_prov = {b.provider: b for b in views.balances}
+    assert by_prov["moonshot"].level == "ok"
+    assert by_prov["moonshot"].text == "$18.42 (cash $13.42, voucher $5.00)"
+    assert by_prov["openai"].level == "warn"
+    assert by_prov["openai"].text == "$3.50"
+    assert by_prov["deepseek"].level == "crit"
+    assert by_prov["deepseek"].text == "CNY 0.75 stale 1h"
+
+    # Table: BALANCE [account] right after QUOTA [account]
+    tbl = format_table(views, width=120)
+    assert "QUOTA [account]" in tbl
+    assert "BALANCE [account]" in tbl
+    assert tbl.index("QUOTA [account]") < tbl.index("BALANCE [account]")
+    assert "moonshot  $18.42 (cash $13.42, voucher $5.00)" in tbl
+    assert "!  openai  $3.50" in tbl
+    assert "!! deepseek  CNY 0.75 stale 1h" in tbl
+
+    # TUI Quota page includes BALANCE section and supports filtering
+    page = build_quota_page(views, "")
+    kinds = [it.kind for it in page.items]
+    assert "quota" in kinds
+    assert "balance" in kinds
+    filtered = build_quota_page(views, "cny")
+    assert [it.a.provider for it in filtered.items if it.kind == "balance"] == ["deepseek"]
+
+    # Export views.json includes balances (and omits when empty)
+    exported = views_to_dict(views, snapshot=snap, generated=NOW)
+    assert "balances" in exported
+    assert len(exported["balances"]) == 3
+    encoded = encode_bounded(exported)
+    assert b"moonshot" in encoded
+
+    empty_views = build_views(Snapshot(version=SNAPSHOT_VERSION, taken=NOW, host={}), NOW)
+    assert "balances" not in views_to_dict(empty_views, generated=NOW)
+
+    # Attention: crit + warn with (stale reading) note
+    attn = compute_attention(snap, NOW, AttentionPolicy())
+    bal_attn = [a for a in attn if a.kind == "balance"]
+    assert len(bal_attn) == 2
+    assert bal_attn[0].severity == "crit"
+    assert "deepseek" in bal_attn[0].text
+    assert "(stale reading)" in bal_attn[0].text
+    assert bal_attn[1].severity == "warn"
+    assert "openai" in bal_attn[1].text
+    assert "(stale reading)" not in bal_attn[1].text
+
+    # Metrics: fafo_api_balance_available emitted with sanitized labels
+    metrics_text = render_metrics(snap, NOW, views=views)
+    assert "# TYPE fafo_api_balance_available gauge" in metrics_text
+    assert 'fafo_api_balance_available{provider="moonshot",currency="USD"} 18.42' in metrics_text
+    assert 'fafo_api_balance_available{provider="deepseek",currency="CNY"} 0.75' in metrics_text
+
+    # Metrics without balances omits the family
+    metrics_empty = render_metrics(Snapshot(version=SNAPSHOT_VERSION, taken=NOW, host={}), NOW)
+    assert "fafo_api_balance_available" not in metrics_empty

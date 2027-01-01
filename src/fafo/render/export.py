@@ -124,6 +124,11 @@ def views_to_dict(
             row.pop("spark")
     if not doc.get("usage"):
         doc.pop("usage", None)  # additive key: absent unless there is token data
+    if not doc.get("balances"):
+        doc.pop("balances", None)  # additive key: absent unless api_balance reported accounts
+    else:
+        for row in doc["balances"]:
+            row["available"] = _finite(row.get("available")) or 0.0
     doc["age_s"] = _finite(views.age_s)
     for a in doc["attention"]:
         a["age"] = _finite(a["age"]) or 0.0

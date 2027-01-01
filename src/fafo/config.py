@@ -37,6 +37,7 @@ SOURCE_NAMES = (
     "codex_sessions",
     "ledger",
     "llm_leases",
+    "api_balance",
 )
 # Sources that need no options are on by default; the rest need a table in the file.
 # codex_quota is on by default (owner decision 2026-11-28): it reads only rate-limit numbers, and
@@ -50,6 +51,7 @@ SOURCE_INTERVAL_S = {
     "codex_quota": 30.0,
     "codex_sessions": 10.0,
     "antigravity_quota": 60.0,
+    "api_balance": 60.0,
 }
 DEFAULT_TIMEOUT_S = 5.0
 MAX_SECONDS = 86400
@@ -108,6 +110,7 @@ OPTION_KEYS: dict[str, frozenset[str]] = {
     "antigravity_quota": frozenset({"usage_cache", "binary", "stale_after_s"}),
     "ledger": frozenset({"ledger_path", "strict_file_modes"}),
     "llm_leases": frozenset({"state_path", "stale_after_s"}),
+    "api_balance": frozenset({"balance_cache", "stale_after_s", "warn_below", "crit_below"}),
 }
 HOST_KEYS = frozenset({"name", "ssh", "key_path", "repos", "keepawake", "status_alias", "status_verb"})
 MAX_PATH_LEN = 4096
@@ -395,9 +398,18 @@ def _parse_options(source: str, body: dict) -> dict[str, Any]:
             out[k] = v
         elif k in (
             "sessions_dir", "admission_log", "usage_cache", "jobs_dir", "ledger_path",
-            "codex_home", "state_path", "brain_dir",
+            "codex_home", "state_path", "brain_dir", "balance_cache",
         ):
             out[k] = _opt_path(v, n)
+        elif source == "api_balance" and k in ("warn_below", "crit_below"):
+            if (
+                isinstance(v, bool)
+                or not isinstance(v, (int, float))
+                or (isinstance(v, float) and not math.isfinite(v))
+                or not 0 <= v <= 1e12
+            ):
+                raise _bad(n, "must be a non-negative finite number")
+            out[k] = float(v)
         elif k in ("stale_after_s", "live_interval_s", "live_timeout_s", "active_s"):
             out[k] = _positive_number(v, n)
             if k == "live_interval_s":
@@ -453,6 +465,11 @@ def _parse_options(source: str, body: dict) -> dict[str, Any]:
             f"{p}.servers",
             "cannot be combined with url or admission_log; give each server its own",
         )
+    if source == "api_balance":
+        warn = out.get("warn_below", 5.0)
+        crit = out.get("crit_below", 1.0)
+        if warn > 0 and crit > 0 and crit > warn:
+            raise _bad(f"{p}.crit_below", "must be at most warn_below")
     return out
 
 

@@ -196,6 +196,30 @@ class LeaseSummary:
 
 
 @dataclass
+class BalanceAccount:
+    """One prepaid API balance entry from a local cache file."""
+
+    provider: str
+    currency: str
+    available: float
+    cash: float | None = None
+    voucher: float | None = None
+    spent: float | None = None
+    budget: float | None = None
+    captured_at: float = 0.0
+    stale: bool = False
+
+
+@dataclass
+class BalanceSummary:
+    """Prepaid API balances and their configured low-balance thresholds."""
+
+    accounts: list[BalanceAccount] = field(default_factory=list)
+    warn_below: float = 5.0
+    crit_below: float = 1.0
+
+
+@dataclass
 class SourceHealth:
     name: str
     status: Status
@@ -217,6 +241,7 @@ class Snapshot:
     jobs: JobSummary | None = None  # Codex plugin jobs; left out of the file when None
     ledger: LedgerSummary | None = None  # JSONL call ledger; left out of the file when None
     leases: LeaseSummary | None = None  # local model lease state; left out of the file when None
+    balances: BalanceSummary | None = None  # prepaid API balances; left out of the file when None
 
     @property
     def llm(self) -> LlmServer | None:

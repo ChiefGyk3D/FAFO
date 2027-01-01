@@ -31,6 +31,8 @@ from .ghapi import GhError
 from .redact import mask_credentials, sanitize_text
 from .registry import Factory, build
 from .source import Ctx, Source, SourceResult
+from .sources.api_balance import REASONS as BALANCE_REASONS
+from .sources.api_balance import ApiBalanceError
 from .sources.quota_claude import REASONS, QuotaCacheError
 from .sshro import SshError
 
@@ -38,7 +40,7 @@ DOCTOR_TIMEOUT_S = 5.0
 DETAIL_MAX = 120
 EXIT_OK, EXIT_ERROR, EXIT_CONFIG = 0, 1, 2
 _STATUSES = ("ok", "absent", "down", "stale")
-_SAFE_MESSAGE_ERRORS = (SshError, GhError, QuotaCacheError)
+_SAFE_MESSAGE_ERRORS = (SshError, GhError, QuotaCacheError, ApiBalanceError)
 
 
 def _safe(cfg: Config, text: object, cap: int = DETAIL_MAX) -> str:
@@ -128,6 +130,8 @@ def _message_ok(exc: BaseException) -> bool:
     """A cache error shows only its fixed reason word; other allowlisted errors show their text."""
     if isinstance(exc, QuotaCacheError):
         return str(exc) in REASONS
+    if isinstance(exc, ApiBalanceError):
+        return str(exc) in BALANCE_REASONS
     return bool(str(exc))
 
 
@@ -150,6 +154,8 @@ def _summary(res: SourceResult) -> str:
             parts.append(f"{label}={n}")
     parts.extend(_quota_jobs_ledger_parts(res))
     parts.extend(_lease_parts(res))
+    if res.balances is not None and res.balances.accounts:
+        parts.append(f"balances={len(res.balances.accounts)} accounts")
     return " ".join(parts) or "no rows"
 
 

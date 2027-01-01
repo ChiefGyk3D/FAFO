@@ -352,6 +352,8 @@ class Collector:
                 snap.ledger = res.ledger
             if res.leases is not None:
                 snap.leases = res.leases
+            if res.balances is not None:
+                snap.balances = res.balances
         del snap.llms[MAX_LLM_SERVERS:]
         return snap
 
