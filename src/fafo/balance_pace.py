@@ -1,62 +1,37 @@
-"""Bounded local history and burn-rate / runway forecasting for prepaid API balances.
+"""Pure burn-rate and runway forecasting for prepaid API balances.
 
-Records fresh `api_balance` readings (`captured_at`, `available`) per `(provider, currency)`
-key in `balance_history.json` beside the snapshot. Numbers and short validated identifiers
-only: never secrets, prompts, or paths. Any unreadable, refused, or corrupt history file
-degrades gracefully to an empty history without breaking balance display or collector ticks.
+Computes hourly spend rate and projected time until exhaustion from chronological
+`(captured_at, available)` samples. Persistence lives in `balance_history.py` and is
+re-exported here so existing callers keep a single import surface.
 """
 
 from __future__ import annotations
 
-import contextlib
-import errno
-import json
-import logging
 import math
-import os
-import re
-import stat
-import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path
 
-from . import jsonsafe
-from .history import _sweep_stale_tmp, _try_lease
+from .balance_history import (
+    BALANCE_HISTORY_NAME,
+    MAX_AMOUNT,
+    MAX_BYTES,
+    MAX_KEYS,
+    MAX_SAMPLES_PER_KEY,
+    VERSION,
+    BalanceHistory,
+    BalanceHistoryRing,
+    BalanceKey,
+    BalanceSample,
+    _finite,
+    read_balance_history,
+)
 from .model import BalanceSummary
-from .store import ensure_private_dir
 
-_log = logging.getLogger(__name__)
-
-BALANCE_HISTORY_NAME = "balance_history.json"
-VERSION = 1
-MAX_BYTES = 64 * 1024
-MAX_KEYS = 64
-MAX_SAMPLES_PER_KEY = 96
-MAX_DEPTH = 6
-MAX_INT_DIGITS = 20
-MAX_AMOUNT = 1e12
 MAX_BURN_PER_HOUR = 1e9
-
 MIN_SPAN_S = 900.0  # 15 minutes minimum observation window
 MIN_SPEND_DELTA = 0.05  # minimum positive spend in account currency
 DEFAULT_WARN_RUNWAY_HOURS = 8.0
 DEFAULT_CRIT_RUNWAY_HOURS = 2.0
-
-_PROVIDER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}")
-_CURRENCY_RE = re.compile(r"[A-Z]{1,8}")
-_O_DIR = getattr(os, "O_DIRECTORY", 0)
-_O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
-_O_CLOEXEC = getattr(os, "O_CLOEXEC", 0)
-_O_NONBLOCK = getattr(os, "O_NONBLOCK", 0)
-_FILE_FLAGS = os.O_RDONLY | _O_NONBLOCK | _O_NOFOLLOW | _O_CLOEXEC
-_DIR_FLAGS = os.O_RDONLY | _O_DIR | _O_NOFOLLOW | _O_CLOEXEC
-_BAD_FILE_BITS = stat.S_IRWXG | stat.S_IRWXO
-_BAD_DIR_BITS = stat.S_IWGRP | stat.S_IWOTH
-
-BalanceSample = tuple[float, float]  # (captured_at, available)
-BalanceKey = tuple[str, str]  # (provider_lower, currency)
-BalanceHistory = dict[BalanceKey, tuple[BalanceSample, ...]]
 
 
 @dataclass(frozen=True)
@@ -65,355 +40,6 @@ class BalancePace:
 
     burn_per_hour: float
     runway_hours: float
-
-
-class _ParentRefused(Exception):
-    """The parent directory is not private to this user. Carries no path."""
-
-
-def _euid() -> int:
-    return os.geteuid()
-
-
-def _finite(v: object) -> float | None:
-    if isinstance(v, bool) or not isinstance(v, (int, float)):
-        return None
-    try:
-        out = float(v)
-    except (OverflowError, ValueError):
-        return None
-    return out if math.isfinite(out) else None
-
-
-def _open_parent_no_symlinks(parent: Path, uid: int) -> int:
-    """Walk every path component with O_NOFOLLOW; return final parent dir_fd or -1 if absent."""
-    parts = parent.parts
-    start, rest = ("/", parts[1:]) if parent.is_absolute() else (".", parts)
-    if any(p in ("", ".", "..") for p in rest):
-        raise _ParentRefused
-    cur = -1
-    try:
-        cur = os.open(start, _DIR_FLAGS)
-        for comp in rest:
-            nxt = os.open(comp, _DIR_FLAGS, dir_fd=cur)
-            os.close(cur)
-            cur = nxt
-            st = os.fstat(cur)
-            if stat.S_IMODE(st.st_mode) & stat.S_IWOTH and not (
-                st.st_uid in (0, 65534) and bool(st.st_mode & stat.S_ISVTX)
-            ):
-                raise _ParentRefused
-        dst = os.fstat(cur)
-        if dst.st_uid != uid or stat.S_IMODE(dst.st_mode) & _BAD_DIR_BITS:
-            raise _ParentRefused
-        out, cur = cur, -1
-        return out
-    except _ParentRefused:
-        raise
-    except OSError as exc:
-        if exc.errno == errno.ENOENT:
-            return -1
-        raise _ParentRefused from None
-    finally:
-        if cur != -1:
-            with contextlib.suppress(OSError):
-                os.close(cur)
-
-
-def _read_bytes(path: Path) -> bytes | None:
-    """Read regular owner-only file within MAX_BYTES, or None on missing/refused/error."""
-    name = path.name
-    if name in ("", ".", ".."):
-        return None
-    uid = _euid()
-    dfd = fd = -1
-    try:
-        try:
-            dfd = _open_parent_no_symlinks(path.parent, uid)
-        except _ParentRefused:
-            return None
-        if dfd == -1:
-            return None
-        fd = os.open(name, _FILE_FLAGS, dir_fd=dfd)
-        st = os.fstat(fd)
-        if (
-            not stat.S_ISREG(st.st_mode)
-            or st.st_uid != uid
-            or stat.S_IMODE(st.st_mode) & _BAD_FILE_BITS
-            or st.st_size > MAX_BYTES
-        ):
-            return None
-        chunks: list[bytes] = []
-        total = 0
-        while total <= MAX_BYTES:
-            chunk = os.read(fd, min(16384, MAX_BYTES + 1 - total))
-            if not chunk:
-                return b"".join(chunks)
-            chunks.append(chunk)
-            total += len(chunk)
-        return None
-    except OSError:
-        return None
-    finally:
-        for d in (fd, dfd):
-            if d != -1:
-                with contextlib.suppress(OSError):
-                    os.close(d)
-
-
-def _parse_key(raw: object) -> BalanceKey | None:
-    if type(raw) is not str or ":" not in raw:
-        return None
-    prov, sep, cur = raw.partition(":")
-    if not sep or ":" in cur:
-        return None
-    if _PROVIDER_RE.fullmatch(prov) is None or _CURRENCY_RE.fullmatch(cur) is None:
-        return None
-    return (prov.lower(), cur)
-
-
-def _parse_samples(raw: object) -> tuple[BalanceSample, ...]:
-    if type(raw) is not list:
-        return ()
-    out: list[BalanceSample] = []
-    for item in raw[-(MAX_SAMPLES_PER_KEY * 2) :]:
-        if type(item) is not list or len(item) != 2:
-            continue
-        ts, avail = _finite(item[0]), _finite(item[1])
-        if ts is None or ts <= 0 or avail is None or abs(avail) > MAX_AMOUNT:
-            continue
-        if out and ts <= out[-1][0]:
-            continue
-        out.append((ts, avail))
-    return tuple(out[-MAX_SAMPLES_PER_KEY:])
-
-
-def _too_deep(data: bytes) -> bool:
-    depth = 0
-    in_str = esc = False
-    for b in data:
-        if in_str:
-            if esc:
-                esc = False
-            elif b == 0x5C:
-                esc = True
-            elif b == 0x22:
-                in_str = False
-        elif b == 0x22:
-            in_str = True
-        elif b in (0x5B, 0x7B):
-            depth += 1
-            if depth > MAX_DEPTH:
-                return True
-        elif b in (0x5D, 0x7D):
-            depth -= 1
-    return False
-
-
-def _strict_loads(data: bytes) -> object:
-    def _no_const(_name: str) -> object:
-        raise ValueError("non-finite constant")
-
-    def _pfloat(text: str) -> float:
-        val = float(text)
-        if not math.isfinite(val):
-            raise ValueError("non-finite float")
-        return val
-
-    def _pint(text: str) -> int:
-        if len(text) > MAX_INT_DIGITS:
-            raise ValueError("huge integer")
-        return int(text)
-
-    def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
-        out: dict[str, object] = {}
-        for k, v in pairs:
-            if k in out:
-                raise ValueError("duplicate key")
-            out[k] = v
-        return out
-
-    doc = json.loads(
-        data.decode("utf-8"),
-        parse_constant=_no_const,
-        parse_float=_pfloat,
-        parse_int=_pint,
-        object_pairs_hook=_unique,
-    )
-    jsonsafe.check_finite(doc)
-    return doc
-
-
-def read_balance_history(path: Path) -> BalanceHistory:
-    """Load validated balance history from `path`. Returns {} on missing, refused, or corrupt."""
-    data = _read_bytes(Path(path))
-    if data is None or len(data) > MAX_BYTES or _too_deep(data):
-        return {}
-    try:
-        doc = _strict_loads(data)
-    except (ValueError, RecursionError):
-        return {}
-    if type(doc) is not dict or set(doc) != {"v", "series"} or doc["v"] != VERSION:
-        return {}
-    series = doc["series"]
-    if type(series) is not dict or len(series) > MAX_KEYS:
-        return {}
-    out: BalanceHistory = {}
-    for raw_key, raw_rows in series.items():
-        key = _parse_key(raw_key)
-        if key is None or key in out:
-            continue
-        rows = _parse_samples(raw_rows)
-        if rows:
-            out[key] = rows
-    return out
-
-
-def _encode(series: Mapping[BalanceKey, Sequence[BalanceSample]]) -> bytes:
-    body = {
-        f"{prov}:{cur}": [[round(ts, 1), round(avail, 6)] for ts, avail in rows]
-        for (prov, cur), rows in sorted(series.items())
-        if rows
-    }
-    return json.dumps(
-        {"v": VERSION, "series": body}, separators=(",", ":"), allow_nan=False
-    ).encode("ascii")
-
-
-def _fit(series: dict[BalanceKey, list[BalanceSample]]) -> bytes:
-    payload = _encode(series)
-    while len(payload) > MAX_BYTES:
-        longest = max(series, key=lambda k: len(series[k]), default=None)
-        if longest is None or not series[longest]:
-            break
-        rows = series[longest]
-        del rows[: max(1, len(rows) // 4)]
-        if not rows:
-            del series[longest]
-        payload = _encode(series)
-    return payload
-
-
-def _check_dst_regular(dfd: int, name: str, uid: int) -> None:
-    """Refuse to overwrite an existing symlink, FIFO, non-regular, or non-private destination."""
-    try:
-        dst = os.stat(name, dir_fd=dfd, follow_symlinks=False)
-    except FileNotFoundError:
-        return
-    if (
-        not stat.S_ISREG(dst.st_mode)
-        or dst.st_uid != uid
-        or stat.S_IMODE(dst.st_mode) & _BAD_FILE_BITS
-    ):
-        raise _ParentRefused
-
-
-def _write(path: Path, payload: bytes) -> None:
-    ensure_private_dir(path.parent)
-    uid = _euid()
-    dfd = _open_parent_no_symlinks(path.parent, uid)
-    if dfd == -1:
-        raise _ParentRefused
-    tmp = f".{path.name}.{os.getpid()}.{os.urandom(6).hex()}.tmp"
-    made = False
-    try:
-        _check_dst_regular(dfd, path.name, uid)
-        _sweep_stale_tmp(dfd, path.name)
-        fd = os.open(
-            tmp,
-            os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW | _O_CLOEXEC,
-            stat.S_IRUSR | stat.S_IWUSR,
-            dir_fd=dfd,
-        )
-        made = True
-        with os.fdopen(fd, "wb") as fh:
-            if not _try_lease(fh.fileno()):
-                raise OSError("temp file lease unavailable")
-            os.fchmod(fh.fileno(), stat.S_IRUSR | stat.S_IWUSR)
-            fh.write(payload)
-            fh.flush()
-            os.fsync(fh.fileno())
-        _check_dst_regular(dfd, path.name, uid)
-        os.replace(tmp, path.name, src_dir_fd=dfd, dst_dir_fd=dfd)
-        made = False
-    finally:
-        if made:
-            with contextlib.suppress(OSError):
-                os.unlink(tmp, dir_fd=dfd)
-        os.close(dfd)
-
-
-class BalanceHistoryRing:
-    """Appends fresh api_balance readings to balance_history.json. Never raises."""
-
-    def __init__(self, path: Path, clock: Callable[[], float] = time.time) -> None:
-        self._path = Path(path)
-        self._clock = clock
-        self._warned = False
-
-    def record(self, balances: BalanceSummary | None) -> bool:
-        try:
-            return self._record(balances)
-        except _ParentRefused:
-            if not self._warned:
-                self._warned = True
-                _log.warning("balance history: directory is not private to this user, not written")
-            return False
-        except Exception as exc:  # noqa: BLE001 - never-raises boundary; class name only
-            _log.warning("balance history: sample skipped (%s)", type(exc).__name__)
-            return False
-
-    def _record(self, balances: BalanceSummary | None) -> bool:
-        if balances is None or not isinstance(balances.accounts, list) or not balances.accounts:
-            return False
-        now = _finite(self._clock())
-        if now is None or now <= 0:
-            return False
-        stale_after = _finite(getattr(balances, "stale_after_s", 1800.0))
-        stale_after = 1800.0 if stale_after is None or stale_after <= 0 else stale_after
-        existing = read_balance_history(self._path)
-        series: dict[BalanceKey, list[BalanceSample]] = {
-            k: keep for k, rows in existing.items() if (keep := [s for s in rows if s[0] <= now])
-        }
-        changed = False
-        for acct in balances.accounts[:MAX_KEYS]:
-            if getattr(acct, "stale", False) is True:
-                continue
-            prov, cur = getattr(acct, "provider", None), getattr(acct, "currency", None)
-            if (
-                type(prov) is not str
-                or type(cur) is not str
-                or _PROVIDER_RE.fullmatch(prov) is None
-                or _CURRENCY_RE.fullmatch(cur) is None
-            ):
-                continue
-            cap, avail = (
-                _finite(getattr(acct, "captured_at", None)),
-                _finite(getattr(acct, "available", None)),
-            )
-            if (
-                cap is None
-                or cap <= 0
-                or cap > now
-                or (now - cap) > stale_after
-                or avail is None
-                or abs(avail) > MAX_AMOUNT
-            ):
-                continue
-            key: BalanceKey = (prov.lower(), cur)
-            if key not in series and len(series) >= MAX_KEYS:
-                continue
-            rows = series.setdefault(key, [])
-            if rows and cap <= rows[-1][0]:
-                continue
-            rows.append((cap, avail))
-            if len(rows) > MAX_SAMPLES_PER_KEY:
-                del rows[:-MAX_SAMPLES_PER_KEY]
-            changed = True
-        if not changed:
-            return False
-        _write(self._path, _fit(series))
-        return True
 
 
 def compute_balance_pace(
@@ -526,3 +152,26 @@ def format_burn_text(pace: BalancePace, currency: str) -> str:
         else f"{currency} {pace.burn_per_hour:,.2f}/h"
     )
     return f"burn {rate}, {format_runway(pace.runway_hours)}"
+
+
+__all__ = [
+    "BALANCE_HISTORY_NAME",
+    "DEFAULT_CRIT_RUNWAY_HOURS",
+    "DEFAULT_WARN_RUNWAY_HOURS",
+    "MAX_BYTES",
+    "MAX_KEYS",
+    "MAX_SAMPLES_PER_KEY",
+    "MIN_SPAN_S",
+    "MIN_SPEND_DELTA",
+    "VERSION",
+    "BalanceHistory",
+    "BalanceHistoryRing",
+    "BalanceKey",
+    "BalancePace",
+    "BalanceSample",
+    "balance_paces",
+    "compute_balance_pace",
+    "format_burn_text",
+    "format_runway",
+    "read_balance_history",
+]

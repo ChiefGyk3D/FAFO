@@ -249,11 +249,12 @@ def test_corrupt_symlink_mode_fifo_and_hostile_history_degrade_gracefully(
     corrupt = _write_private(tmp_path / "c1", BALANCE_HISTORY_NAME, "{bad json")
     assert read_balance_history(corrupt) == {}
 
-    # 2. NaN / Infinity / duplicate keys / excessive depth / oversized
+    # 2. NaN / Infinity / duplicate keys / boolean version / excessive depth / oversized
     for label, raw in (
         ("nan", '{"v":1,"series":{"m:USD":[[1800000000,NaN]]}}'),
         ("inf", '{"v":1,"series":{"m:USD":[[1800000000,Infinity]]}}'),
         ("dup", '{"v":1,"series":{"m:USD":[[1800000000,1]],"m:USD":[[1800000000,2]]}}'),
+        ("boolv", '{"v":true,"series":{"m:USD":[[1800000000,10.0]]}}'),
         ("deep", "[" * 12 + "]" * 12),
         ("big", " " * (MAX_BYTES + 10)),
     ):
