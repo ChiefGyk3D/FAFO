@@ -294,14 +294,30 @@ def _fit(series: dict[BalanceKey, list[BalanceSample]]) -> bytes:
     return payload
 
 
+def _check_dst_regular(dfd: int, name: str, uid: int) -> None:
+    """Refuse to overwrite an existing symlink, FIFO, non-regular, or non-private destination."""
+    try:
+        dst = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+    except FileNotFoundError:
+        return
+    if (
+        not stat.S_ISREG(dst.st_mode)
+        or dst.st_uid != uid
+        or stat.S_IMODE(dst.st_mode) & _BAD_FILE_BITS
+    ):
+        raise _ParentRefused
+
+
 def _write(path: Path, payload: bytes) -> None:
     ensure_private_dir(path.parent)
-    dfd = _open_parent_no_symlinks(path.parent, _euid())
+    uid = _euid()
+    dfd = _open_parent_no_symlinks(path.parent, uid)
     if dfd == -1:
         raise _ParentRefused
     tmp = f".{path.name}.{os.getpid()}.{os.urandom(6).hex()}.tmp"
     made = False
     try:
+        _check_dst_regular(dfd, path.name, uid)
         _sweep_stale_tmp(dfd, path.name)
         fd = os.open(
             tmp,
@@ -317,6 +333,7 @@ def _write(path: Path, payload: bytes) -> None:
             fh.write(payload)
             fh.flush()
             os.fsync(fh.fileno())
+        _check_dst_regular(dfd, path.name, uid)
         os.replace(tmp, path.name, src_dir_fd=dfd, dst_dir_fd=dfd)
         made = False
     finally:
@@ -463,6 +480,8 @@ def balance_paces(
         avail = _finite(getattr(acct, "available", None))
         if avail is None:
             continue
+        if cap is not None and cap > fnow:
+            continue
         if (getattr(acct, "stale", False) is True) or (
             cap is not None and cap > 0 and (fnow - cap) > stale_after
         ):
@@ -471,8 +490,9 @@ def balance_paces(
         raw_samples = history.get(key)
         if not raw_samples:
             continue
-        samples = list(raw_samples)
-        if cap is not None and cap > 0 and cap <= fnow and (not samples or cap > samples[-1][0]):
+        upper = min(fnow, cap) if cap is not None and cap > 0 else fnow
+        samples = [s for s in raw_samples if s[0] <= upper]
+        if cap is not None and cap > 0 and (not samples or cap > samples[-1][0]):
             samples.append((cap, avail))
         pace = compute_balance_pace(samples, current_available=avail)
         if pace is not None:

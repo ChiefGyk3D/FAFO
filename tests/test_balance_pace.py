@@ -303,13 +303,62 @@ def test_corrupt_symlink_mode_fifo_and_hostile_history_degrade_gracefully(
             is False
         )
 
-    # 7. FIFO refused without hanging
+    # 7. FIFO refused without hanging on read and never overwritten on write
     fifo_dir = tmp_path / "fifo"
     fifo_dir.mkdir()
     os.chmod(fifo_dir, 0o700)
     fifo = fifo_dir / BALANCE_HISTORY_NAME
     os.mkfifo(fifo, 0o600)
     assert read_balance_history(fifo) == {}
+    sample_summary = BalanceSummary(
+        accounts=[
+            BalanceAccount(
+                provider="moonshot",
+                currency="USD",
+                available=15.0,
+                captured_at=T0 + 3600.0,
+                stale=False,
+            )
+        ]
+    )
+    assert BalanceHistoryRing(fifo, clock=lambda: T0 + 3660.0).record(sample_summary) is False
+    assert stat.S_ISFIFO(os.lstat(fifo).st_mode)
+
+    # 8. Symlink at destination is never overwritten on write
+    assert BalanceHistoryRing(link, clock=lambda: T0 + 3660.0).record(sample_summary) is False
+    assert link.is_symlink()
+
+
+def test_balance_paces_rejects_future_and_post_captured_history_samples() -> None:
+    now = T0 + 3600.0
+    summary = BalanceSummary(
+        accounts=[
+            BalanceAccount(
+                provider="moonshot",
+                currency="USD",
+                available=20.0,
+                captured_at=T0 + 3500.0,
+                stale=False,
+            )
+        ]
+    )
+    # History contains a bogus future sample (after captured_at and after now) that would imply burn
+    future_history = {
+        ("moonshot", "USD"): (
+            (T0 + 3000.0, 20.0),
+            (T0 + 7200.0, 5.0),
+        )
+    }
+    assert balance_paces(summary, future_history, now) == {}
+
+    # History sample between captured_at and now is also rejected against captured_at
+    post_cap_history = {
+        ("moonshot", "USD"): (
+            (T0, 20.0),
+            (T0 + 3550.0, 10.0),
+        )
+    }
+    assert balance_paces(summary, post_cap_history, now) == {}
 
 
 # -- Config validation and snapshot backward compatibility --------------------------------------
