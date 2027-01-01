@@ -280,8 +280,8 @@ def test_schema_validation_and_control_char_sanitization(tmp_path: Path) -> None
 
     # Credential-shaped or non-identifier provider refused
     for bad_prov in (
-        "sk-1234567890abcdefghij1234567890",
-        "ghp_123456789012345678901234567890123456",
+        "sk-" + "a" * 32,
+        "ghp_" + "0" * 36,
         "bad provider",
         "bad/provider",
     ):
