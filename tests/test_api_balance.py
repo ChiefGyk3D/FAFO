@@ -314,10 +314,11 @@ def test_schema_validation_and_control_char_sanitization(tmp_path: Path) -> None
         ApiBalanceSource(p_empty).collect(_ctx())
     assert str(exc.value) == "schema"
 
-    # Credential-shaped or non-identifier provider refused (dots also disallowed to match OpenMetrics)
+    # Credential-shaped, over-length (>32 chars), or non-identifier provider refused
     for bad_prov in (
         "sk-" + "a" * 32,
         "ghp_" + "0" * 36,
+        "a" * 33,
         "bad provider",
         "bad/provider",
         "bad.provider",
@@ -711,3 +712,27 @@ def test_persisted_snapshot_reages_balances_at_render_time(tmp_path: Path) -> No
     metrics_text = render_metrics(loaded, later, views=views)
     assert 'fafo_api_balance_available{provider="openai",currency="USD"}' not in metrics_text
     assert 'fafo_api_balance_stale{provider="openai",currency="USD"} 1' in metrics_text
+
+
+def test_stale_high_balance_emits_attention_warning() -> None:
+    summary = BalanceSummary(
+        accounts=[
+            BalanceAccount(
+                provider="moonshot",
+                currency="USD",
+                available=25.0,
+                captured_at=NOW - 3600.0,
+                stale=True,
+            )
+        ],
+        warn_below=5.0,
+        crit_below=1.0,
+        stale_after_s=1800.0,
+    )
+    snap = Snapshot(version=SNAPSHOT_VERSION, taken=NOW, host={}, balances=summary)
+    attn = compute_attention(snap, NOW, AttentionPolicy())
+    bal_attn = [a for a in attn if a.kind == "balance"]
+    assert len(bal_attn) == 1
+    assert bal_attn[0].severity == "warn"
+    assert "moonshot" in bal_attn[0].text
+    assert "stale reading" in bal_attn[0].text

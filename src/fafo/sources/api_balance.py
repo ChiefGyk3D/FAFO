@@ -291,9 +291,10 @@ def _validate_account(item: object, now: float, stale_after_s: float) -> Balance
         raise ApiBalanceError("schema")
     if "<redacted>" in mask_credentials(raw_provider):
         raise ApiBalanceError("schema")
-    provider = sanitize_text(raw_provider, MAX_PROVIDER_LEN).strip()
+    provider = sanitize_text(raw_provider, MAX_RAW_PROVIDER_LEN).strip()
     if (
         not provider
+        or len(provider) > MAX_PROVIDER_LEN
         or _PROVIDER_RE.fullmatch(provider) is None
         or mask_credentials(provider) != provider
     ):

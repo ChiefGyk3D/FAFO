@@ -416,26 +416,30 @@ def _balances(snap: Snapshot, now: float, pol: AttentionPolicy) -> Iterable[Atte
         avail = _num(acct.available)
         if avail is None:
             continue
+        cap = _num(acct.captured_at)
+        is_stale = (acct.stale is True) or (
+            cap is not None and cap > 0 and (now - cap) > stale_after
+        )
+        age = max(0.0, now - cap) if cap is not None and cap > 0 else 0.0
         sev: str | None = None
         if crit is not None and crit > 0 and avail <= crit:
             sev = SEV_CRIT
         elif warn is not None and warn > 0 and avail <= warn:
             sev = SEV_WARN
-        if sev is None:
-            continue
         prov = _s(acct.provider, _CAP_NAME)
+        if sev is None:
+            if is_stale:
+                yield AttentionItem(
+                    SEV_WARN, "balance", f"balance {prov} stale reading ({_dur(age)} old)", age
+                )
+            continue
         cur = _s(acct.currency, 8) or "USD"
         amount = (
             f"-${abs(avail):,.2f}"
             if cur == "USD" and avail < 0
             else (f"${avail:,.2f}" if cur == "USD" else f"{cur} {avail:,.2f}")
         )
-        cap = _num(acct.captured_at)
-        is_stale = (acct.stale is True) or (
-            cap is not None and cap > 0 and (now - cap) > stale_after
-        )
         note = " (stale reading)" if is_stale else ""
-        age = max(0.0, now - cap) if cap is not None and cap > 0 else 0.0
         yield AttentionItem(sev, "balance", f"balance {prov} low ({amount}){note}", age)
 
 
