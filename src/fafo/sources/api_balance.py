@@ -42,7 +42,7 @@ from pathlib import Path
 
 from .. import jsonsafe
 from ..model import BalanceAccount, BalanceSummary
-from ..redact import sanitize_text
+from ..redact import mask_credentials, sanitize_text
 from ..source import Ctx, SourceResult
 
 NAME = "api_balance"
@@ -60,6 +60,7 @@ MAX_PROVIDER_LEN = 32
 MAX_RAW_PROVIDER_LEN = 128
 
 _CURRENCY_RE = re.compile(r"[A-Z]{1,8}")
+_PROVIDER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,31}")
 REQUIRED_KEYS = frozenset({"provider", "currency", "available", "captured_at"})
 OPTIONAL_KEYS = frozenset({"cash", "voucher", "spent", "budget"})
 ACCOUNT_KEYS = REQUIRED_KEYS | OPTIONAL_KEYS
@@ -286,8 +287,14 @@ def _validate_account(item: object, now: float, stale_after_s: float) -> Balance
     raw_provider = item["provider"]
     if type(raw_provider) is not str or not 0 < len(raw_provider) <= MAX_RAW_PROVIDER_LEN:
         raise ApiBalanceError("schema")
+    if "<redacted>" in mask_credentials(raw_provider):
+        raise ApiBalanceError("schema")
     provider = sanitize_text(raw_provider, MAX_PROVIDER_LEN).strip()
-    if not provider:
+    if (
+        not provider
+        or _PROVIDER_RE.fullmatch(provider) is None
+        or mask_credentials(provider) != provider
+    ):
         raise ApiBalanceError("schema")
     currency = item["currency"]
     if type(currency) is not str or _CURRENCY_RE.fullmatch(currency) is None:

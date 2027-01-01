@@ -12,9 +12,10 @@ import pytest
 
 from fafo.attention import AttentionPolicy, compute_attention
 from fafo.cli import EXIT_ERROR, EXIT_OK, main
+from fafo.collector import Collector
 from fafo.config import DEFAULT_ENABLED, SOURCE_NAMES, ConfigError, SourceCfg, load_config
 from fafo.metrics import render_metrics
-from fafo.model import SNAPSHOT_VERSION, BalanceAccount, BalanceSummary, Snapshot
+from fafo.model import SNAPSHOT_VERSION, BalanceAccount, BalanceSummary, Snapshot, SourceHealth
 from fafo.pace import quota_keys
 from fafo.registry import build
 from fafo.render.export import encode_bounded, views_to_dict
@@ -277,6 +278,20 @@ def test_schema_validation_and_control_char_sanitization(tmp_path: Path) -> None
         ApiBalanceSource(p_empty).collect(_ctx())
     assert str(exc.value) == "schema"
 
+    # Credential-shaped or non-identifier provider refused
+    for bad_prov in (
+        "sk-1234567890abcdefghij1234567890",
+        "ghp_123456789012345678901234567890123456",
+        "bad provider",
+        "bad/provider",
+    ):
+        p_bad = _write_cache(
+            tmp_path / f"prov-{abs(hash(bad_prov))}", json.dumps(_sample_doc(provider=bad_prov))
+        )
+        with pytest.raises(ApiBalanceError) as exc:
+            ApiBalanceSource(p_bad).collect(_ctx())
+        assert str(exc.value) == "schema"
+
     # Invalid currencies refused
     for bad_cur in ("usd", "US$", "", "TOOLONGCUR", "US\nD"):
         p_cur = _write_cache(
@@ -538,3 +553,40 @@ def test_views_table_tui_export_attention_and_metrics() -> None:
     metrics_empty = render_metrics(Snapshot(version=SNAPSHOT_VERSION, taken=NOW, host={}), NOW)
     assert "fafo_api_balance_available" not in metrics_empty
     assert "fafo_api_balance_stale" not in metrics_empty
+
+    # Metrics when api_balance health is down suppresses fresh available values and flags stale=1
+    snap_down = Snapshot(
+        version=SNAPSHOT_VERSION,
+        taken=NOW,
+        host={},
+        health=[SourceHealth(name="api_balance", status="down", last_ok=CAPTURED, error="corrupt")],
+        balances=summary,
+    )
+    metrics_down = render_metrics(snap_down, NOW)
+    assert 'fafo_api_balance_available{provider="moonshot",currency="USD"}' not in metrics_down
+    assert 'fafo_api_balance_stale{provider="moonshot",currency="USD"} 1' in metrics_down
+
+
+def test_collector_reages_retained_balances_on_failure(tmp_path: Path) -> None:
+    cache = _write_cache(tmp_path / "bal", json.dumps(_sample_doc(captured_at=CAPTURED)))
+    now_box = [NOW]
+    cfg_file = tmp_path / "fafo.toml"
+    cfg_file.write_text(
+        f'[sources.api_balance]\nenabled = true\nbalance_cache = "{cache}"\nstale_after_s = 1800\n',
+        encoding="utf-8",
+    )
+    cfg = load_config(cfg_file)
+    src = ApiBalanceSource(cache, stale_after_s=1800.0)
+    col = Collector(cfg, [src], tmp_path / "snap.json", clock=lambda: now_box[0])
+    st = col._states[0]
+    col._poll(st)
+    snap_ok = col.snapshot()
+    assert snap_ok.balances is not None
+    assert snap_ok.balances.accounts[0].stale is False
+
+    # Corrupt cache -> next poll fails, retained balance becomes stale immediately
+    cache.write_text("{not valid json", encoding="utf-8")
+    col._poll(st)
+    snap_fail = col.snapshot()
+    assert snap_fail.balances is not None
+    assert snap_fail.balances.accounts[0].stale is True

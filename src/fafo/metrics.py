@@ -283,7 +283,8 @@ def render_metrics(
     )
     now_n = _pace_num(now)
     ages: list[tuple[str, str]] = []
-    for h in rows(snap.health, MAX_HEALTH_ROWS):
+    health_rows = rows(snap.health, MAX_HEALTH_ROWS)
+    for h in health_rows:
         name = _label(getattr(h, "name", None))
         last = _pace_num(getattr(h, "last_ok", None))
         if name is None or last is None or last <= 0 or now_n is None:
@@ -326,6 +327,10 @@ def render_metrics(
     out.family("fafo_disk_growth_bytes_24h", "Change in bytes over 24 hours.", disk_growth)
     bal_samples: list[tuple[str, str]] = []
     bal_stale: list[tuple[str, str]] = []
+    bal_source_unhealthy = any(
+        getattr(h, "name", None) == "api_balance" and getattr(h, "status", None) != "ok"
+        for h in health_rows
+    )
     balances = getattr(snap, "balances", None)
     bal_accounts = getattr(balances, "accounts", None) if balances is not None else None
     if isinstance(bal_accounts, list):
@@ -338,7 +343,7 @@ def render_metrics(
             val = _number(getattr(acct, "available", None))
             if prov is None or cur is None or val is None:
                 continue
-            is_stale = getattr(acct, "stale", False) is True
+            is_stale = bal_source_unhealthy or getattr(acct, "stale", False) is True
             labels = _pairs(provider=prov, currency=cur)
             bal_stale.append((labels, "1" if is_stale else "0"))
             if not is_stale:
