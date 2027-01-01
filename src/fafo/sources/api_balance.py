@@ -60,7 +60,7 @@ MAX_PROVIDER_LEN = 32
 MAX_RAW_PROVIDER_LEN = 128
 
 _CURRENCY_RE = re.compile(r"[A-Z]{1,8}")
-_PROVIDER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,31}")
+_PROVIDER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}")
 REQUIRED_KEYS = frozenset({"provider", "currency", "available", "captured_at"})
 OPTIONAL_KEYS = frozenset({"cash", "voucher", "spent", "budget"})
 ACCOUNT_KEYS = REQUIRED_KEYS | OPTIONAL_KEYS
@@ -90,9 +90,11 @@ class ApiBalanceError(Exception):
 def _open_parent_no_symlinks(parent: Path, uid: int) -> int:
     """Walk every path component with O_NOFOLLOW and return the final parent dir_fd.
 
-    Rejects symlinks at any ancestor component and rejects group/other-writable
-    ancestors (except sticky-bit root-owned directories such as /tmp). The final
-    parent directory must be owned by `uid` and not group/other writable.
+    Rejects symlinks at any ancestor component and rejects world-writable ancestors
+    except sticky-bit system temp directories owned by root (or overflowuid 65534
+    inside a rootless user namespace). Intermediate group-writable user-private-group
+    directories are tolerated; the final parent directory must be owned by `uid` and
+    not group or other writable.
     """
     parts = parent.parts
     if not parts:
@@ -113,7 +115,9 @@ def _open_parent_no_symlinks(parent: Path, uid: int) -> int:
             os.close(cur)
             cur = nxt
             st = os.fstat(cur)
-            if stat.S_IMODE(st.st_mode) & stat.S_IWOTH and not bool(st.st_mode & stat.S_ISVTX):
+            if stat.S_IMODE(st.st_mode) & stat.S_IWOTH and not (
+                st.st_uid in (0, 65534) and bool(st.st_mode & stat.S_ISVTX)
+            ):
                 raise ApiBalanceError("refused")
         dst = os.fstat(cur)
         if dst.st_uid != uid or stat.S_IMODE(dst.st_mode) & _DIR_BAD_BITS:
@@ -377,5 +381,6 @@ class ApiBalanceSource:
                 accounts=accounts,
                 warn_below=self.warn_below,
                 crit_below=self.crit_below,
+                stale_after_s=self.stale_after_s,
             ),
         )

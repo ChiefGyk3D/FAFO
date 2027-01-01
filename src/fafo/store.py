@@ -520,12 +520,20 @@ _BALANCE_ACCOUNT_KEYS = frozenset(
 
 def _balances(data) -> BalanceSummary:
     """The optional balances section. Strict schema; bad types or bounds refuse the file."""
-    if type(data) is not dict or set(data) != {"accounts", "warn_below", "crit_below"}:
+    allowed = {"accounts", "warn_below", "crit_below", "stale_after_s"}
+    required = {"accounts", "warn_below", "crit_below"}
+    if type(data) is not dict or not (required <= set(data) <= allowed):
         raise TypeError("bad balances section")
     _float(data["warn_below"])
     _float(data["crit_below"])
     if data["warn_below"] < 0 or data["crit_below"] < 0:
         raise TypeError("bad balance thresholds")
+    stale_after = 1800.0
+    if "stale_after_s" in data:
+        _float(data["stale_after_s"])
+        if data["stale_after_s"] <= 0:
+            raise TypeError("bad balance stale_after_s")
+        stale_after = float(data["stale_after_s"])
     rows = data["accounts"]
     if type(rows) is not list or len(rows) > _MAX_BALANCE_ACCOUNTS:
         raise TypeError("bad balance accounts")
@@ -566,6 +574,7 @@ def _balances(data) -> BalanceSummary:
         accounts=accounts,
         warn_below=float(data["warn_below"]),
         crit_below=float(data["crit_below"]),
+        stale_after_s=stale_after,
     )
 
 

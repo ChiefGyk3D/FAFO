@@ -409,6 +409,9 @@ def _balances(snap: Snapshot, now: float, pol: AttentionPolicy) -> Iterable[Atte
         return
     warn = _num(summary.warn_below)
     crit = _num(summary.crit_below)
+    stale_after = _num(getattr(summary, "stale_after_s", 1800.0))
+    if stale_after is None or stale_after <= 0:
+        stale_after = 1800.0
     for acct in summary.accounts[:64]:
         avail = _num(acct.available)
         if avail is None:
@@ -427,8 +430,11 @@ def _balances(snap: Snapshot, now: float, pol: AttentionPolicy) -> Iterable[Atte
             if cur == "USD" and avail < 0
             else (f"${avail:,.2f}" if cur == "USD" else f"{cur} {avail:,.2f}")
         )
-        note = " (stale reading)" if acct.stale is True else ""
         cap = _num(acct.captured_at)
+        is_stale = (acct.stale is True) or (
+            cap is not None and cap > 0 and (now - cap) > stale_after
+        )
+        note = " (stale reading)" if is_stale else ""
         age = max(0.0, now - cap) if cap is not None and cap > 0 else 0.0
         yield AttentionItem(sev, "balance", f"balance {prov} low ({amount}){note}", age)
 

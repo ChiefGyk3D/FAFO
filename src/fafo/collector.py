@@ -348,6 +348,7 @@ class Collector:
             with st.lock:
                 res = st.result
                 st_status = st.status
+                st_failed = st.failures > 0
                 snap.health.append(
                     SourceHealth(
                         name=st.source.name, status=st.status, last_ok=st.last_ok, error=st.error
@@ -368,10 +369,11 @@ class Collector:
             if res.leases is not None:
                 snap.leases = res.leases
             if res.balances is not None:
-                stale_after = float(st.cfg.options.get("stale_after_s", 1800.0))
-                source_unhealthy = st_status != "ok"
+                stale_after = float(st.cfg.options.get("stale_after_s", res.balances.stale_after_s))
+                source_unhealthy = st_failed or st_status == "down"
                 snap.balances = dataclasses.replace(
                     res.balances,
+                    stale_after_s=stale_after,
                     accounts=[
                         dataclasses.replace(
                             a,

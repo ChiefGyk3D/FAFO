@@ -328,11 +328,15 @@ def render_metrics(
     bal_samples: list[tuple[str, str]] = []
     bal_stale: list[tuple[str, str]] = []
     bal_source_unhealthy = any(
-        getattr(h, "name", None) == "api_balance" and getattr(h, "status", None) != "ok"
+        getattr(h, "name", None) == "api_balance"
+        and (getattr(h, "status", None) == "down" or bool(getattr(h, "error", "")))
         for h in health_rows
     )
     balances = getattr(snap, "balances", None)
     bal_accounts = getattr(balances, "accounts", None) if balances is not None else None
+    bal_stale_after = _pace_num(getattr(balances, "stale_after_s", 1800.0)) if balances else 1800.0
+    if bal_stale_after is None or bal_stale_after <= 0:
+        bal_stale_after = 1800.0
     if isinstance(bal_accounts, list):
         cut += max(0, len(bal_accounts) - MAX_SERIES_PER_FAMILY)
         for acct in bal_accounts[:MAX_SERIES_PER_FAMILY]:
@@ -343,7 +347,14 @@ def render_metrics(
             val = _number(getattr(acct, "available", None))
             if prov is None or cur is None or val is None:
                 continue
-            is_stale = bal_source_unhealthy or getattr(acct, "stale", False) is True
+            cap = _pace_num(getattr(acct, "captured_at", None))
+            aged_out = (
+                cap is not None
+                and cap > 0
+                and now_n is not None
+                and (now_n - cap) > bal_stale_after
+            )
+            is_stale = bal_source_unhealthy or aged_out or getattr(acct, "stale", False) is True
             labels = _pairs(provider=prov, currency=cur)
             bal_stale.append((labels, "1" if is_stale else "0"))
             if not is_stale:

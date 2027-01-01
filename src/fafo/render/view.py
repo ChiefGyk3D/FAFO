@@ -1021,6 +1021,9 @@ def _money(amount: float, currency: str) -> str:
 def _balance_lines(summary: BalanceSummary | None, now: float) -> list[BalanceLine]:
     if summary is None or not isinstance(summary.accounts, list):
         return []
+    stale_after = _num(getattr(summary, "stale_after_s", 1800.0))
+    if stale_after is None or stale_after <= 0:
+        stale_after = 1800.0
     out: list[BalanceLine] = []
     for acct in sorted(
         summary.accounts[:64],
@@ -1046,7 +1049,7 @@ def _balance_lines(summary: BalanceSummary | None, now: float) -> list[BalanceLi
             text += f" ({', '.join(parts)})"
         cap = _num(acct.captured_at)
         age = age_text(now - cap if cap is not None and cap > 0 else None)
-        stale = acct.stale is True
+        stale = (acct.stale is True) or (cap is not None and cap > 0 and (now - cap) > stale_after)
         if stale:
             text += f" stale {age}"
         level = balance_level(avail, summary.warn_below, summary.crit_below) or ""

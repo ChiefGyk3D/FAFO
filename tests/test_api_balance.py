@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import stat
+import time
 from pathlib import Path
 
 import pytest
@@ -278,12 +279,13 @@ def test_schema_validation_and_control_char_sanitization(tmp_path: Path) -> None
         ApiBalanceSource(p_empty).collect(_ctx())
     assert str(exc.value) == "schema"
 
-    # Credential-shaped or non-identifier provider refused
+    # Credential-shaped or non-identifier provider refused (dots also disallowed to match OpenMetrics)
     for bad_prov in (
         "sk-" + "a" * 32,
         "ghp_" + "0" * 36,
         "bad provider",
         "bad/provider",
+        "bad.provider",
     ):
         p_bad = _write_cache(
             tmp_path / f"prov-{abs(hash(bad_prov))}", json.dumps(_sample_doc(provider=bad_prov))
@@ -364,10 +366,6 @@ def test_config_and_registry_opt_in_and_validation(tmp_path: Path) -> None:
 
 
 def test_doctor_exercises_api_balance(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    cache = _write_cache(tmp_path / "bal", json.dumps(_sample_doc(captured_at=1_800_000_000)))
-    # Use a fresh captured_at relative to wall clock for doctor
-    import time
-
     cache = _write_cache(
         tmp_path / "bal",
         json.dumps(_sample_doc(captured_at=int(time.time()))),
@@ -590,3 +588,88 @@ def test_collector_reages_retained_balances_on_failure(tmp_path: Path) -> None:
     snap_fail = col.snapshot()
     assert snap_fail.balances is not None
     assert snap_fail.balances.accounts[0].stale is True
+
+
+def test_partial_stale_multi_account_preserves_fresh_accounts(tmp_path: Path) -> None:
+    doc = {
+        "accounts": [
+            {
+                "provider": "moonshot",
+                "currency": "USD",
+                "available": 25.0,
+                "captured_at": NOW - 60,
+            },
+            {
+                "provider": "deepseek",
+                "currency": "CNY",
+                "available": 10.0,
+                "captured_at": NOW - 7200,
+            },
+        ]
+    }
+    cache = _write_cache(tmp_path / "bal", json.dumps(doc))
+    cfg_file = tmp_path / "fafo.toml"
+    cfg_file.write_text(
+        f'[sources.api_balance]\nenabled = true\nbalance_cache = "{cache}"\nstale_after_s = 1800\n',
+        encoding="utf-8",
+    )
+    cfg = load_config(cfg_file)
+    src = ApiBalanceSource(cache, stale_after_s=1800.0)
+    col = Collector(cfg, [src], tmp_path / "snap.json", clock=lambda: NOW)
+    st = col._states[0]
+    col._poll(st)
+    snap = col.snapshot()
+    assert snap.balances is not None
+    by_prov = {a.provider: a for a in snap.balances.accounts}
+    assert by_prov["moonshot"].stale is False
+    assert by_prov["deepseek"].stale is True
+
+    views = build_views(snap, NOW)
+    v_by_prov = {b.provider: b for b in views.balances}
+    assert v_by_prov["moonshot"].stale is False
+    assert v_by_prov["deepseek"].stale is True
+
+    metrics_text = render_metrics(snap, NOW, views=views)
+    assert 'fafo_api_balance_available{provider="moonshot",currency="USD"} 25' in metrics_text
+    assert 'fafo_api_balance_stale{provider="moonshot",currency="USD"} 0' in metrics_text
+    assert 'fafo_api_balance_available{provider="deepseek",currency="CNY"}' not in metrics_text
+    assert 'fafo_api_balance_stale{provider="deepseek",currency="CNY"} 1' in metrics_text
+
+
+def test_persisted_snapshot_reages_balances_at_render_time(tmp_path: Path) -> None:
+    snap_path = tmp_path / "snap" / "snapshot.json"
+    summary = BalanceSummary(
+        accounts=[
+            BalanceAccount(
+                provider="openai",
+                currency="USD",
+                available=3.0,
+                captured_at=CAPTURED,
+                stale=False,
+            )
+        ],
+        warn_below=5.0,
+        crit_below=1.0,
+        stale_after_s=1800.0,
+    )
+    snap = Snapshot(version=SNAPSHOT_VERSION, taken=NOW, host={}, balances=summary)
+    write_snapshot(snap_path, snap)
+    loaded = read_snapshot(snap_path)
+    assert loaded is not None
+    assert loaded.balances is not None
+    assert loaded.balances.accounts[0].stale is False
+
+    # Later render after stale_after_s has elapsed re-ages the stored reading to stale
+    later = CAPTURED + 3600.0
+    views = build_views(loaded, later)
+    assert views.balances[0].stale is True
+    assert "stale 1h" in views.balances[0].text
+
+    attn = compute_attention(loaded, later, AttentionPolicy())
+    bal_attn = [a for a in attn if a.kind == "balance"]
+    assert len(bal_attn) == 1
+    assert "(stale reading)" in bal_attn[0].text
+
+    metrics_text = render_metrics(loaded, later, views=views)
+    assert 'fafo_api_balance_available{provider="openai",currency="USD"}' not in metrics_text
+    assert 'fafo_api_balance_stale{provider="openai",currency="USD"} 1' in metrics_text

@@ -217,6 +217,7 @@ class BalanceSummary:
     accounts: list[BalanceAccount] = field(default_factory=list)
     warn_below: float = 5.0
     crit_below: float = 1.0
+    stale_after_s: float = 1800.0
 
 
 @dataclass
