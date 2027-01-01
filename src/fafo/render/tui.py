@@ -531,8 +531,24 @@ def build_runners_page(views: Views, needle: str) -> Page:
 def build_quota_page(views: Views, needle: str) -> Page:
     items = [Item("quota", ("q", q.name), q) for q in views.quota
              if not needle or needle in q.name.lower()]
+    balances = [
+        b for b in views.balances
+        if not needle or needle in b.provider.lower() or needle in b.currency.lower()
+    ]
+    if balances:
+        items.append(Item("line", ("b", "head"), "BALANCE", "head"))
+        for b in balances:
+            items.append(Item("balance", ("b", b.provider, b.currency), b))
 
     def cells(it: Item) -> tuple[str, dict[str, Cell], bool]:
+        if it.kind == "balance":
+            b = it.a
+            c = "stale" if b.stale else QUOTA_COLORS.get(b.level, "fg")
+            return " ", {
+                "NAME": (b.provider, "stale" if b.stale else "fg"),
+                "USAGE": (b.text, c),
+                "24H": ("", "fg"),
+            }, False
         q = it.a
         c = "stale" if q.stale else QUOTA_COLORS.get(q.level, "stale")
         return " ", {

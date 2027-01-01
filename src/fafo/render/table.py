@@ -485,6 +485,13 @@ def format_table(
         for q in views.quota:
             lines.append(f"  {q.name}  {q.text}")
 
+    if views.balances:
+        lines.append("")
+        lines.append(f"BALANCE {ACCOUNT_LABEL}")
+        for b in views.balances:
+            mark = {"crit": "!! ", "warn": "!  "}.get(b.level, "   ")
+            lines.append(f"{mark}{b.provider}  {b.text}")
+
     if _capped(views):
         lines.append("")
         lines.append(ALL_HINT)
@@ -515,6 +522,8 @@ def _snapshot_doc(snap: Snapshot) -> dict:
         doc.pop("jobs", None)  # additive key: absent unless a jobs source ran
     if doc.get("leases") is None:
         doc.pop("leases", None)  # additive key: absent unless a llm_leases source ran
+    if doc.get("balances") is None:
+        doc.pop("balances", None)  # additive key: absent unless api_balance source ran
     return doc
 
 

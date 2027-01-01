@@ -173,8 +173,21 @@ def _scrub_result(res: SourceResult, cfg: Config, memo: _Memo | None = None) -> 
         dataclasses.replace(r, **{f: label(getattr(r, f)) for f in _RUNNER_LABELS})
         for r in res.runners
     ]
+    balances = res.balances
+    if balances is not None:
+        balances = dataclasses.replace(
+            balances,
+            accounts=[
+                dataclasses.replace(a, provider=label(a.provider)) for a in balances.accounts
+            ],
+        )
     return _scrub(
-        dataclasses.replace(res, procs=procs, sessions=sessions, runners=runners), cfg, 0, memo
+        dataclasses.replace(
+            res, procs=procs, sessions=sessions, runners=runners, balances=balances
+        ),
+        cfg,
+        0,
+        memo,
     )
 
 
@@ -329,10 +342,13 @@ class Collector:
     # -- snapshot ---------------------------------------------------------------------------
 
     def snapshot(self) -> Snapshot:
-        snap = Snapshot(version=SNAPSHOT_VERSION, taken=self._clock(), host={})
+        now = self._clock()
+        snap = Snapshot(version=SNAPSHOT_VERSION, taken=now, host={})
         for st in self._states:
             with st.lock:
                 res = st.result
+                st_status = st.status
+                st_failed = st.failures > 0
                 snap.health.append(
                     SourceHealth(
                         name=st.source.name, status=st.status, last_ok=st.last_ok, error=st.error
@@ -352,6 +368,22 @@ class Collector:
                 snap.ledger = res.ledger
             if res.leases is not None:
                 snap.leases = res.leases
+            if res.balances is not None:
+                stale_after = float(st.cfg.options.get("stale_after_s", res.balances.stale_after_s))
+                source_unhealthy = st_failed or st_status == "down"
+                snap.balances = dataclasses.replace(
+                    res.balances,
+                    stale_after_s=stale_after,
+                    accounts=[
+                        dataclasses.replace(
+                            a,
+                            stale=a.stale
+                            or source_unhealthy
+                            or (now - a.captured_at > stale_after),
+                        )
+                        for a in res.balances.accounts
+                    ],
+                )
         del snap.llms[MAX_LLM_SERVERS:]
         return snap
 

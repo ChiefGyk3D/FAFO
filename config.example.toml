@@ -5,8 +5,8 @@
 # (a file path; the file is never read by the config).
 #
 # Sources that need no options (host, claude, codex, gemini, codex_quota) are on by default.
-# ollama, runners, copilot, codex_jobs, ledger, llm_leases, claude_quota, antigravity and
-# antigravity_quota are off until you add their table below.
+# ollama, runners, copilot, codex_jobs, ledger, llm_leases, claude_quota, antigravity,
+# antigravity_quota and api_balance are off until you add their table below.
 #
 # The blocks between the BEGIN and END marker lines are examples. A test removes the
 # leading "# " from them and checks that the result loads and builds, so they cannot rot.
@@ -134,6 +134,25 @@ enabled = true
 # timeout_s = 5
 # binary = "agy"
 # stale_after_s = 1800
+#@ END example
+
+#@ BEGIN example
+## API balance: vendor-neutral prepaid balance reader from a local JSON cache file.
+## Zero credentials and zero external HTTP calls; FAFO never writes the cache.
+## Off until this table exists. balance_cache is required.
+## The file must be a regular file you own with mode 0600 or tighter (no group or other bits)
+## in a directory you own that is not group or other writable, at most 64 KB, shaped like:
+##   {"accounts": [{"provider": "moonshot", "currency": "USD", "available": 18.42, "cash": 13.42, "voucher": 5.00, "captured_at": 1800000000}]}
+## Required keys: provider, currency (1-8 uppercase ASCII letters), available, captured_at.
+## Optional keys: cash (may be negative), voucher (>= 0), spent (>= 0), budget (>= 0).
+## warn_below and crit_below trigger low-balance alerts (0 disables a tier; crit_below <= warn_below).
+# [sources.api_balance]
+# enabled = true
+# interval_s = 60
+# balance_cache = "~/.cache/example/api-balances.json"
+# stale_after_s = 1800
+# warn_below = 5.0
+# crit_below = 1.0
 #@ END example
 
 #@ BEGIN example
