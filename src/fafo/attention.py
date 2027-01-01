@@ -402,6 +402,47 @@ def _no_issue(snap: Snapshot, now: float, pol: AttentionPolicy) -> Iterable[Atte
         yield AttentionItem(SEV_WARN, "no-issue", f"{who} active with no issue linked", up)
 
 
+def _balances(snap: Snapshot, now: float, pol: AttentionPolicy) -> Iterable[AttentionItem]:
+    """Low prepaid API balance alerts, using thresholds configured on api_balance."""
+    summary = snap.balances
+    if summary is None or not isinstance(summary.accounts, list):
+        return
+    warn = _num(summary.warn_below)
+    crit = _num(summary.crit_below)
+    stale_after = _num(getattr(summary, "stale_after_s", 1800.0))
+    if stale_after is None or stale_after <= 0:
+        stale_after = 1800.0
+    for acct in summary.accounts[:64]:
+        avail = _num(acct.available)
+        if avail is None:
+            continue
+        cap = _num(acct.captured_at)
+        is_stale = (acct.stale is True) or (
+            cap is not None and cap > 0 and (now - cap) > stale_after
+        )
+        age = max(0.0, now - cap) if cap is not None and cap > 0 else 0.0
+        sev: str | None = None
+        if crit is not None and crit > 0 and avail <= crit:
+            sev = SEV_CRIT
+        elif warn is not None and warn > 0 and avail <= warn:
+            sev = SEV_WARN
+        prov = _s(acct.provider, _CAP_NAME)
+        if sev is None:
+            if is_stale:
+                yield AttentionItem(
+                    SEV_WARN, "balance", f"balance {prov} stale reading ({_dur(age)} old)", age
+                )
+            continue
+        cur = _s(acct.currency, 8) or "USD"
+        amount = (
+            f"-${abs(avail):,.2f}"
+            if cur == "USD" and avail < 0
+            else (f"${avail:,.2f}" if cur == "USD" else f"{cur} {avail:,.2f}")
+        )
+        note = " (stale reading)" if is_stale else ""
+        yield AttentionItem(sev, "balance", f"balance {prov} low ({amount}){note}", age)
+
+
 def _disk(snap: Snapshot, now: float, pol: AttentionPolicy) -> Iterable[AttentionItem]:
     rows = snap.quota.get("disk") if isinstance(snap.quota, dict) else None
     if not isinstance(rows, list):
@@ -424,7 +465,7 @@ def compute_attention(snap: Snapshot, now: float, policy: AttentionPolicy) -> li
     if not policy.enabled or _num(now) is None:
         return []
     items: list[AttentionItem] = []
-    for rule in (_stuck, _waiting, _runaway, _orphans, _zombies, _host_zombies, _dead, _sources, _runners, _quota, _pace, _disk, _no_issue):
+    for rule in (_stuck, _waiting, _runaway, _orphans, _zombies, _host_zombies, _dead, _sources, _runners, _quota, _pace, _balances, _disk, _no_issue):
         items.extend(rule(snap, now, policy))
     items.sort(key=lambda i: (_SEV_RANK.get(i.severity, 9), -i.age, i.text))
     return items

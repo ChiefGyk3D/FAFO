@@ -330,7 +330,7 @@ Each project that is open in the pane shows its labeled `MAIN`, `OTHER AI` and `
 ### Configuration
 
 FAFO needs no config file. Without one, five local sources are enabled: `host`, `claude`,
-`codex`, `gemini` and `codex_quota`. `ollama`, `runners`, `copilot`, `codex_jobs`, `codex_sessions`, `ledger`, `llm_leases` and `claude_quota` are off until configured. To change
+`codex`, `gemini` and `codex_quota`. `ollama`, `runners`, `copilot`, `codex_jobs`, `codex_sessions`, `ledger`, `llm_leases`, `claude_quota`, `antigravity`, `antigravity_quota` and `api_balance` are off until configured. To change
 anything, copy `config.example.toml` somewhere and pass it with `--config PATH` to `run`,
 `doctor` or any render command; FAFO does not search for a config file on its own.
 
@@ -389,6 +389,14 @@ null; times are epoch seconds). A percent is clamped to 0..100. A window capture
 minutes ago sets the row’s `stale=1`, is marked `stale` on screen, and keeps its original age; it never disappears. A missing file is
 `absent`; an unreadable, oversized, corrupt or wrongly shaped file is reported as a reason class
 only (`unreadable`, `refused`, `too_large`, `corrupt`, `schema`), never with its content or path.
+
+API balance (`[sources.api_balance]`, off until configured): vendor-neutral prepaid balance reader shown in the `BALANCE [account]` table block, on the TUI Quota page, in `views.json` (`balances`), in `NEEDS ATTENTION` low-balance alerts, and in OpenMetrics (`fafo_api_balance_available`). It reads `balance_cache`, a JSON file that an external producer writes; FAFO holds zero credentials and makes zero external HTTP calls. Options: `balance_cache` (required path), `interval_s` (default 60), `stale_after_s` (default 1800), `warn_below` (default 5.0; 0 disables warn), and `crit_below` (default 1.0; 0 disables crit; when both are positive, `crit_below <= warn_below`). The file must be a regular file you own with mode 0600 or tighter (no group or other permission bits) in a directory you own that is not group or other writable, at most 64 KB, shaped:
+
+```json
+{"accounts": [{"provider": "moonshot", "currency": "USD", "available": 18.42, "cash": 13.42, "voucher": 5.00, "captured_at": 1800000000}]}
+```
+
+Required fields per account: `provider` (1 to 32 ASCII letters, digits, `_`, or `-`, starting with a letter or digit), `currency` (1 to 8 ASCII uppercase letters such as `USD`, `CNY`, `EUR`), `available` (finite number), and `captured_at` (positive finite epoch seconds). Optional fields: `cash` (finite number, may be negative for overdraft), `voucher` (>= 0), `spent` (>= 0), and `budget` (>= 0). Unknown keys, NaN/Infinity, duplicate keys, and more than 64 accounts are refused. A missing file is `absent`; an unreadable, refused, oversized, corrupt, or schema-invalid file fails closed with a fixed reason class only (`unreadable`, `refused`, `too_large`, `corrupt`, `schema`).
 
 Codex quota (`codex_quota`, on by default; set `enabled = false` in `[sources.codex_quota]` to turn it off): the 5-hour and weekly rate-limit windows
 Codex writes into its newest session rollout file, shown as the `codex` quota row (`5h` and `wk`

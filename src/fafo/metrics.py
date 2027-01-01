@@ -25,6 +25,7 @@ from .pace import _num as _pace_num
 from .usage import MAX_PROVIDERS, MAX_ROWS, MAX_SUM, UsageData, _day_of
 
 TOKEN_RE = re.compile(r"[a-z0-9_-]{1,32}")
+_CURRENCY_RE = re.compile(r"[A-Z]{1,8}")
 SEVERITIES = ("crit", "warn")  # the fixed allowlist for fafo_attention_items
 MAX_SERIES_PER_FAMILY = 64
 MAX_BODY_BYTES = 256 * 1024
@@ -282,7 +283,8 @@ def render_metrics(
     )
     now_n = _pace_num(now)
     ages: list[tuple[str, str]] = []
-    for h in rows(snap.health, MAX_HEALTH_ROWS):
+    health_rows = rows(snap.health, MAX_HEALTH_ROWS)
+    for h in health_rows:
         name = _label(getattr(h, "name", None))
         last = _pace_num(getattr(h, "last_ok", None))
         if name is None or last is None or last <= 0 or now_n is None:
@@ -323,6 +325,51 @@ def render_metrics(
     out.family("fafo_disk_inexact", "1 when disk accounting is inexact.", disk_inexact)
     out.family("fafo_disk_free_bytes", "Available bytes on the filesystem.", disk_free)
     out.family("fafo_disk_growth_bytes_24h", "Change in bytes over 24 hours.", disk_growth)
+    bal_samples: list[tuple[str, str]] = []
+    bal_stale: list[tuple[str, str]] = []
+    bal_source_unhealthy = any(
+        getattr(h, "name", None) == "api_balance"
+        and (getattr(h, "status", None) == "down" or bool(getattr(h, "error", "")))
+        for h in health_rows
+    )
+    balances = getattr(snap, "balances", None)
+    bal_accounts = getattr(balances, "accounts", None) if balances is not None else None
+    bal_stale_after = _pace_num(getattr(balances, "stale_after_s", 1800.0)) if balances else 1800.0
+    if bal_stale_after is None or bal_stale_after <= 0:
+        bal_stale_after = 1800.0
+    if isinstance(bal_accounts, list):
+        cut += max(0, len(bal_accounts) - MAX_SERIES_PER_FAMILY)
+        for acct in bal_accounts[:MAX_SERIES_PER_FAMILY]:
+            raw_prov = getattr(acct, "provider", None)
+            prov = _label(raw_prov.lower()) if isinstance(raw_prov, str) else None
+            raw_cur = getattr(acct, "currency", None)
+            cur = raw_cur if isinstance(raw_cur, str) and _CURRENCY_RE.fullmatch(raw_cur) else None
+            val = _number(getattr(acct, "available", None))
+            if prov is None or cur is None or val is None:
+                continue
+            cap = _pace_num(getattr(acct, "captured_at", None))
+            aged_out = (
+                cap is not None
+                and cap > 0
+                and now_n is not None
+                and (now_n - cap) > bal_stale_after
+            )
+            is_stale = bal_source_unhealthy or aged_out or getattr(acct, "stale", False) is True
+            labels = _pairs(provider=prov, currency=cur)
+            bal_stale.append((labels, "1" if is_stale else "0"))
+            if not is_stale:
+                bal_samples.append((labels, val))
+    if bal_samples or bal_stale:
+        out.family(
+            "fafo_api_balance_available",
+            "Available prepaid API balance by provider and currency (fresh readings only).",
+            bal_samples,
+        )
+        out.family(
+            "fafo_api_balance_stale",
+            "1 when the prepaid API balance cache reading is stale.",
+            bal_stale,
+        )
     taken = _number(snap.taken, 0.0)
     out.family(
         "fafo_snapshot_timestamp_seconds", "Collector snapshot time, epoch seconds.",
