@@ -325,6 +325,7 @@ def render_metrics(
     out.family("fafo_disk_free_bytes", "Available bytes on the filesystem.", disk_free)
     out.family("fafo_disk_growth_bytes_24h", "Change in bytes over 24 hours.", disk_growth)
     bal_samples: list[tuple[str, str]] = []
+    bal_stale: list[tuple[str, str]] = []
     balances = getattr(snap, "balances", None)
     bal_accounts = getattr(balances, "accounts", None) if balances is not None else None
     if isinstance(bal_accounts, list):
@@ -337,12 +338,21 @@ def render_metrics(
             val = _number(getattr(acct, "available", None))
             if prov is None or cur is None or val is None:
                 continue
-            bal_samples.append((_pairs(provider=prov, currency=cur), val))
-    if bal_samples:
+            is_stale = getattr(acct, "stale", False) is True
+            labels = _pairs(provider=prov, currency=cur)
+            bal_stale.append((labels, "1" if is_stale else "0"))
+            if not is_stale:
+                bal_samples.append((labels, val))
+    if bal_samples or bal_stale:
         out.family(
             "fafo_api_balance_available",
-            "Available prepaid API balance by provider and currency.",
+            "Available prepaid API balance by provider and currency (fresh readings only).",
             bal_samples,
+        )
+        out.family(
+            "fafo_api_balance_stale",
+            "1 when the prepaid API balance cache reading is stale.",
+            bal_stale,
         )
     taken = _number(snap.taken, 0.0)
     out.family(

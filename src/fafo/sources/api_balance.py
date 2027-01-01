@@ -86,6 +86,54 @@ class ApiBalanceError(Exception):
         super().__init__(reason)
 
 
+def _open_parent_no_symlinks(parent: Path, uid: int) -> int:
+    """Walk every path component with O_NOFOLLOW and return the final parent dir_fd.
+
+    Rejects symlinks at any ancestor component and rejects group/other-writable
+    ancestors (except sticky-bit root-owned directories such as /tmp). The final
+    parent directory must be owned by `uid` and not group/other writable.
+    """
+    parts = parent.parts
+    if not parts:
+        raise ApiBalanceError("refused")
+    if parent.is_absolute():
+        start = "/"
+        rest = parts[1:]
+    else:
+        start = "."
+        rest = parts
+    if any(p in ("", ".", "..") for p in rest):
+        raise ApiBalanceError("refused")
+    cur = -1
+    try:
+        cur = os.open(start, _DIR_FLAGS)
+        for comp in rest:
+            nxt = os.open(comp, _DIR_FLAGS, dir_fd=cur)
+            os.close(cur)
+            cur = nxt
+            st = os.fstat(cur)
+            if stat.S_IMODE(st.st_mode) & stat.S_IWOTH and not bool(st.st_mode & stat.S_ISVTX):
+                raise ApiBalanceError("refused")
+        dst = os.fstat(cur)
+        if dst.st_uid != uid or stat.S_IMODE(dst.st_mode) & _DIR_BAD_BITS:
+            raise ApiBalanceError("refused")
+        out = cur
+        cur = -1
+        return out
+    except ApiBalanceError:
+        raise
+    except OSError as exc:
+        if exc.errno in _MISSING:
+            return -1
+        if exc.errno in _REFUSED_ERRNOS:
+            raise ApiBalanceError("refused") from None
+        raise ApiBalanceError("unreadable") from None
+    finally:
+        if cur != -1:
+            with contextlib.suppress(OSError):
+                os.close(cur)
+
+
 def _read_cache(path: Path) -> bytes | None:
     """Return file bytes, None when absent, or raise ApiBalanceError."""
     name = path.name
@@ -95,11 +143,10 @@ def _read_cache(path: Path) -> bytes | None:
     dfd = -1
     fd = -1
     try:
+        dfd = _open_parent_no_symlinks(path.parent, uid)
+        if dfd == -1:
+            return None
         try:
-            dfd = os.open(os.fspath(path.parent), _DIR_FLAGS)
-            dst = os.fstat(dfd)
-            if dst.st_uid != uid or stat.S_IMODE(dst.st_mode) & _DIR_BAD_BITS:
-                raise ApiBalanceError("refused")
             fd = os.open(name, _FILE_FLAGS, dir_fd=dfd)
         except OSError as exc:
             if exc.errno in _MISSING:
@@ -316,10 +363,12 @@ class ApiBalanceSource:
             raise ApiBalanceError(str(exc)) from None
         if not accounts:
             return SourceResult(status="absent")
+        any_stale = any(acct.stale for acct in accounts)
         return SourceResult(
+            status="stale" if any_stale else "ok",
             balances=BalanceSummary(
                 accounts=accounts,
                 warn_below=self.warn_below,
                 crit_below=self.crit_below,
-            )
+            ),
         )

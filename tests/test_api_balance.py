@@ -90,7 +90,7 @@ def test_valid_single_and_multi_account(tmp_path: Path) -> None:
     }
     cache = _write_cache(tmp_path / "bal", json.dumps(doc))
     res = ApiBalanceSource(cache).collect(_ctx())
-    assert res.status is None
+    assert res.status == "ok"
     assert res.balances is not None
     assert len(res.balances.accounts) == 2
     m = res.balances.accounts[0]
@@ -130,6 +130,7 @@ def test_negative_cash_overdraft_allowed_and_negative_voucher_refused(tmp_path: 
 def test_stale_detection_and_future_skew(tmp_path: Path) -> None:
     cache = _write_cache(tmp_path / "bal", json.dumps(_sample_doc(captured_at=NOW - 3600)))
     res = ApiBalanceSource(cache, stale_after_s=1800.0).collect(_ctx(NOW))
+    assert res.status == "stale"
     assert res.balances is not None
     assert res.balances.accounts[0].stale is True
 
@@ -178,6 +179,15 @@ def test_security_file_checks(tmp_path: Path) -> None:
     link_dir.symlink_to(real_dir)
     with pytest.raises(ApiBalanceError) as exc:
         ApiBalanceSource(link_dir / "balances.json").collect(_ctx())
+    assert str(exc.value) == "refused"
+
+    # 2b. Ancestor symlink directory refused
+    anc_real = tmp_path / "anc_real" / "sub"
+    _write_cache(anc_real, json.dumps(_sample_doc()), name="balances.json")
+    anc_link = tmp_path / "anc_link"
+    anc_link.symlink_to(tmp_path / "anc_real")
+    with pytest.raises(ApiBalanceError) as exc:
+        ApiBalanceSource(anc_link / "sub" / "balances.json").collect(_ctx())
     assert str(exc.value) == "refused"
 
     # 3. Mode 0644 refused
@@ -516,12 +526,15 @@ def test_views_table_tui_export_attention_and_metrics() -> None:
     assert "openai" in bal_attn[1].text
     assert "(stale reading)" not in bal_attn[1].text
 
-    # Metrics: fafo_api_balance_available emitted with sanitized labels
+    # Metrics: fafo_api_balance_available emits fresh readings only; stale is flagged explicitly
     metrics_text = render_metrics(snap, NOW, views=views)
     assert "# TYPE fafo_api_balance_available gauge" in metrics_text
     assert 'fafo_api_balance_available{provider="moonshot",currency="USD"} 18.42' in metrics_text
-    assert 'fafo_api_balance_available{provider="deepseek",currency="CNY"} 0.75' in metrics_text
+    assert 'fafo_api_balance_available{provider="deepseek",currency="CNY"}' not in metrics_text
+    assert 'fafo_api_balance_stale{provider="moonshot",currency="USD"} 0' in metrics_text
+    assert 'fafo_api_balance_stale{provider="deepseek",currency="CNY"} 1' in metrics_text
 
     # Metrics without balances omits the family
     metrics_empty = render_metrics(Snapshot(version=SNAPSHOT_VERSION, taken=NOW, host={}), NOW)
     assert "fafo_api_balance_available" not in metrics_empty
+    assert "fafo_api_balance_stale" not in metrics_empty
